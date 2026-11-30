@@ -60,6 +60,7 @@ import com.jupiterconnect.ui.FindScreenV2
 import com.jupiterconnect.ui.MoreScreenV2
 import com.jupiterconnect.ui.HomeScreenV2
 import com.jupiterconnect.ui.AllRidesScreen
+import com.jupiterconnect.ui.AllServiceIssuesScreen
 import com.jupiterconnect.ui.LiveGraphScreen
 import com.jupiterconnect.ui.PermissionStatus
 import com.jupiterconnect.ui.RideScreenV2
@@ -307,6 +308,7 @@ fun JupiterApp() {
     // expanding inside the card.
     var showLiveGraph by remember { mutableStateOf(false) }
     var showAllRides by remember { mutableStateOf(false) }
+    var showAllIssues by remember { mutableStateOf(false) }
     var showLoginDialog by remember { mutableStateOf(false) }
     var cloudEmail by remember {
         mutableStateOf(com.jupiterconnect.sync.SupabaseClient.currentEmail())
@@ -324,10 +326,11 @@ fun JupiterApp() {
     // activity, so the app closed from anywhere. Walk back through the full-
     // screen overlays first, then return to Home from any other tab. From Home
     // itself leave the default behaviour intact so Back still exits the app.
-    BackHandler(enabled = showLiveGraph || showAllRides || selected != 0) {
+    BackHandler(enabled = showLiveGraph || showAllRides || showAllIssues || selected != 0) {
         when {
             showLiveGraph -> showLiveGraph = false
             showAllRides -> showAllRides = false
+            showAllIssues -> showAllIssues = false
             selected != 0 -> selected = 0
         }
     }
@@ -340,6 +343,8 @@ fun JupiterApp() {
             )
         } else if (showAllRides) {
             AllRidesScreen(rides = rides, onBack = { showAllRides = false })
+        } else if (showAllIssues) {
+            AllServiceIssuesScreen(onBack = { showAllIssues = false })
         } else {
         when (selected) {
             0 -> HomeScreenV2(
@@ -355,11 +360,6 @@ fun JupiterApp() {
                 telemetry = telemetry,
                 lastReading = lastReading,
                 instruction = navInstruction,
-                mirroring = mirroring,
-                onMirroring = {
-                    mirroring = it
-                    ClusterRepository.mirroring.value = it
-                },
                 activeTab = 1,
                 onTab = selectTab,
                 onSettings = { selected = 4 },
@@ -375,8 +375,7 @@ fun JupiterApp() {
                 activeTab = 3,
                 onTab = selectTab,
                 onSettings = { selected = 4 },
-                onFindCluster = { findCluster(4) },
-                rememberedAddress = rememberedAddress,
+                onRequestLocationPermission = { launcher.launch(permissions) },
             )
             4 -> MoreScreenV2(
                 devices = devices,
@@ -397,6 +396,11 @@ fun JupiterApp() {
                     devicePrefs.edit().putBoolean("phone_mirroring", enabled).apply()
                     if (enabled) launcher.launch(permissions)
                 },
+                mirroring = mirroring,
+                onMirroring = { enabled ->
+                    mirroring = enabled
+                    ClusterRepository.mirroring.value = enabled
+                },
                 email = cloudEmail,
                 onNotificationAccess = {
                     context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -407,6 +411,7 @@ fun JupiterApp() {
                     showLoginDialog = true
                 },
                 onPickPhoto = { pickPhoto.launch("image/*") },
+                onShowAllIssues = { showAllIssues = true },
                 onTab = selectTab,
             )
         }

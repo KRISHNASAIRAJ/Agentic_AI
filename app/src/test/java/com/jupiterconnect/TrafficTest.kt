@@ -2,12 +2,16 @@ package com.jupiterconnect
 
 import com.jupiterconnect.protocol.buildScreenSwitch
 import com.jupiterconnect.traffic.Cities
+import com.jupiterconnect.traffic.TrafficClient
 import com.jupiterconnect.traffic.TrafficScreen
 import com.jupiterconnect.traffic.buildCricketFrame
 import com.jupiterconnect.traffic.buildMarketFrame
 import com.jupiterconnect.traffic.buildNewsFrame
 import com.jupiterconnect.traffic.buildWeatherFrameWithCode
+import com.jupiterconnect.traffic.teamByte
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TrafficTest {
@@ -72,6 +76,55 @@ class TrafficTest {
         assertEquals(78.4867, Cities.HYDERABAD.lon, 0.0001)
         assertEquals(Cities.HYDERABAD, Cities.byName("Nowhere"))
         assertEquals(Cities.HYDERABAD, Cities.byName(null))
+    }
+
+    @Test
+    fun cricket_header_finds_every_live_india_side() {
+        // Senior tour, women's A series, a domestic game and a scheduled match.
+        val header = """
+            {"sports":[{"leagues":[
+              {"id":"24469","events":[{"id":"1539443","name":"New Zealand v India","status":"in"}]},
+              {"id":"24901","events":[{"id":"1564396","name":"India A Women v England A Women","status":"in"}]},
+              {"id":"8661","events":[{"id":"1","name":"Rajasthan v Punjab","status":"in"}]},
+              {"id":"123","events":[{"id":"2","name":"India v Australia","status":"pre"}]}
+            ]}]}
+        """.trimIndent()
+        assertEquals(
+            listOf("24469" to "1539443", "24901" to "1564396"),
+            TrafficClient.cricketCandidates(header),
+        )
+    }
+
+    @Test
+    fun cricket_scoreboard_reads_the_current_innings() {
+        val board = """
+            {"events":[{"id":"1539443","competitions":[{"competitors":[
+              {"team":{"displayName":"New Zealand","abbreviation":"NZ"},"linescores":[
+                {"runs":356,"wickets":10,"overs":116.3,"isCurrent":0},
+                {"runs":307,"wickets":5,"overs":75.0,"isCurrent":1}]},
+              {"team":{"displayName":"India","abbreviation":"IND"},"linescores":[
+                {"runs":246,"wickets":10,"overs":86.1,"isCurrent":0},
+                {"runs":103,"wickets":1,"overs":45.1,"isCurrent":1}]}
+            ]}]}]}
+        """.trimIndent()
+        val c = TrafficClient.cricketFromScoreboard(board, "1539443")!!
+        assertEquals("NZ", c.team1)
+        assertEquals("IND", c.team2)
+        assertEquals(307, c.runs1)
+        assertEquals(5, c.wickets1)
+        assertEquals(75, c.overs1)
+        assertEquals(103, c.runs2)
+        assertEquals(1, c.wickets2)
+        assertEquals(45, c.overs2)
+        assertTrue(c.live)
+        assertNull(TrafficClient.cricketFromScoreboard(board, "other"))
+    }
+
+    @Test
+    fun india_a_and_women_map_to_the_india_team_byte() {
+        assertEquals(1, teamByte("IN-AW"))
+        assertEquals(1, teamByte("India A Women"))
+        assertEquals(1, teamByte("IN-U19"))
     }
 
     @Test

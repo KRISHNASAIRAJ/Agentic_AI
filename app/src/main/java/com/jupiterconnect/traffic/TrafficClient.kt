@@ -12,10 +12,17 @@ object TrafficClient {
         val team1: String, val team2: String,
         val runs1: Int, val wickets1: Int, val overs1: Int,
         val runs2: Int, val wickets2: Int, val overs2: Int,
-        val state: Int,
+        val state: Int, val live: Boolean = true,
     )
     data class Market(val nifty: Double, val niftyPct: Double, val sensex: Double, val sensexPct: Double)
     data class News(val headline: String)
+
+    private const val ESPN = "https://site.api.espn.com"
+    // League 1000 was retired by ESPN (404), which is why no score ever arrived.
+    // The regional scoreboard header lists every league currently in action,
+    // including India tours, India A, women's and U19 series.
+    private const val CRICKET_HEADER =
+        "$ESPN/apis/personalized/v2/scoreboard/header?region=in&sport=cricket&tz=Asia%2FCalcutta"
 
     private fun get(url: String): String? = runCatching {
         val conn = URL(url).openConnection() as HttpURLConnection
@@ -48,24 +55,6 @@ object TrafficClient {
         return Weather(code, temp, describe(code), aqi, 0)
     }
 
-    /** True when either side is India (by abbreviation, name or series name). */
-    private fun involvesIndia(event: JSONObject): Boolean {
-        val competitors = runCatching {
-            event.getJSONArray("competitions").getJSONObject(0).optJSONArray("competitors")
-        }.getOrNull() ?: return false
-        for (i in 0 until competitors.length()) {
-            val team = runCatching {
-                competitors.getJSONObject(i).getJSONObject("team")
-            }.getOrNull() ?: continue
-            val abbr = team.optString("abbreviation", "")
-            val name = team.optString("displayName", "") + " " + team.optString("name", "")
-            if (abbr.equals("IND", true) || name.contains("India", true)) return true
-        }
-        // Some feeds expose the series name but not full team objects.
-        val series = event.optString("name", "")
-        return series.contains("India", true)
-    }
-
     private fun describe(code: Int) = when (code) {
         0 -> "CLEAR"; 1, 2 -> "PARTLY CLOUDY"; 3 -> "OVERCAST"
         45, 48 -> "FOG"; in 51..57 -> "DRIZZLE"; in 61..67 -> "RAIN"
@@ -73,53 +62,99 @@ object TrafficClient {
         95, 96, 99 -> "THUNDER"; else -> "CLEAR"
     }
 
-    /** Wickets from the first statistics entry whose label mentions wickets. */
-    private fun wicketsOf(c: JSONObject): Int {
-        val direct = c.optInt("wickets", -1)
-        if (direct >= 0) return direct
-        val stats = c.optJSONArray("statistics") ?: return 0
-        for (i in 0 until stats.length()) {
-            val s = stats.optJSONObject(i) ?: continue
-            val label = (s.optString("label", "") + " " + s.optString("name", "")).lowercase()
-            if (label.contains("wicket")) {
-                return s.optString("displayValue", "0").trim().toIntOrNull()
-                    ?: s.optInt("value", 0)
+    private data class Innings(val team: String, val runs: Int, val wickets: Int, val overs: Int)
+
+    /**
+     * Live India matches from the regional header. The header carries the
+     * league id and event id; scores live on that league's scoreboard. Names
+     * like "India A Women v England A Women" match plain "India", so all
+     * senior, A, women's and U19 sides are covered without a team whitelist.
+     */
+    internal fun cricketCandidates(headerJson: String): List<Pair<String, String>> {
+        val sports = runCatching { JSONObject(headerJson).getJSONArray("sports") }.getOrNull()
+            ?: return emptyList()
+        val found = mutableListOf<Pair<String, String>>()
+        for (s in 0 until sports.length()) {
+            val leagues = sports.optJSONObject(s)?.optJSONArray("leagues") ?: continue
+            for (l in 0 until leagues.length()) {
+                val league = leagues.optJSONObject(l) ?: continue
+                val leagueId = league.optString("id")
+                val events = league.optJSONArray("events") ?: continue
+                for (e in 0 until events.length()) {
+                    val event = events.optJSONObject(e) ?: continue
+                    val name = event.optString("name") + " " + event.optString("shortName")
+                    if (!name.contains("India", true)) continue
+                    if (!event.optString("status").equals("in", true)) continue
+                    val eventId = event.optString("id")
+                    if (leagueId.isNotBlank() && eventId.isNotBlank()) found += leagueId to eventId
+                }
             }
         }
-        return 0
+        return found.take(4)
+    }
+
+    /** Pull one side's current innings. Older APIs only exposed a `score` string. */
+    private fun inningsOf(competitor: JSONObject): Innings {
+        val team = runCatching { competitor.getJSONObject("team") }.getOrDefault(JSONObject())
+        val names = team.optString("displayName") + " " + team.optString("name") +
+            " " + team.optString("location") + " " + team.optString("abbreviation")
+        val code = if (names.contains("India", true)) "IND"
+            else team.optString("abbreviation").ifBlank { "IND" }
+        val lines = competitor.optJSONArray("linescores")
+        var current: JSONObject? = null
+        if (lines != null) {
+            for (i in 0 until lines.length()) {
+                val inning = lines.optJSONObject(i) ?: continue
+                if (inning.optInt("isCurrent", 0) == 1) { current = inning; break }
+            }
+            if (current == null) {
+                for (i in lines.length() - 1 downTo 0) {
+                    val inning = lines.optJSONObject(i) ?: continue
+                    if (inning.optInt("runs", -1) >= 0) { current = inning; break }
+                }
+            }
+        }
+        val runs = current?.optInt("runs", 0) ?: runCatching {
+            competitor.optString("score").substringBefore("/").trim().toIntOrNull() ?: 0
+        }.getOrDefault(0)
+        return Innings(
+            code,
+            runs,
+            current?.optInt("wickets", 0) ?: 0,
+            (current?.optDouble("overs", 0.0) ?: 0.0).toInt(),
+        )
+    }
+
+    /** Parse a league scoreboard down to the requested match. Pure for tests. */
+    internal fun cricketFromScoreboard(json: String, eventId: String): Cricket? {
+        val events = runCatching { JSONObject(json).getJSONArray("events") }.getOrNull()
+            ?: return null
+        val event = (0 until events.length()).mapNotNull { events.optJSONObject(it) }
+            .firstOrNull { it.optString("id") == eventId } ?: return null
+        val comp = runCatching {
+            event.getJSONArray("competitions").getJSONObject(0)
+        }.getOrNull() ?: return null
+        val competitors = comp.optJSONArray("competitors") ?: return null
+        if (competitors.length() < 2) return null
+        val a = inningsOf(competitors.getJSONObject(0))
+        val b = inningsOf(competitors.getJSONObject(1))
+        return Cricket(a.team, b.team, a.runs, a.wickets, a.overs,
+            b.runs, b.wickets, b.overs, 0)
     }
 
     /**
-     * ESPN public cricket scoreboard, restricted to matches involving India.
-     * All parsing is defensive; returns null when no India match is live.
+     * Current live score of any match involving an India side. Returns null
+     * when no India match is in progress, so the cluster screen stays alone.
      */
     fun cricket(): Cricket? {
-        val body = get("https://site.api.espn.com/apis/site/v2/sports/cricket/1000/scoreboard") ?: return null
-        val events = runCatching {
-            JSONObject(body).getJSONArray("events")
-        }.getOrNull() ?: return null
-        val event = (0 until events.length()).mapNotNull { events.optJSONObject(it) }
-            .firstOrNull { involvesIndia(it) } ?: return null
-        val competition = runCatching {
-            event.getJSONArray("competitions").getJSONObject(0)
-        }.getOrNull() ?: return null
-        val competitors = competition.optJSONArray("competitors") ?: return null
-        if (competitors.length() < 2) return null
-        fun side(i: Int): Triple<String, Int, Int> {
-            val c = competitors.getJSONObject(i)
-            val team = runCatching {
-                c.getJSONObject("team").optString("abbreviation", "")
-            }.getOrDefault("")
-            // ESPN exposes runs as `score`; wickets live in a statistics entry.
-            val runs = runCatching {
-                c.optString("score", "0").trim().toIntOrNull() ?: 0
-            }.getOrDefault(0)
-            val wickets = wicketsOf(c)
-            return Triple(team.ifBlank { "IND" }, runs, wickets)
+        val header = get(CRICKET_HEADER) ?: return null
+        for ((leagueId, eventId) in cricketCandidates(header)) {
+            val board = get("$ESPN/apis/site/v2/sports/cricket/$leagueId/scoreboard") ?: continue
+            val found = runCatching { cricketFromScoreboard(board, eventId) }.getOrNull()
+                ?: continue
+            if (found.runs1 > 0 || found.runs2 > 0) return found
         }
-        val a = side(0); val b = side(1)
-        val state = 0 // neutral; the cluster only needs a valid state byte
-        return Cricket(a.first, b.first, a.second, a.third, 0, b.second, b.third, 0, state)
+        return null
     }
 
     /** Yahoo Finance keyless chart endpoint for Nifty 50 and BSE Sensex. */

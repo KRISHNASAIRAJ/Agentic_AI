@@ -1,7 +1,9 @@
 package com.jupiterconnect
 
+import com.jupiterconnect.session.FuelFill
 import com.jupiterconnect.session.FuelMonth
 import com.jupiterconnect.session.Ride
+import com.jupiterconnect.session.aggregateFuelMonths
 import com.jupiterconnect.session.lastMonthKeys
 import com.jupiterconnect.session.monthKeyFor
 import com.jupiterconnect.session.monthlyDistanceKm
@@ -54,7 +56,7 @@ class MonthlyDistanceTest {
         val now = istTime(2026, Calendar.NOVEMBER, 23)
         val fuel = listOf(FuelMonth(202609, 674.0, 0.0, 0L, 5)) // October
         val rides = listOf(ride(istTime(2026, Calendar.SEPTEMBER, 5), 900.0))
-        val km = monthlyDistanceKm(rides, fuel, 5564.0, 5600.0, now)
+        val km = monthlyDistanceKm(rides, fuel, emptyList(),5564.0, 5600.0, now)
         assertEquals(674.0, km[202609]!!, 0.001) // fuel wins over bigger ride total
     }
 
@@ -65,7 +67,7 @@ class MonthlyDistanceTest {
             ride(istTime(2026, Calendar.SEPTEMBER, 5), 11.0),
             ride(istTime(2026, Calendar.SEPTEMBER, 15), 22.0),
         )
-        val km = monthlyDistanceKm(rides, emptyList(), null, 0.0, now)
+        val km = monthlyDistanceKm(rides, emptyList(), emptyList(), null, 0.0, now)
         assertEquals(33.0, km[202608]!!, 0.001)
     }
 
@@ -74,7 +76,7 @@ class MonthlyDistanceTest {
         val now = istTime(2026, Calendar.NOVEMBER, 23)
         val fuel = listOf(FuelMonth(202610, 918.0, 0.0, 0L, 6)) // November
         val rides = listOf(ride(istTime(2026, Calendar.NOVEMBER, 20), 5.3))
-        val km = monthlyDistanceKm(rides, fuel, 5564.0, 5600.0, now)
+        val km = monthlyDistanceKm(rides, fuel, emptyList(),5564.0, 5600.0, now)
         assertEquals(954.0, km[202610]!!, 0.001) // 918 + 36, not double counted with 5.3
     }
 
@@ -82,17 +84,32 @@ class MonthlyDistanceTest {
     fun current_month_without_fuel_uses_max_of_odo_tail_and_rides() {
         val now = istTime(2026, Calendar.NOVEMBER, 23)
         val rides = listOf(ride(istTime(2026, Calendar.NOVEMBER, 20), 120.0))
-        val km = monthlyDistanceKm(rides, emptyList(), 5564.0, 5600.0, now)
+        val km = monthlyDistanceKm(rides, emptyList(), emptyList(), 5564.0, 5600.0, now)
         assertEquals(120.0, km[202610]!!, 0.001) // 36 km odo tail must not shrink it
-        val km2 = monthlyDistanceKm(rides, emptyList(), 5564.0, 5800.0, now)
+        val km2 = monthlyDistanceKm(rides, emptyList(), emptyList(), 5564.0, 5800.0, now)
         assertEquals(236.0, km2[202610]!!, 0.001)
+    }
+
+    @Test
+    fun bars_follow_cloud_odometer_deltas() {
+        val now = istTime(2026, Calendar.NOVEMBER, 23)
+        val fills = listOf(
+            FuelFill(1, "2026-10-05", 5200.0, 0.0, 30.0, 0L, 0.0, ""),
+            FuelFill(2, "2026-10-20", 5400.0, 200.0, 30.0, 0L, 6.67, ""),
+            FuelFill(3, "2026-11-10", 5564.0, 164.0, 25.0, 0L, 6.56, ""),
+        )
+        val rides = listOf(ride(istTime(2026, Calendar.OCTOBER, 15), 10.0))
+        val km = monthlyDistanceKm(
+            rides, aggregateFuelMonths(fills), fills, 5564.0, 5600.0, now)
+        assertEquals(200.0, km[202609]!!, 0.001) // October: odo delta, not the ride
+        assertEquals(200.0, km[202610]!!, 0.001) // November: 164 + 36 live tail
     }
 
     @Test
     fun no_fills_uses_rides_everywhere() {
         val now = istTime(2026, Calendar.NOVEMBER, 23)
         val rides = listOf(ride(istTime(2026, Calendar.NOVEMBER, 20), 7.5))
-        val km = monthlyDistanceKm(rides, emptyList(), null, 0.0, now)
+        val km = monthlyDistanceKm(rides, emptyList(), emptyList(), null, 0.0, now)
         assertEquals(7.5, km[202610]!!, 0.001)
         assertEquals(0.0, km[202605]!!, 0.001)
     }

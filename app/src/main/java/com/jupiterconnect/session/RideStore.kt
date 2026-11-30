@@ -71,6 +71,8 @@ data class ParkedLocation(
     val atMs: Long,
     /** True when saved from a cached fix rather than a fresh GPS reading. */
     val approximate: Boolean = false,
+    /** Horizontal accuracy of the GPS fix in metres (0 when unknown). */
+    val accuracyM: Float = 0f,
 ) {
     val coordinates: String get() = "%.5f, %.5f".format(lat, lng)
     val timeLabel: String
@@ -161,6 +163,7 @@ object RideStore {
     private const val KEY_PARK_LNG = "park_lng"
     private const val KEY_PARK_MS = "park_ms"
     private const val KEY_PARK_APPROX = "park_approx"
+    private const val KEY_PARK_ACCURACY = "park_accuracy_m"
     private const val KEY_LIVE_SPEEDS = "live_speeds"
     private const val KEY_LIVE_THROTTLES = "live_throttles"
     private const val KEY_ALL_TIME_TOP = "all_time_top"
@@ -180,6 +183,11 @@ object RideStore {
     private val _restoreStatus = MutableStateFlow("")
     val restoreStatus: StateFlow<String> = _restoreStatus.asStateFlow()
     fun setRestoreStatus(value: String) { _restoreStatus.value = value }
+
+    /** Visible result of the last attempt to push rides to `jc_rides`. */
+    private val _backupStatus = MutableStateFlow("")
+    val backupStatus: StateFlow<String> = _backupStatus.asStateFlow()
+    fun setBackupStatus(value: String) { _backupStatus.value = value }
 
     private val _parkedLocation = MutableStateFlow<ParkedLocation?>(null)
     val parkedLocation: StateFlow<ParkedLocation?> = _parkedLocation.asStateFlow()
@@ -235,13 +243,17 @@ object RideStore {
         get() {
             val seconds = _issSavedSeconds.value
             if (seconds > 0) return seconds * IDLE_LITRES_PER_SECOND * CO2_KG_PER_LITRE
-            val km = _lastReading.value.odometerKm
-            val economy = _lastReading.value.averageFuelEconomy
+            // The live odometer is only set while the bike is linked. Fall back
+            // to the cloud odometer and the fuel-log mileage so the card still
+            // has a value on a phone that has not connected today.
+            val live = _lastReading.value
+            val km = if (live.odometerKm > 0) live.odometerKm
+                else CloudGarageStore.odometerKm.value
+            val economy = if (live.averageFuelEconomy > 0) live.averageFuelEconomy.toDouble()
+                else FuelLogStore.averageMileage
             if (km > 0 && economy > 0) {
-                val fuelUsedL = km / economy
-                return fuelUsedL * IDLE_FUEL_SHARE * CO2_KG_PER_LITRE
+                return (km / economy) * IDLE_FUEL_SHARE * CO2_KG_PER_LITRE
             }
-            // No economy figure yet: rough distance-only estimate.
             if (km > 0) {
                 return (km / KM_PER_ISS_STOP) * AVG_ISS_STOP_SECONDS *
                     IDLE_LITRES_PER_SECOND * CO2_KG_PER_LITRE
@@ -249,13 +261,15 @@ object RideStore {
             return 0.0
         }
 
-    /** Where [carbonSavedKg] came from, so the UI can label the estimate. */
+    /** Where [carbonSavedKg] came from, so diagnostics can label the estimate. */
     val carbonEstimateSource: String
         get() = when {
             _issSavedSeconds.value > 0 -> "From the cluster's ISS idle-time counter"
-            _lastReading.value.odometerKm > 0 && _lastReading.value.averageFuelEconomy > 0 ->
+            (_lastReading.value.odometerKm > 0 || CloudGarageStore.odometerKm.value > 0) &&
+                (_lastReading.value.averageFuelEconomy > 0 || FuelLogStore.averageMileage > 0) ->
                 "Estimated from distance and fuel economy"
-            _lastReading.value.odometerKm > 0 -> "Estimated from lifetime distance"
+            _lastReading.value.odometerKm > 0 || CloudGarageStore.odometerKm.value > 0 ->
+                "Estimated from lifetime distance"
             else -> "Waiting for ride data"
         }
 
@@ -333,6 +347,9 @@ object RideStore {
     fun init(context: Context) {
         if (prefs != null) return
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // The Find tab owns parking data now; adopt any spot saved by an older
+        // build on first run and keep both stores in step thereafter.
+        ParkingRepository.init(context.applicationContext)
         // Cached cloud fuel fills power the Rides monthly history offline.
         FuelLogStore.init(context.applicationContext)
         val p = prefs ?: return
@@ -379,6 +396,7 @@ object RideStore {
                 lng = java.lang.Double.longBitsToDouble(p.getLong(KEY_PARK_LNG, 0L)),
                 atMs = parkMs,
                 approximate = p.getBoolean(KEY_PARK_APPROX, false),
+                accuracyM = p.getFloat(KEY_PARK_ACCURACY, 0f),
             )
         }
     }
@@ -637,13 +655,16 @@ object RideStore {
         }
         val updated = listOf(ride) + _rides.value.filter { it.startedAt != ride.startedAt }
         _rides.value = updated
+        // commit(), not apply(): installing an update or a system kill right
+        // after a ride must not discard a queued write. This is a rare, tiny
+        // write, so the synchronous durability is worth it.
         prefs?.edit()
             ?.putString(KEY_RIDES, serialiseRides(updated))
             ?.putString(
                 KEY_SAMPLES + ride.startedAt,
                 ride.speedSamples.joinToString("_") + "|" + ride.throttleSamples.joinToString("_"),
             )
-            ?.apply()
+            ?.commit()
     }
 
     /** Last engine-run timestamp, persisted so warm-up survives restarts. */
@@ -705,8 +726,9 @@ object RideStore {
         lng: Double,
         atMs: Long = System.currentTimeMillis(),
         approximate: Boolean = false,
+        accuracyM: Float = 0f,
     ) {
-        val location = ParkedLocation(lat, lng, atMs, approximate)
+        val location = ParkedLocation(lat, lng, atMs, approximate, accuracyM)
         _parkedLocation.value = location
         // commit(), not apply(): a disconnect is often followed immediately by
         // the system freezing/killing the app. apply() only queues the write and
@@ -716,6 +738,7 @@ object RideStore {
             ?.putLong(KEY_PARK_LNG, java.lang.Double.doubleToRawLongBits(lng))
             ?.putLong(KEY_PARK_MS, atMs)
             ?.putBoolean(KEY_PARK_APPROX, approximate)
+            ?.putFloat(KEY_PARK_ACCURACY, accuracyM)
             ?.commit()
     }
 

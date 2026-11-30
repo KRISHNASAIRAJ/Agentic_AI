@@ -17,8 +17,8 @@ android {
         applicationId = "com.jupiterconnect"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.3.0"
+        versionCode = 17
+        versionName = "0.6.0"
     }
 
     signingConfigs {
@@ -81,7 +81,12 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
+    // Dark, keyless parked-spot map. No Google Maps API key is needed.
+    implementation("org.osmdroid:osmdroid-android:6.1.20")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
+    // android.jar's org.json is a stub in JVM unit tests; use the real parser.
+    testImplementation("org.json:json:20240303")
 }

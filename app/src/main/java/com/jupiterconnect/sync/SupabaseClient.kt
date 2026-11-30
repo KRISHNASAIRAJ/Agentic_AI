@@ -153,6 +153,31 @@ object SupabaseClient {
         } else null
     }
 
+    /** Add one issue to report at the next service (Meridian's garage table). */
+    suspend fun insertServiceIssue(
+        token: String,
+        title: String,
+        notes: String,
+        severity: String,
+        odometerKm: Int,
+    ): String? = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("user_id", prefs()?.getString(KEY_USER, null))
+            put("vehicle", "Jupiter 125")
+            put("title", title.trim().take(80))
+            put("notes", notes.trim().take(500))
+            put("severity", severity)
+            put("status", "open")
+            put("odometer_km", if (odometerKm > 0) odometerKm else JSONObject.NULL)
+        }
+        val response = request(
+            "$URL_BASE/rest/v1/vehicle_service_issues", "POST", body,
+            authenticated = true, token = token, prefer = "return=minimal",
+        )
+        if (response == null || response.has("error"))
+            lastError ?: "Could not save issue" else null
+    }
+
     /**
      * Pull this user's ride history back from `jc_rides`. Rides are uploaded on
      * the bike, but a phone reset/reinstall would otherwise lose every trip —

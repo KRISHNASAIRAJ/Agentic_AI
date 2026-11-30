@@ -74,11 +74,18 @@ fun buildWeatherFrameWithCode(code: Int, tempC: Int, desc: String, aqi: Int, rai
 }
 
 /** Two-letter team -> TVS team byte, matching the APK's team enum ordering. */
-fun teamByte(name: String): Int = when (name.trim().uppercase()) {
-    "IND" -> 1; "AUS" -> 2; "ENG" -> 3; "SA" -> 4; "PAK" -> 5
+fun teamByte(name: String): Int = when (val n = name.trim().uppercase()) {
+    "IND", "INDIA", "IN", "IN-A", "IN-AW", "IN-W", "INDW", "IN-U19" -> 1
+    "AUS" -> 2; "ENG", "EN-A-W" -> 3; "SA" -> 4; "PAK" -> 5
     "NZ" -> 6; "SL" -> 7; "WI" -> 8; "BAN" -> 9; "AFG" -> 10
     "ZIM" -> 11; "IRE" -> 12; "SCO" -> 13; "NL" -> 14
-    else -> 0
+    else -> when {
+        n.contains("INDIA") -> 1
+        n.contains("AUS") -> 2
+        n.contains("ENG") -> 3
+        n.contains("NEW ZEALAND") || n == "NZ" -> 6
+        else -> 0
+    }
 }
 
 /**

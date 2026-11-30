@@ -62,8 +62,10 @@ import com.jupiterconnect.session.RideAnalytics
 import com.jupiterconnect.session.SERVICE_INTERVAL_KM
 import com.jupiterconnect.session.SERVICE_REMINDER_FROM_KM
 import com.jupiterconnect.session.SERVICE_REMINDER_STEP_KM
+import com.jupiterconnect.session.ParkingRepository
 import com.jupiterconnect.session.nextServiceFromRecords
 import com.jupiterconnect.session.serviceReminderMilestones
+import com.jupiterconnect.session.monthlyDistanceKm
 import com.jupiterconnect.session.WarmupPhase
 import com.jupiterconnect.session.WarmupState
 import com.jupiterconnect.sync.SupabaseClient
@@ -165,6 +167,11 @@ object ClusterRepository {
     val riderName = MutableStateFlow("Rider")
     val riderNameEnabled = MutableStateFlow(true)
     val weatherCity = MutableStateFlow(Cities.HYDERABAD.name)
+    /**
+     * One weather reading for the whole app. The dash's ambient byte and the
+     * weather screen text both read this object, so they can never disagree.
+     */
+    val weather = MutableStateFlow<TrafficClient.Weather?>(null)
     val riderPhotoReady = MutableStateFlow(false)
 
     fun setRiderPhotoReady(ready: Boolean) {
@@ -365,6 +372,29 @@ object ClusterRepository {
         val next = if (current.lastOrNull() == speedKmh) current else (current + speedKmh).takeLast(SPEED_HISTORY_SIZE)
         speedHistory.value = next
     }
+
+    // Timestamped speeds for the parking gate. The cluster stops updating once
+    // the ignition is off, so the last few seconds before the link drops are
+    // the only trustworthy evidence that the scooter is actually parked.
+    private val parkingSpeeds = mutableListOf<Pair<Long, Int>>()
+
+    @Synchronized
+    fun recordParkingSpeed(speedKmh: Int, atMs: Long = System.currentTimeMillis()) {
+        parkingSpeeds.add(atMs to speedKmh)
+        while (parkingSpeeds.size > 240 ||
+            (parkingSpeeds.firstOrNull()?.first ?: atMs) < atMs - 15_000L
+        ) {
+            if (parkingSpeeds.isEmpty()) break
+            parkingSpeeds.removeAt(0)
+        }
+    }
+
+    /** True only when every speed seen in the last six seconds is under 3 km/h. */
+    @Synchronized
+    fun wasStationaryBeforeDisconnect(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val recent = parkingSpeeds.filter { it.first >= nowMs - 6_000L }
+        return recent.isNotEmpty() && recent.all { it.second < 3 }
+    }
     var service: ClusterService? = null
     /** True while the app UI is on screen; decides screen vs service voice input. */
     @Volatile var uiResumed = false
@@ -488,6 +518,8 @@ class ClusterService : Service() {
     /** Set at 100% warm-up; cleared only after the dash actually shows it. */
     @Volatile private var warmupReadyPending = false
     private val writeLock = Mutex()
+    /** Serialises ride uploads from the sync loop and from a ride ending. */
+    private val rideUploadLock = Mutex()
     private val main = Handler(Looper.getMainLooper())
     // Last APPLIED settings are re-sent once when the ignition comes on. A
     // chip tap never writes to the cluster; only the Apply button does. Reset
@@ -1352,6 +1384,7 @@ class ClusterService : Service() {
         RideStore.onFrame(t, primary)
         voiceBridge.onFrame(t)
         ClusterRepository.recordSpeed(t.speedKmh)
+        ClusterRepository.recordParkingSpeed(t.speedKmh)
         checkAnomalies(t)
         val state = coldStartTracker.update(t)
         ClusterRepository.warmup.value = state
@@ -1518,7 +1551,8 @@ class ClusterService : Service() {
         // corrected, never the moment the scooter was parked.
         val savedAt = if (preserveAtMs > 0) preserveAtMs else System.currentTimeMillis()
         fun store(l: Location, fresh: Boolean) {
-            RideStore.saveParkedLocation(l.latitude, l.longitude, savedAt, approximate = !fresh)
+            ParkingRepository.save(
+                l.latitude, l.longitude, l.accuracy, savedAt, approximate = !fresh)
             report("${if (fresh) "fresh fix" else "cached fix"} " +
                 "${"%.5f,%.5f".format(l.latitude, l.longitude)}")
         }
@@ -1738,6 +1772,36 @@ class ClusterService : Service() {
         return cloud.size
     }
 
+    /**
+     * Push every unsynced ride to `jc_rides`. Called both from the slow sync
+     * loop and the instant a ride ends, so an APK update or a process kill
+     * shortly after a ride cannot leave it only on the phone. The lock keeps
+     * the two callers from uploading the same ride twice.
+     */
+    private suspend fun uploadPendingRides() = rideUploadLock.withLock {
+        val token = SupabaseClient.currentToken()
+        if (token.isNullOrBlank()) {
+            RideStore.setBackupStatus("Ride backup paused - sign in")
+            return@withLock
+        }
+        val pending = RideStore.unsyncedRides()
+        if (pending.isEmpty()) {
+            RideStore.setBackupStatus("Rides backed up to cloud")
+            return@withLock
+        }
+        var failed = 0
+        var error: String? = null
+        pending.take(20).forEach { ride ->
+            val result = SupabaseClient.uploadRide(ride, token)
+            if (result == null) RideStore.markSynced(ride.startedAt)
+            else { failed++; error = result }
+        }
+        RideStore.setBackupStatus(
+            if (failed == 0) "Rides backed up to cloud"
+            else "Ride backup pending - ${error ?: "retrying"}"
+        )
+    }
+
     /** The call notification disappeared: stop re-sending 0x43 and clear the card. */
     fun clearPhoneEvent() {
         phoneEventJob?.cancel()
@@ -1934,10 +1998,20 @@ class ClusterService : Service() {
         finishBondWait() // a pending pairing must not reconnect after Disconnect
         // Only a connected bike has a parking spot to save (onDestroy also
         // calls this, with no link at all).
-        if (connectionEstablished || gatt != null) saveParkedLocation(force = true)
+        // The dash is unreachable once the ignition is off, so the parking
+        // spot comes from the phone. Only a stationary disconnect qualifies;
+        // dropping the link mid-ride must not pin the scooter to the road.
+        if ((connectionEstablished || gatt != null) &&
+            ClusterRepository.wasStationaryBeforeDisconnect()
+        ) {
+            saveParkedLocation(force = true)
+        }
         stopGpsSpeed()
         // A manual disconnect after a ride must still finalise that ride.
         RideStore.onDisconnected()
+        // Back it up immediately: waiting for the slow loop used to lose the
+        // ride when the APK was updated or the process was killed right after.
+        scope.launch { uploadPendingRides() }
         // An explicit Disconnect is the end of the journey - do not let a later
         // reconnect silently merge it back into a new ride.
         if (!fromDestroy) RideStore.discardResumableRide()
@@ -2033,7 +2107,9 @@ class ClusterService : Service() {
                         // or moves the parking spot. Status 147 means the
                         // connection never happened, so neither may change.
                         stopGpsSpeed()
-                        saveParkedLocation(force = true)
+                        if (ClusterRepository.wasStationaryBeforeDisconnect()) {
+                            saveParkedLocation(force = true)
+                        }
                         RideStore.onDisconnected()
                         // No telemetry means no engine data - make that explicit.
                         ClusterRepository.warmup.value = WarmupState(message = "Engine off")
@@ -2227,7 +2303,12 @@ class ClusterService : Service() {
                     val (lat, lon) = resolveWeatherLocation()
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         runCatching { TrafficClient.weather(lat, lon) }.getOrNull()
-                    }?.let { ClusterRepository.ambientTempC.value = it.tempC }
+                    }?.let {
+                        // A single fetch feeds both the right-side ambient
+                        // readout and the full "20 C OVERCAST" weather screen.
+                        ClusterRepository.weather.value = it
+                        ClusterRepository.ambientTempC.value = it.tempC
+                    }
                 }
                 acquireWakeLock()
                 // Real phone values stop the cluster flipping between
@@ -2285,13 +2366,8 @@ class ClusterService : Service() {
                                 }
                             }
                         }
-                        RideStore.unsyncedRides().take(5).forEach { ride ->
-                            // uploadRide returns an error on HTTP/network failure,
-                            // so a failed ride stays queued for the next pass.
-                            if (SupabaseClient.uploadRide(ride, token) == null) {
-                                RideStore.markSynced(ride.startedAt)
-                            }
-                        }
+                        // A failed upload stays queued for the next pass.
+                        uploadPendingRides()
                         // Fuel, service records and odometer are read-only here.
                         CloudGarageStore.pull(token)
                         if (!riderNameRestored) {
@@ -2314,7 +2390,10 @@ class ClusterService : Service() {
                         SupabaseClient.uploadAppState(buildAppStateJson(), token)
                     }
                 }.onFailure { FrameLog.note("SYNC skipped: ${it.message?.take(80) ?: "error"}") }
-                delay(if (ClusterRepository.telemetry.value.connected) 30_000L else 120_000L)
+                // One full backup pass every five minutes: rides, cloud
+                // garage data, odometer and the settings/metrics document.
+                // A ride that ends is uploaded immediately as well.
+                delay(300_000L)
             }
             syncJob = null
         }
@@ -2368,6 +2447,26 @@ class ClusterService : Service() {
             o.put("eco_high_rpm", eco.highRpm)
             o.put("eco_samples", eco.samples)
         }
+        // Monthly bars, odometer and fuel metrics travel with the account too,
+        // so a reinstall shows the same numbers before the raw rows are pulled.
+        val fills = FuelLogStore.fills.value
+        val liveKm = if (last.odometerKm > 0) last.odometerKm
+            else CloudGarageStore.odometerKm.value
+        val monthly = monthlyDistanceKm(
+            RideStore.rides.value, FuelLogStore.monthly(), fills,
+            fills.maxByOrNull { it.dateIst }?.odometerKm, liveKm,
+            System.currentTimeMillis())
+        val monthlyJson = JSONObject()
+        monthly.forEach { (key, km) -> monthlyJson.put(key.toString(), km) }
+        o.put("monthly_km", monthlyJson)
+        o.put("cloud_odometer_km", CloudGarageStore.odometerKm.value)
+        val lifetimeKm = fills.sumOf { it.distanceKm }
+        val liters = fills.sumOf { it.liters }
+        o.put("lifetime_km", lifetimeKm)
+        o.put("lifetime_liters", liters)
+        o.put("lifetime_mileage_kmpl",
+            if (liters > 0) lifetimeKm / liters else 0.0)
+        o.put("carbon_estimate_kg", RideStore.carbonSavedKg)
         o.put("service_interval_km", SERVICE_INTERVAL_KM)
         o.put("service_reminder_from_km", SERVICE_REMINDER_FROM_KM)
         o.put("service_reminder_step_km", SERVICE_REMINDER_STEP_KM)
@@ -2495,33 +2594,33 @@ class ClusterService : Service() {
 
     /**
      * Traffic screens need BOTH a screen-select frame (5B 4C 00 <id> ...) and the
-     * matching data frame. The previous build only sent the select on a manual
-     * button, which is why nothing ever appeared. Runs only while connected,
-     * enabled, and no navigation is being mirrored.
+     * matching data frame. Weather (5 min) and cricket (6 min) own their own
+     * beats; only market and headlines rotate. Navigation owns the dash while
+     * a route is active, and a call/message or warm-up notice owns the text row.
      */
     private fun startTrafficBridge() {
         if (trafficJob?.isActive == true) return
         trafficJob = scope.launch {
-            var weather: TrafficClient.Weather? = null
             var cricket: TrafficClient.Cricket? = null
             var market: TrafficClient.Market? = null
             var news: TrafficClient.News? = null
             var lastFetch = 0L
             var index = 0
-            // Weather used to be part of the normal rotation, so the dash
-            // flipped back to it every few seconds. Give it its own cadence.
+            // A due screen waits for a free row instead of losing its slot.
             var lastWeatherShownAt = 0L
+            var lastCricketShownAt = 0L
             val weatherCooldownMs = 5 * 60_000L
             val weatherHoldMs = 10_000L
+            val cricketCooldownMs = 6 * 60_000L
+            val cricketHoldMs = 10_000L
             while (isActive) {
                 if (!ClusterRepository.trafficEnabled.value) {
                     ClusterRepository.trafficStatus.value = "Off"
                     delay(1000L)
                     continue
                 }
-                // Navigation owns the cluster while a route is active, and a
-                // call/message or the READY TO GO notice owns the text row.
-                // Switching screens here used to wipe the notice off the dash.
+                // Never steal the navigation row, and never wipe a phone card
+                // or READY TO GO notice. The show is deferred, not consumed.
                 if ((ClusterRepository.mirroring.value &&
                         ClusterRepository.navInstruction.value != null) ||
                     phoneEventJob?.isActive == true ||
@@ -2531,42 +2630,29 @@ class ClusterService : Service() {
                     continue
                 }
                 val now = System.currentTimeMillis()
-                // Refresh on the same five-minute beat as the weather card, so
-                // a new location produces fresh data for the next 10 s showing.
                 if (now - lastFetch > 300_000L) {
                     ClusterRepository.trafficStatus.value = "Fetching free data"
-                    val (lat, lon) = resolveWeatherLocation()
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        weather = runCatching { TrafficClient.weather(lat, lon) }.getOrNull()
-                        cricket = runCatching { TrafficClient.cricket() }.getOrNull()
                         market = runCatching { TrafficClient.market() }.getOrNull()
                         news = runCatching { TrafficClient.news() }.getOrNull()
                     }
-                    // The same weather value also feeds the cluster's ambient
-                    // temperature readout, so it stops showing 0 C.
-                    weather?.let {
-                        ClusterRepository.ambientTempC.value = it.tempC.toInt()
-                    }
                     lastFetch = now
                     ClusterRepository.trafficStatus.value = when {
-                        weather != null || market != null || news != null -> "Live"
+                        ClusterRepository.weather.value != null || market != null || news != null ->
+                            "Live"
                         else -> "No data - check connection"
                     }
                 }
-                // Weather is special: show it ONCE for 10 s, then leave it
-                // alone for five minutes. Including it in the rotation below
-                // is what made it reappear every couple of seconds.
-                val w = weather
+                // Weather comes from the single reading fetched by the
+                // keepalive, so the dash's ambient number and this text agree.
+                val w = ClusterRepository.weather.value
                 if (w != null && now - lastWeatherShownAt >= weatherCooldownMs) {
-                    lastWeatherShownAt = now
+                    lastWeatherShownAt = System.currentTimeMillis()
                     ClusterRepository.trafficScreen.value = TrafficScreen.WEATHER
                     write(buildScreenSwitch(TrafficScreen.WEATHER))
                     delay(300L)
                     write(buildWeatherFrameWithCode(w.code, w.tempC, w.desc, w.aqi, w.rainPct))
-                    // Hold the screen for 10 s without re-sending frames; repeated
-                    // writes are what made the dash refresh continuously. Give
-                    // way immediately if navigation or a phone card takes over.
-                    val holdUntil = System.currentTimeMillis() + weatherHoldMs
+                    val holdUntil = lastWeatherShownAt + weatherHoldMs
                     while (isActive && System.currentTimeMillis() < holdUntil &&
                         !(ClusterRepository.mirroring.value &&
                             ClusterRepository.navInstruction.value != null) &&
@@ -2577,14 +2663,38 @@ class ClusterService : Service() {
                     }
                     continue
                 }
-                // Only cycle screens that actually have data. Selecting a
-                // screen with no fetched payload made the dash show placeholder
-                // rows such as "Yet to start" and all-zero text.
-                val screens = buildList<Int> {
-                    // A match with no runs yet only renders "Yet to start".
-                    if (cricket != null && (cricket.runs1 > 0 || cricket.runs2 > 0)) {
-                        add(TrafficScreen.CRICKET)
+                // Cricket has its own six-minute beat and a fresh fetch, so a
+                // live India match (senior, A, women's or U19) is up to date.
+                // With no live match the screen is left untouched.
+                if (now - lastCricketShownAt >= cricketCooldownMs) {
+                    lastCricketShownAt = System.currentTimeMillis()
+                    cricket = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { TrafficClient.cricket() }.getOrNull()
                     }
+                    val c = cricket
+                    if (c != null && (c.runs1 > 0 || c.runs2 > 0)) {
+                        ClusterRepository.trafficScreen.value = TrafficScreen.CRICKET
+                        write(buildScreenSwitch(TrafficScreen.CRICKET))
+                        delay(300L)
+                        write(buildCricketFrame(
+                            c.team1, c.team2, c.runs1, c.wickets1, c.overs1,
+                            c.runs2, c.wickets2, c.overs2, c.state,
+                        ))
+                        val holdUntil = lastCricketShownAt + cricketHoldMs
+                        while (isActive && System.currentTimeMillis() < holdUntil &&
+                            !(ClusterRepository.mirroring.value &&
+                                ClusterRepository.navInstruction.value != null) &&
+                            phoneEventJob?.isActive != true &&
+                            warmupNoticeJob?.isActive != true
+                        ) {
+                            delay(500L)
+                        }
+                        continue
+                    }
+                }
+                // Only cycle screens that actually have data: selecting an
+                // empty screen made the dash show placeholder rows.
+                val screens = buildList<Int> {
                     if (market != null) add(TrafficScreen.MARKET)
                     if (news != null) add(TrafficScreen.DEFAULT)
                 }
@@ -2594,17 +2704,9 @@ class ClusterService : Service() {
                 }
                 val id = screens[index % screens.size]
                 ClusterRepository.trafficScreen.value = id
-                // Select the screen first, then write its data frame.
                 write(buildScreenSwitch(id))
                 delay(300L)
                 when (id) {
-                    TrafficScreen.CRICKET -> cricket?.let {
-                        write(buildCricketFrame(
-                            it.team1, it.team2,
-                            it.runs1, it.wickets1, it.overs1,
-                            it.runs2, it.wickets2, it.overs2, it.state,
-                        ))
-                    }
                     TrafficScreen.MARKET -> market?.let {
                         write(buildMarketFrame(it.niftyPct, it.sensexPct))
                         // Full values on text row 2 so the numbers are readable.

@@ -234,6 +234,24 @@ object CloudGarageStore {
         }
     }
 
+    /** Write a new service issue to the cloud, then refresh the whole cache. */
+    suspend fun addIssue(
+        token: String,
+        title: String,
+        notes: String,
+        severity: String,
+        odometerKm: Int,
+    ): String? {
+        val error = SupabaseClient.insertServiceIssue(
+            token, title, notes, severity, odometerKm)
+        if (error != null) {
+            _lastSyncLabel.value = "Issue not saved: ${error.take(60)}"
+            return error
+        }
+        pull(token)
+        return null
+    }
+
     private fun persist(
         fills: List<FuelFill>,
         records: List<ServiceRecord>,

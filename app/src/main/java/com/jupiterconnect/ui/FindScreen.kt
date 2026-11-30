@@ -1,0 +1,742 @@
+package com.jupiterconnect.ui
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.net.Uri
+import android.os.Looper
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.DirectionsWalk
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import com.jupiterconnect.session.ParkingReminderScheduler
+import com.jupiterconnect.session.ParkingRepository
+import com.jupiterconnect.session.ParkingSpot
+import com.jupiterconnect.transport.ClusterRepository
+import com.jupiterconnect.ui.theme.JupiterColors
+import com.jupiterconnect.ui.theme.JupiterConnectTheme
+import com.jupiterconnect.ui.theme.JupiterMetrics
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.osmdroid.config.Configuration
+import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.util.MapTileIndex
+import org.osmdroid.views.MapView
+import java.io.File
+import java.util.Locale
+
+private fun hasLocation(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+
+private fun formatAgo(atMs: Long): String {
+    val minutes = ((System.currentTimeMillis() - atMs) / 60_000L).coerceAtLeast(0L)
+    return when {
+        minutes < 1L -> "just now"
+        minutes < 60L -> "$minutes min ago"
+        else -> "${minutes / 60}h ${minutes % 60}m ago"
+    }
+}
+
+private fun walkingMinutes(metres: Float?): String {
+    if (metres == null) return "-- min walk"
+    val minutes = kotlin.math.ceil(metres / 1.3f / 60f).toInt().coerceAtLeast(1)
+    return "$minutes min walk"
+}
+
+private fun distanceLabel(metres: Float?): String = when {
+    metres == null -> "--"
+    metres < 1000f -> "${metres.toInt()} m away"
+    else -> "%.1f km away".format(metres / 1000f)
+}
+
+private fun bearingTo(from: Location, to: ParkingSpot): Float {
+    val result = FloatArray(2)
+    Location.distanceBetween(from.latitude, from.longitude, to.lat, to.lng, result)
+    return result[1]
+}
+
+@Composable
+@SuppressLint("MissingPermission")
+private fun rememberCurrentLocation(): Location? {
+    val context = LocalContext.current
+    var location by remember { mutableStateOf<Location?>(null) }
+    DisposableEffect(Unit) {
+        val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        if (hasLocation(context) && manager != null) {
+            val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                .filter { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
+            var cached: Location? = null
+            providers.forEach { p ->
+                runCatching { manager.getLastKnownLocation(p) }.getOrNull()?.let { fix ->
+                    if (cached == null || fix.time > cached!!.time) cached = fix
+                }
+            }
+            location = cached
+            val listener = object : LocationListener {
+                override fun onLocationChanged(loc: Location) { location = loc }
+                @Deprecated("Deprecated on newer Android")
+                override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
+                override fun onProviderEnabled(provider: String) {}
+                override fun onProviderDisabled(provider: String) {}
+            }
+            providers.forEach { p ->
+                runCatching<Unit> {
+                    manager.requestLocationUpdates(p, 2_000L, 0f, listener, Looper.getMainLooper())
+                }
+            }
+            onDispose { runCatching { manager.removeUpdates(listener) } }
+        } else {
+            onDispose { }
+        }
+    }
+    return location
+}
+
+@Composable
+private fun rememberDeviceHeading(): Float {
+    val context = LocalContext.current
+    var heading by remember { mutableStateOf(0f) }
+    DisposableEffect(Unit) {
+        val manager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val accelerometer = manager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val magnetometer = manager?.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+        var accel: FloatArray? = null
+        var magnetic: FloatArray? = null
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) accel = event.values.clone()
+                if (event.sensor.type == Sensor.TYPE_MAGNETIC_FIELD) magnetic = event.values.clone()
+                val a = accel
+                val m = magnetic
+                if (a != null && m != null) {
+                    val rotation = FloatArray(9)
+                    val inclination = FloatArray(9)
+                    if (SensorManager.getRotationMatrix(rotation, inclination, a, m)) {
+                        val angles = FloatArray(3)
+                        SensorManager.getOrientation(rotation, angles)
+                        heading = (Math.toDegrees(angles[0].toDouble()).toFloat() + 360f) % 360f
+                    }
+                }
+            }
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        if (manager != null && accelerometer != null && magnetometer != null) {
+            manager.registerListener(listener, accelerometer, SensorManager.SENSOR_DELAY_UI)
+            manager.registerListener(listener, magnetometer, SensorManager.SENSOR_DELAY_UI)
+        }
+        onDispose { manager?.unregisterListener(listener) }
+    }
+    return heading
+}
+
+@Composable
+private fun reverseAddress(lat: Double, lng: Double): String? {
+    val context = LocalContext.current
+    var address by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(lat, lng) {
+        address = withContext(Dispatchers.IO) {
+            runCatching {
+                @Suppress("DEPRECATION")
+                val lines = Geocoder(context, Locale.getDefault()).getFromLocation(lat, lng, 1)
+                lines?.firstOrNull()?.let { place ->
+                    place.thoroughfare?.takeIf { it.isNotBlank() }
+                        ?: place.featureName?.takeIf { it.isNotBlank() }
+                        ?: place.locality
+                }
+            }.getOrNull()
+        }
+    }
+    return address
+}
+
+/** Dark CartoDB tiles: no API key, and it matches the app's black/red palette. */
+private fun darkTileSource() = object : OnlineTileSourceBase(
+    "CartoDB Dark", 0, 18, 256, ".png",
+    arrayOf("https://a.basemaps.cartocdn.com/dark_all/"),
+) {
+    override fun getTileURLString(pMapTileIndex: Long): String =
+        baseUrl + MapTileIndex.getZoom(pMapTileIndex) + "/" +
+            MapTileIndex.getX(pMapTileIndex) + "/" +
+            MapTileIndex.getY(pMapTileIndex) + mImageFilenameEnding
+}
+
+@Composable
+private fun ParkingMapCard(
+    spot: ParkingSpot?,
+    loading: Boolean,
+    savedAtMs: Long,
+    onSaved: () -> Unit,
+) {
+    val context = LocalContext.current
+    val inspection = LocalInspectionMode.current
+    val glow by rememberInfiniteTransition().animateFloat(
+        initialValue = 0.18f, targetValue = 0.48f,
+        animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
+    )
+    val drop = remember { Animatable(1f) }
+    LaunchedEffect(savedAtMs) {
+        if (savedAtMs > 0L) {
+            drop.snapTo(0f)
+            drop.animateTo(1f, tween(700))
+            onSaved()
+        }
+    }
+    Box(
+        Modifier.fillMaxWidth().height(250.dp)
+            .clip(RoundedCornerShape(JupiterMetrics.Card))
+            .background(JupiterColors.Low)
+            .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Card)),
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            loading -> ShimmerMap()
+            spot == null -> RadarEmpty()
+            inspection -> StaticPreviewMap()
+            else -> AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    Configuration.getInstance().userAgentValue = "JupiterConnect/1.1"
+                    val base = File(ctx.cacheDir, "osmdroid")
+                    Configuration.getInstance().osmdroidBasePath = base
+                    Configuration.getInstance().osmdroidTileCache = File(base, "tiles")
+                    Configuration.getInstance().load(
+                        ctx, ctx.getSharedPreferences("jupiter_osmdroid", Context.MODE_PRIVATE))
+                    MapView(ctx).apply {
+                        setTileSource(darkTileSource())
+                        setMultiTouchControls(false)
+                        isClickable = false
+                        controller.setZoom(16.0)
+                    }
+                },
+                update = { map ->
+                    map.controller.setCenter(GeoPoint(spot.lat, spot.lng))
+                },
+            )
+        }
+        if (spot != null && !loading) {
+            PinOverlay(glow = glow, drop = drop.value)
+        }
+    }
+}
+
+@Composable
+private fun PinOverlay(glow: Float, drop: Float) {
+    Canvas(Modifier.fillMaxSize()) {
+        val centre = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
+        val t = drop.coerceIn(0f, 1f)
+        val lift = (1f - t) * 46f
+        val bounce = if (t < 1f) kotlin.math.sin(t * Math.PI).toFloat() * 0.18f else 0f
+        val scale = 1f + bounce
+        drawCircle(
+            brush = Brush.radialGradient(
+                listOf(JupiterColors.Red.copy(alpha = glow), Color.Transparent)),
+            radius = 72f * scale,
+            center = centre,
+        )
+        drawCircle(
+            JupiterColors.Red,
+            radius = 26f * scale,
+            center = androidx.compose.ui.geometry.Offset(centre.x, centre.y - lift),
+        )
+        drawCircle(
+            Color.White,
+            radius = 5f * scale,
+            center = androidx.compose.ui.geometry.Offset(centre.x, centre.y - lift),
+        )
+    }
+}
+
+@Composable
+private fun RadarEmpty() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val c = androidx.compose.ui.geometry.Offset(size.width / 2, size.height / 2)
+            drawCircle(
+                brush = Brush.radialGradient(listOf(
+                    JupiterColors.Red.copy(alpha = 0.16f), Color.Transparent)),
+                radius = size.minDimension * 0.48f,
+                center = c,
+            )
+            for (i in 1..3) {
+                drawCircle(JupiterColors.Outline,
+                    radius = size.minDimension * (0.13f * i),
+                    center = c, style = Stroke(1.dp.toPx()))
+            }
+            drawLine(JupiterColors.Outline,
+                androidx.compose.ui.geometry.Offset(0f, c.y),
+                androidx.compose.ui.geometry.Offset(size.width, c.y), 1.dp.toPx())
+            drawLine(JupiterColors.Outline,
+                androidx.compose.ui.geometry.Offset(c.x, 0f),
+                androidx.compose.ui.geometry.Offset(c.x, size.height), 1.dp.toPx())
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(64.dp).clip(CircleShape).background(JupiterColors.Red),
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.LocationOn, "Parked location",
+                    modifier = Modifier.size(32.dp), tint = Color.White)
+            }
+            Spacer(Modifier.height(18.dp))
+            Text("Park your scooter to save its spot", fontSize = 13.sp,
+                color = JupiterColors.OnSurface, textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ShimmerMap() {
+    val alpha by rememberInfiniteTransition().animateFloat(
+        initialValue = 0.20f, targetValue = 0.70f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+    )
+    Box(Modifier.fillMaxSize().background(JupiterColors.High),
+        contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawRect(
+                JupiterColors.Accent.copy(alpha = alpha * 0.12f),
+                topLeft = androidx.compose.ui.geometry.Offset(0f, size.height * 0.28f),
+                size = androidx.compose.ui.geometry.Size(size.width, size.height * 0.44f),
+            )
+        }
+        Text("Locating scooter...", fontSize = 13.sp, color = JupiterColors.OnSurfaceVariant)
+    }
+}
+
+@Composable
+private fun StaticPreviewMap() {
+    Canvas(Modifier.fillMaxSize().background(JupiterColors.Low)) {
+        val stroke = 2.dp.toPx()
+        for (i in 1..4) {
+            val y = size.height * i / 5f
+            drawLine(JupiterColors.Outline,
+                androidx.compose.ui.geometry.Offset(0f, y),
+                androidx.compose.ui.geometry.Offset(size.width, y), stroke)
+        }
+        for (i in 1..3) {
+            val x = size.width * i / 4f
+            drawLine(JupiterColors.Outline,
+                androidx.compose.ui.geometry.Offset(x, 0f),
+                androidx.compose.ui.geometry.Offset(x, size.height), stroke)
+        }
+    }
+}
+
+@Composable
+private fun CompassArrow(bearing: Float, heading: Float, available: Boolean) {
+    val rotation = bearing - heading
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(54.dp).clip(CircleShape)
+            .background(JupiterColors.RedTint)
+            .border(1.dp, JupiterColors.Outline, CircleShape),
+            contentAlignment = Alignment.Center) {
+            Icon(
+                Icons.Rounded.Navigation, "Direction to scooter",
+                modifier = Modifier.size(28.dp)
+                    .graphicsLayer { rotationZ = if (available) rotation else 0f },
+                tint = if (available) JupiterColors.Accent else JupiterColors.OnSurfaceVariant,
+            )
+        }
+        Text(if (available) "Live compass" else "Compass unavailable",
+            fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
+    }
+}
+
+@Composable
+private fun ParkingInfoCard(
+    spot: ParkingSpot?,
+    address: String?,
+    loading: Boolean,
+    distanceM: Float?,
+    bearing: Float,
+    heading: Float,
+    compassAvailable: Boolean,
+    locationGranted: Boolean,
+    onNavigate: () -> Unit,
+    onShare: () -> Unit,
+    onSaveCurrent: () -> Unit,
+) {
+    RedCard(bar = true) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Label("PARKED")
+                Text(if (spot == null) "No spot saved yet"
+                    else "Parked ${formatAgo(spot.atMs)}",
+                    fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                    color = JupiterColors.OnSurface)
+                if (loading) {
+                    Spacer(Modifier.height(8.dp))
+                    Box(Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(6.dp))
+                        .background(JupiterColors.High))
+                } else {
+                    Text(address ?: spot?.coordinates ?: "--, --",
+                        fontSize = 13.sp, color = JupiterColors.OnSurfaceVariant)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("${distanceLabel(distanceM)} · ${walkingMinutes(distanceM)}",
+                    fontSize = 13.sp, color = JupiterColors.Accent)
+                if (spot?.approximate == true) {
+                    Text("Approximate fix" +
+                        if (spot.accuracyM > 0) " · ±${spot.accuracyM.toInt()} m" else "",
+                        fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            CompassArrow(bearing, heading, compassAvailable)
+        }
+        if (!locationGranted) {
+            Spacer(Modifier.height(10.dp))
+            Text("Location permission is needed to save where you parked.",
+                fontSize = 12.sp, color = JupiterColors.Error)
+        }
+        Spacer(Modifier.height(14.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
+        Spacer(Modifier.height(14.dp))
+        PrimaryButton("Navigate to scooter", onNavigate, Modifier.fillMaxWidth())
+        Spacer(Modifier.height(10.dp))
+        SecondaryButton("Share location", onShare, Modifier.fillMaxWidth())
+        Spacer(Modifier.height(10.dp))
+        SecondaryButton("Save current location", onSaveCurrent, Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun ParkingExtrasCard(
+    spot: ParkingSpot?,
+    onNote: (String) -> Unit,
+    onPickPhoto: () -> Unit,
+    photo: ImageBitmap?,
+    onReminder: (Long) -> Unit,
+    onCancelReminder: () -> Unit,
+) {
+    RedCard {
+        Label("PARKING EXTRAS")
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = spot?.note.orEmpty(),
+            onValueChange = onNote,
+            label = { Text("Note (level, landmark...)") },
+            maxLines = 2,
+            shape = RoundedCornerShape(JupiterMetrics.Button),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconCircle(Icons.Rounded.CameraAlt, "Parking photo")
+            Spacer(Modifier.width(12.dp))
+            Text(if (spot?.photoUri?.isNotBlank() == true) "Photo attached"
+                else "Add a photo of the spot",
+                Modifier.weight(1f), fontSize = 13.sp, color = JupiterColors.OnSurface)
+            SecondaryButton("Choose", onPickPhoto)
+        }
+        if (photo != null) {
+            Spacer(Modifier.height(10.dp))
+            Image(photo, "Parking spot", modifier = Modifier.fillMaxWidth().height(110.dp)
+                .clip(RoundedCornerShape(JupiterMetrics.Chip)), contentScale = ContentScale.Crop)
+        }
+        Spacer(Modifier.height(14.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
+        Spacer(Modifier.height(12.dp))
+        Label("PARKING TIMER")
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(15L, 30L, 60L, 120L).forEach { minutes ->
+                SecondaryButton("${minutes}m",
+                    { onReminder(System.currentTimeMillis() + minutes * 60_000L) },
+                    Modifier.weight(1f))
+            }
+        }
+        if (spot != null && spot.reminderAtMs > 0L) {
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Reminder set", Modifier.weight(1f), fontSize = 12.sp,
+                    color = JupiterColors.Accent)
+                SecondaryButton("Cancel", onCancelReminder)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FindView(
+    spot: ParkingSpot?,
+    address: String?,
+    loading: Boolean,
+    distanceM: Float?,
+    bearing: Float,
+    heading: Float,
+    compassAvailable: Boolean,
+    locationGranted: Boolean,
+    photo: ImageBitmap?,
+    activeTab: Int?,
+    savedAtMs: Long,
+    onSaved: () -> Unit,
+    onNavigate: () -> Unit,
+    onShare: () -> Unit,
+    onSaveCurrent: () -> Unit,
+    onNote: (String) -> Unit,
+    onPickPhoto: () -> Unit,
+    onReminder: (Long) -> Unit,
+    onCancelReminder: () -> Unit,
+    onTab: (Int) -> Unit,
+    onSettings: () -> Unit,
+) {
+    JupiterShell("Find", "YOUR SCOOTER", activeTab, onTab, onSettings) {
+        Spacer(Modifier.height(4.dp))
+        ParkingMapCard(spot, loading, savedAtMs, onSaved)
+        Spacer(Modifier.height(10.dp))
+        ParkingInfoCard(spot, address, loading, distanceM, bearing, heading,
+            compassAvailable, locationGranted, onNavigate, onShare, onSaveCurrent)
+        Spacer(Modifier.height(10.dp))
+        ParkingExtrasCard(spot, onNote, onPickPhoto, photo, onReminder, onCancelReminder)
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+/** Find tab: a phone-GPS parked-location helper. The BLE cluster cannot be
+ * found once the ignition is off, so there is no "Find my cluster" control. */
+@Composable
+fun FindScreenV2(
+    activeTab: Int?,
+    onTab: (Int) -> Unit,
+    onSettings: () -> Unit,
+    onRequestLocationPermission: () -> Unit,
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val spot by ParkingRepository.spot.collectAsState()
+    val current = rememberCurrentLocation()
+    val heading = rememberDeviceHeading()
+    val address = if (spot != null) reverseAddress(spot!!.lat, spot!!.lng) else null
+    val loading = spot != null && address == null
+    val bearing = remember(current, spot) {
+        if (current != null && spot != null) bearingTo(current!!, spot!!) else 0f
+    }
+    val distanceM = remember(current, spot) {
+        if (current != null && spot != null) {
+            val result = FloatArray(1)
+            Location.distanceBetween(current!!.latitude, current!!.longitude,
+                spot!!.lat, spot!!.lng, result)
+            result[0]
+        } else null
+    }
+    var photo by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(spot?.photoUri) {
+        val uri = spot?.photoUri
+        photo = if (uri.isNullOrBlank()) null else withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openInputStream(Uri.parse(uri))?.use {
+                    BitmapFactory.decodeStream(it)?.asImageBitmap()
+                }
+            }.getOrNull()
+        }
+    }
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ParkingRepository.updateExtras(photoUri = uri.toString())
+        }
+    }
+    fun tick() = haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+
+    FindView(
+        spot = spot,
+        address = address,
+        loading = loading,
+        distanceM = distanceM,
+        bearing = bearing,
+        heading = heading,
+        compassAvailable = current != null,
+        locationGranted = hasLocation(context),
+        photo = photo,
+        activeTab = activeTab,
+        savedAtMs = spot?.atMs ?: 0L,
+        onSaved = {},
+        onNavigate = {
+            tick()
+            val dest = spot?.let { "${it.lat},${it.lng}" } ?: return@FindView
+            val uri = Uri.parse(
+                "https://www.google.com/maps/dir/?api=1&destination=$dest&travelmode=walking")
+            val maps = Intent(Intent.ACTION_VIEW, uri)
+                .setPackage("com.google.android.apps.maps")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(maps) }.isFailure) {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW,
+                        Uri.parse("google.navigation:q=$dest&mode=w"))
+                        .setPackage("com.google.android.apps.maps")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+        },
+        onShare = {
+            tick()
+            val link = spot?.let { "https://www.google.com/maps/search/?api=1&query=${it.lat},${it.lng}" }
+                ?: return@FindView
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, "Scooter parked here: $link")
+            }
+            runCatching {
+                context.startActivity(Intent.createChooser(send, "Share location"))
+            }
+        },
+        onSaveCurrent = {
+            tick()
+            if (!hasLocation(context)) {
+                onRequestLocationPermission()
+            } else {
+                val fix = current
+                if (fix != null) {
+                    ParkingRepository.save(fix.latitude, fix.longitude, fix.accuracy,
+                        System.currentTimeMillis(), approximate = fix.accuracy > 50f)
+                } else {
+                    ClusterRepository.refreshParkedLocation()
+                }
+            }
+        },
+        onNote = { text -> ParkingRepository.updateExtras(note = text.take(120)) },
+        onPickPhoto = { tick(); pickPhoto.launch("image/*") },
+        onReminder = { at ->
+            tick()
+            ParkingRepository.updateExtras(reminderAtMs = at)
+            ParkingReminderScheduler.schedule(context, at)
+        },
+        onCancelReminder = {
+            tick()
+            ParkingRepository.updateExtras(reminderAtMs = 0L)
+            ParkingReminderScheduler.cancel(context)
+        },
+        onTab = onTab,
+        onSettings = onSettings,
+    )
+}
+
+@Preview(showBackground = true, name = "No location saved")
+@Composable
+private fun PreviewFindEmpty() {
+    JupiterConnectTheme {
+        FindView(
+            spot = null, address = null, loading = false, distanceM = null,
+            bearing = 0f, heading = 0f, compassAvailable = false,
+            locationGranted = true, photo = null, activeTab = 3, savedAtMs = 0L,
+            onSaved = {}, onNavigate = {}, onShare = {}, onSaveCurrent = {},
+            onNote = {}, onPickPhoto = {}, onReminder = {}, onCancelReminder = {},
+            onTab = {}, onSettings = {},
+        )
+    }
+}
+
+@Preview(showBackground = true, name = "Saved location")
+@Composable
+private fun PreviewFindSaved() {
+    JupiterConnectTheme {
+        FindView(
+            spot = ParkingSpot(17.3850, 78.4867, 12f,
+                System.currentTimeMillis() - 2 * 3_600_000L - 15 * 60_000L,
+                note = "Level 2, near the lift"),
+            address = "Rajiv Gandhi International Airport Road",
+            loading = false, distanceM = 840f, bearing = 62f, heading = 10f,
+            compassAvailable = true, locationGranted = true, photo = null,
+            activeTab = 3, savedAtMs = System.currentTimeMillis(),
+            onSaved = {}, onNavigate = {}, onShare = {}, onSaveCurrent = {},
+            onNote = {}, onPickPhoto = {}, onReminder = {}, onCancelReminder = {},
+            onTab = {}, onSettings = {},
+        )
+    }
+}
+
+@Preview(showBackground = true, name = "Loading")
+@Composable
+private fun PreviewFindLoading() {
+    JupiterConnectTheme {
+        FindView(
+            spot = ParkingSpot(17.3850, 78.4867, 12f, System.currentTimeMillis() - 900_000L),
+            address = null, loading = true, distanceM = null,
+            bearing = 0f, heading = 0f, compassAvailable = false,
+            locationGranted = true, photo = null, activeTab = 3, savedAtMs = 0L,
+            onSaved = {}, onNavigate = {}, onShare = {}, onSaveCurrent = {},
+            onNote = {}, onPickPhoto = {}, onReminder = {}, onCancelReminder = {},
+            onTab = {}, onSettings = {},
+        )
+    }
+}

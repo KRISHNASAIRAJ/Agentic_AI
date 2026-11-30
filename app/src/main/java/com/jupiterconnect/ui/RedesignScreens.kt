@@ -2,9 +2,12 @@ package com.jupiterconnect.ui
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LocationOn
@@ -111,6 +115,7 @@ import com.jupiterconnect.session.Ride
 import com.jupiterconnect.session.RideAnalytics
 import com.jupiterconnect.session.nextServiceFromRecords
 import com.jupiterconnect.session.RideStore
+import com.jupiterconnect.session.ServiceIssue
 import com.jupiterconnect.sync.SupabaseClient
 import com.jupiterconnect.session.WarmupPhase
 import com.jupiterconnect.session.lastMonthKeys
@@ -121,6 +126,7 @@ import com.jupiterconnect.transport.ClusterRepository
 import com.jupiterconnect.ui.theme.JupiterColors
 import com.jupiterconnect.ui.theme.JupiterMetrics
 import com.jupiterconnect.ui.theme.NumberStyle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
@@ -196,7 +202,7 @@ fun JupiterShell(
 
 /** One section-label style: 11sp, tracked once, never shouty. */
 @Composable
-private fun Label(text: String) = Text(
+internal fun Label(text: String) = Text(
     text.uppercase(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
     color = JupiterColors.OnSurfaceVariant, letterSpacing = 1.sp,
     maxLines = 1,
@@ -212,7 +218,7 @@ private fun TileLabel(text: String) = Text(
 
 /** The only card in the app. A hairline edge gives depth without a shadow. */
 @Composable
-private fun RedCard(bar: Boolean = false, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+internal fun RedCard(bar: Boolean = false, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Row(
         modifier.fillMaxWidth().clip(RoundedCornerShape(JupiterMetrics.Card))
             .background(JupiterColors.Low)
@@ -226,7 +232,7 @@ private fun RedCard(bar: Boolean = false, modifier: Modifier = Modifier, content
 }
 
 @Composable
-private fun IconCircle(icon: ImageVector, label: String) = Box(
+internal fun IconCircle(icon: ImageVector, label: String) = Box(
     Modifier.size(40.dp).clip(CircleShape).background(JupiterColors.RedTint),
     contentAlignment = Alignment.Center,
 ) { Icon(icon, label, modifier = Modifier.size(20.dp), tint = JupiterColors.Accent) }
@@ -427,7 +433,7 @@ private fun BigValue(value: String, unit: String, size: Int = 40) {
 }
 
 @Composable
-private fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) = Button(
+internal fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) = Button(
     onClick = onClick, modifier = modifier.height(48.dp),
     shape = RoundedCornerShape(JupiterMetrics.Button),
     colors = ButtonDefaults.buttonColors(
@@ -435,7 +441,7 @@ private fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier 
 ) { Text(text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
 
 @Composable
-private fun SecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) = OutlinedButton(
+internal fun SecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) = OutlinedButton(
     onClick = onClick, modifier = modifier.height(48.dp),
     shape = RoundedCornerShape(JupiterMetrics.Button),
     border = BorderStroke(1.dp, JupiterColors.Accent.copy(alpha = 0.55f)),
@@ -783,8 +789,6 @@ fun RideScreenV2(
     telemetry: Telemetry,
     lastReading: com.jupiterconnect.session.LastReading,
     instruction: NavInstruction?,
-    mirroring: Boolean,
-    onMirroring: (Boolean) -> Unit,
     activeTab: Int?,
     onTab: (Int) -> Unit,
     onSettings: () -> Unit,
@@ -854,19 +858,8 @@ fun RideScreenV2(
         Label("STATS")
         Spacer(Modifier.height(10.dp))
         RedCard { VehicleDetailsRows(telemetry, lastReading) }
-        Spacer(Modifier.height(10.dp))
-        RedCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconCircle(Icons.Rounded.Navigation, "Navigation mirroring")
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Navigation mirroring", fontSize = 15.sp, color = JupiterColors.OnSurface)
-                    Text("Send turn-by-turn to the cluster", fontSize = 12.sp,
-                        color = JupiterColors.OnSurfaceVariant)
-                }
-                JSwitch(checked = mirroring, onCheckedChange = onMirroring)
-            }
-        }
+        // Navigation mirroring is a setting, not trip data: it lives in More
+        // with the other toggles so this tab stays about the current ride.
     }
 }
 
@@ -888,10 +881,9 @@ fun RidesScreenV2(
     val lastFillOdo = remember(fills) { fills.maxByOrNull { it.dateIst }?.odometerKm }
     var expandedId by remember { mutableStateOf<Long?>(null) }
     var selectedBar by remember { mutableStateOf<Int?>(null) }
-    val syncLabel by CloudGarageStore.lastSyncLabel.collectAsState()
-    val kicker = if (SupabaseClient.isSignedIn()) syncLabel.uppercase()
-    else "OFFLINE - SIGN IN FOR FUEL HISTORY"
-    JupiterShell("Rides", kicker, activeTab, onTab, onSettings) {
+    // Cloud status lives in More, below Log out; the Rides header stays a
+    // plain section title so the metrics read as the content of the tab.
+    JupiterShell("Rides", "YOUR RIDES", activeTab, onTab, onSettings) {
         Spacer(Modifier.height(4.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             RedCard(modifier = Modifier.weight(1f)) {
@@ -906,6 +898,14 @@ fun RidesScreenV2(
                     color = JupiterColors.OnSurfaceVariant)
             }
         }
+        Spacer(Modifier.height(10.dp))
+        // Compact estimate with no explanation copy; uses cloud odo when the
+        // bike has not been linked today.
+        RedCard {
+            Text("CARBON ESTIMATE  ${"%.1f".format(RideStore.carbonSavedKg)} kg",
+                fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                color = JupiterColors.OnSurface)
+        }
         Spacer(Modifier.height(18.dp))
         if (rides.isEmpty()) {
             RedCard { Text("No rides saved yet.", color = JupiterColors.OnSurfaceVariant, fontSize = 13.sp) }
@@ -917,21 +917,27 @@ fun RidesScreenV2(
             Text(restoreStatus, fontSize = 12.sp, color = JupiterColors.Accent)
             Spacer(Modifier.height(8.dp))
         }
+        val backupStatus by RideStore.backupStatus.collectAsState()
+        if (backupStatus.isNotBlank()) {
+            Text(backupStatus, fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+            Spacer(Modifier.height(8.dp))
+        }
         Spacer(Modifier.height(18.dp))
         Label("HISTORY · LAST 6 MONTHS")
         Spacer(Modifier.height(10.dp))
-        val months = remember(rides, fuelMonths, lastFillOdo, lastOdo.odometerKm) {
+        val months = remember(rides, fuelMonths, fills, lastFillOdo, lastOdo.odometerKm) {
             val fmt = java.text.DateFormatSymbols().shortMonths
             val now = System.currentTimeMillis()
             val kmByKey = monthlyDistanceKm(
                 rides = rides,
                 fuelMonths = fuelMonths,
+                fills = fills,
                 lastFillOdometerKm = lastFillOdo,
                 currentOdometerKm = lastOdo.odometerKm,
                 nowMs = now,
             )
-            // Past months keep their imported/locked values; only this
-            // month also includes kilometres ridden since the last fill.
+            // Every bar comes from cloud odometer deltas where fills exist;
+            // the live tail fills in the current month.
             lastMonthKeys(6, now).map { key ->
                 Triple(fmt[key % 100], kmByKey[key] ?: 0.0, key)
             }
@@ -1261,114 +1267,8 @@ fun AllRidesScreen(rides: List<Ride>, onBack: () -> Unit) {
 
 // ------------------------------------------------------------------- FIND
 
-@Composable
-fun FindScreenV2(
-    activeTab: Int?,
-    onTab: (Int) -> Unit,
-    onSettings: () -> Unit,
-    onFindCluster: () -> Unit,
-    rememberedAddress: String?,
-) {
-    val context = LocalContext.current
-    val parked by RideStore.parkedLocation.collectAsState()
-    JupiterShell("Find", "YOUR SCOOTER", activeTab, onTab, onSettings) {
-        Spacer(Modifier.height(4.dp))
-        Box(Modifier.fillMaxWidth().height(250.dp)
-            .clip(RoundedCornerShape(JupiterMetrics.Card))
-            .background(JupiterColors.Low)
-            .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Card)),
-            contentAlignment = Alignment.Center) {
-            Canvas(Modifier.fillMaxSize()) {
-                val c = Offset(size.width / 2, size.height / 2)
-                drawCircle(
-                    brush = Brush.radialGradient(listOf(
-                        JupiterColors.Red.copy(alpha = 0.20f), Color.Transparent)),
-                    radius = size.minDimension * 0.48f,
-                    center = c,
-                )
-                // A quiet locator grid gives the marker somewhere to sit.
-                for (i in 1..3) {
-                    drawCircle(JupiterColors.Outline, radius = size.minDimension * (0.13f * i),
-                        center = c, style = Stroke(1.dp.toPx()))
-                }
-                drawLine(JupiterColors.Outline, Offset(0f, c.y), Offset(size.width, c.y), 1.dp.toPx())
-                drawLine(JupiterColors.Outline, Offset(c.x, 0f), Offset(c.x, size.height), 1.dp.toPx())
-            }
-            Box(
-                Modifier.size(64.dp).clip(CircleShape).background(JupiterColors.Red),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.LocationOn, "Parked location",
-                    modifier = Modifier.size(32.dp), tint = Color.White)
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        RedCard(bar = true) {
-            Label("LAST PARKED")
-            Spacer(Modifier.height(8.dp))
-            Text(parked?.coordinates ?: "--, --", fontSize = 20.sp,
-                fontWeight = FontWeight.Medium, color = JupiterColors.OnSurface)
-            Text(if (parked == null) "No location saved yet"
-                else "Saved ${parked!!.timeLabel}" +
-                    if (parked!!.approximate) " · approximate fix" else "",
-                fontSize = 13.sp, color = JupiterColors.OnSurfaceVariant)
-            val parkedNote by ClusterRepository.parkedStatus.collectAsState()
-            if (parkedNote.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
-                Text(parkedNote, fontSize = 11.sp, color = JupiterColors.Accent)
-            }
-            Spacer(Modifier.height(10.dp))
-            SecondaryButton("Refresh location",
-                { ClusterRepository.refreshParkedLocation() },
-                Modifier.fillMaxWidth())
-            Spacer(Modifier.height(10.dp))
-            PrimaryButton("Navigate to scooter", {
-                val p = parked ?: return@PrimaryButton
-                val dest = "${p.lat},${p.lng}"
-                // Walking directions to where the scooter was parked: you are
-                // on foot going back to it, and walking routes use footpaths.
-                // This is separate from voice/normal navigation, which keeps
-                // its own two-wheeler travel mode.
-                // Maps URLs: travelmode=walking selects the walking tab.
-                val uri = Uri.parse(
-                    "https://www.google.com/maps/dir/?api=1" +
-                        "&destination=$dest&travelmode=walking",
-                )
-                val intent = Intent(Intent.ACTION_VIEW, uri)
-                    .setPackage("com.google.android.apps.maps")
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (runCatching { context.startActivity(intent) }.isFailure) {
-                    // Older Maps builds: google.navigation &mode=w = walking.
-                    runCatching {
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW,
-                                Uri.parse("google.navigation:q=$dest&mode=w"))
-                                .setPackage("com.google.android.apps.maps")
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }
-                }
-            }, Modifier.fillMaxWidth())
-        }
-        Spacer(Modifier.height(10.dp))
-        RedCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconCircle(Icons.Rounded.NotificationsActive, "Find my cluster")
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Find my cluster", fontSize = 15.sp, color = JupiterColors.OnSurface)
-                    Text(rememberedAddress ?: "No remembered cluster", fontSize = 12.sp,
-                        color = JupiterColors.OnSurfaceVariant)
-                }
-                IconButton(onClick = onFindCluster) {
-                    Icon(Icons.Rounded.ChevronRight, "Open devices",
-                        tint = JupiterColors.Accent)
-                }
-            }
-        }
-    }
-}
-
+// Find lives in FindScreen.kt: the BLE "Find my cluster" card is gone because
+// the dash is unreachable with the ignition off.
 // ---------------------------------------------------------------- DEVICES
 
 // ------------------------------------------------------------------- MORE
@@ -1494,84 +1394,109 @@ fun CloudLoginDialog(
     onDismiss: () -> Unit,
     onSuccess: () -> Unit,
 ) {
+    val context = LocalContext.current
+    // "Remove animations" must also skip the sign-in reveal.
+    val reduceMotion = remember {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+    var progress by remember { mutableStateOf(0f) }
+    var introDone by remember { mutableStateOf(reduceMotion) }
+    var success by remember { mutableStateOf(false) }
+    val journey = remember { Animatable(0f) }
+    LaunchedEffect(reduceMotion) {
+        if (reduceMotion) {
+            progress = 1f
+            introDone = true
+            return@LaunchedEffect
+        }
+        journey.animateTo(1f, tween(2200, easing = FastOutSlowInEasing)) {
+            progress = value
+        }
+        introDone = true
+    }
     Dialog(onDismissRequest = { /* sign-in is required while signed out */ }) {
         RedCard(bar = true) {
             Label("MERIDIAN SIGN IN")
-            Spacer(Modifier.height(14.dp))
-            var user by remember { mutableStateOf("") }
-            var password by remember { mutableStateOf("") }
-            var result by remember { mutableStateOf("") }
-            var busy by remember { mutableStateOf(false) }
-            val scope = rememberCoroutineScope()
-            OutlinedTextField(
-                value = user,
-                onValueChange = { user = it },
-                label = { Text("Email") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                shape = RoundedCornerShape(JupiterMetrics.Button),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Password") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                shape = RoundedCornerShape(JupiterMetrics.Button),
-                modifier = Modifier.fillMaxWidth(),
+            Spacer(Modifier.height(12.dp))
+            // Scooter rides in, camera closes on the cluster, then the form
+            // appears. After a good login the same cluster shows a green tick.
+            LoginJourney(
+                progress = if (success) 1f else progress,
+                success = success,
+                modifier = Modifier.fillMaxWidth().height(150.dp),
             )
             Spacer(Modifier.height(14.dp))
-            PrimaryButton("Sign in", {
-                if (!busy) {
-                    busy = true
-                    scope.launch {
-                        result = com.jupiterconnect.sync.SupabaseClient.signIn(
-                            user.trim(), password) ?: run {
-                            ClusterRepository.requestGarageSync()
-                            onSuccess()
-                            "Signed in - syncing now"
-                        }
-                        busy = false
-                    }
-                }
-            }, Modifier.fillMaxWidth())
-            if (result.isNotBlank()) {
+            if (success) {
+                Text("Signed in - opening your rides",
+                    fontSize = 14.sp, color = JupiterColors.OnSurface)
+            } else if (!introDone) {
+                Text("Bringing the scooter into view...",
+                    fontSize = 13.sp, color = JupiterColors.OnSurfaceVariant)
+            } else {
+                var user by remember { mutableStateOf("") }
+                var password by remember { mutableStateOf("") }
+                var result by remember { mutableStateOf("") }
+                var busy by remember { mutableStateOf(false) }
+                val scope = rememberCoroutineScope()
+                OutlinedTextField(
+                    value = user,
+                    onValueChange = { user = it },
+                    label = { Text("Email") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    shape = RoundedCornerShape(JupiterMetrics.Button),
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Spacer(Modifier.height(10.dp))
-                Text(result, fontSize = 12.sp, color = JupiterColors.Accent)
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    shape = RoundedCornerShape(JupiterMetrics.Button),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(14.dp))
+                PrimaryButton("Sign in", {
+                    if (!busy) {
+                        busy = true
+                        scope.launch {
+                            val error = SupabaseClient.signIn(user.trim(), password)
+                            if (error == null) {
+                                success = true
+                                delay(1200L) // let the green tick land
+                                ClusterRepository.requestGarageSync()
+                                onSuccess()
+                            } else {
+                                result = error
+                                busy = false
+                            }
+                        }
+                    }
+                }, Modifier.fillMaxWidth())
+                if (result.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(result, fontSize = 12.sp, color = JupiterColors.Accent)
+                }
             }
         }
     }
 }
 
+/** Daily-use controls, in the order requested: call, traffic, greeting, alert. */
 @Composable
-private fun SettingsContent(
-    notificationAccess: Boolean,
-    bleReady: Boolean,
-    contactsGranted: Boolean,
-    callLogGranted: Boolean,
+private fun DailyControlsContent(
     phoneMirroring: Boolean,
     onPhoneMirroring: (Boolean) -> Unit,
-    email: String?,
-    onNotificationAccess: () -> Unit,
-    onSignOut: () -> Unit,
+    mirroring: Boolean,
+    onMirroring: (Boolean) -> Unit,
     onPickPhoto: () -> Unit,
 ) {
-    RedCard {
-        Label("CLUSTER")
-        Spacer(Modifier.height(10.dp))
-        listOf("Model" to "Jupiter 125", "Protocol" to "SmartXonnect BLE",
-            "Link" to if (notificationAccess) "Ready" else "Needs access").forEach { (k, v) ->
-            Row(Modifier.padding(vertical = 4.dp)) {
-                Text(k, Modifier.weight(1f), fontSize = 13.sp, color = JupiterColors.OnSurfaceVariant)
-                Text(v, fontSize = 13.sp,
-                    color = if (k == "Link") JupiterColors.Accent else JupiterColors.OnSurface)
-            }
-        }
-    }
-    Spacer(Modifier.height(10.dp))
     RedCard(bar = true) {
         Row(
             Modifier.fillMaxWidth(),
@@ -1583,42 +1508,15 @@ private fun SettingsContent(
         }
     }
     Spacer(Modifier.height(10.dp))
-
     RedCard(bar = true) {
-        Label("CLOUD SYNC")
-        Spacer(Modifier.height(8.dp))
-        Text(email ?: "Not signed in", fontSize = 15.sp, color = JupiterColors.OnSurface)
-    }
-    Spacer(Modifier.height(10.dp))
-    RedCard {
-        Label("HIGH SPEED ALERT")
-        Spacer(Modifier.height(8.dp))
-        val alert by ClusterRepository.highSpeedAlert.collectAsState()
-        val limit by ClusterRepository.highSpeedAlertSpeed.collectAsState()
-        val connected by ClusterRepository.telemetry.collectAsState()
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Alert at $limit km/h", fontSize = 15.sp, color = JupiterColors.OnSurface)
-                Text(if (connected.connected) "Linked" else "Waiting for cluster",
-                    fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
-            }
-            OutlinedButton(
-                onClick = { ClusterRepository.setHighSpeedAlertSpeed(limit - 5) },
-                modifier = Modifier.size(44.dp), shape = RoundedCornerShape(14.dp),
-            ) { Text("-") }
-            Spacer(Modifier.width(6.dp))
-            OutlinedButton(
-                onClick = { ClusterRepository.setHighSpeedAlertSpeed(limit + 5) },
-                modifier = Modifier.size(44.dp), shape = RoundedCornerShape(14.dp),
-            ) { Text("+") }
-            Spacer(Modifier.width(8.dp))
-            JSwitch(
-                checked = alert,
-                onCheckedChange = { ClusterRepository.setHighSpeedAlert(it) },
-            )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Label("NAVIGATION MIRRORING")
+            JSwitch(checked = mirroring, onCheckedChange = onMirroring)
         }
-
     }
     Spacer(Modifier.height(10.dp))
     RedCard(bar = true) {
@@ -1654,7 +1552,6 @@ private fun SettingsContent(
         SecondaryButton(
             if (photoReady) "Change rider photo" else "Add rider photo",
             onPickPhoto, Modifier.fillMaxWidth())
-
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Send greeting on connect", Modifier.weight(1f), fontSize = 13.sp,
                 color = JupiterColors.OnSurface)
@@ -1666,18 +1563,68 @@ private fun SettingsContent(
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
-        val carbonKg = RideStore.carbonSavedKg
-        Text("CARBON ESTIMATE  ${"%.1f".format(carbonKg)} kg",
-            fontSize = 12.sp, color = JupiterColors.OnSurface)
-        Text(RideStore.carbonEstimateSource,
-            fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
-        Text("The dash computes its own value from idle-stop (ISS) data - no phone " +
-            "frame can write it. This is our independent estimate (TVS formats its " +
-            "own figure with a x0.8 factor), shown in the app only.",
-            fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
+        Label("HIGH SPEED ALERT")
+        Spacer(Modifier.height(8.dp))
+        val alert by ClusterRepository.highSpeedAlert.collectAsState()
+        val limit by ClusterRepository.highSpeedAlertSpeed.collectAsState()
+        val connected by ClusterRepository.telemetry.collectAsState()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Alert at $limit km/h", fontSize = 15.sp, color = JupiterColors.OnSurface)
+                Text(if (connected.connected) "Linked" else "Waiting for cluster",
+                    fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
+            }
+            OutlinedButton(
+                onClick = { ClusterRepository.setHighSpeedAlertSpeed(limit - 5) },
+                modifier = Modifier.size(44.dp), shape = RoundedCornerShape(14.dp),
+            ) { Text("-") }
+            Spacer(Modifier.width(6.dp))
+            OutlinedButton(
+                onClick = { ClusterRepository.setHighSpeedAlertSpeed(limit + 5) },
+                modifier = Modifier.size(44.dp), shape = RoundedCornerShape(14.dp),
+            ) { Text("+") }
+            Spacer(Modifier.width(8.dp))
+            JSwitch(
+                checked = alert,
+                onCheckedChange = { ClusterRepository.setHighSpeedAlert(it) },
+            )
+        }
+    }
+}
+
+/** Static device/cloud information, after the cluster controls. */
+@Composable
+private fun SettingsCard(email: String?, notificationAccess: Boolean) {
+    RedCard {
+        Label("CLUSTER")
+        Spacer(Modifier.height(10.dp))
+        listOf("Model" to "Jupiter 125", "Protocol" to "SmartXonnect BLE",
+            "Link" to if (notificationAccess) "Ready" else "Needs access").forEach { (k, v) ->
+            Row(Modifier.padding(vertical = 4.dp)) {
+                Text(k, Modifier.weight(1f), fontSize = 13.sp,
+                    color = JupiterColors.OnSurfaceVariant)
+                Text(v, fontSize = 13.sp,
+                    color = if (k == "Link") JupiterColors.Accent else JupiterColors.OnSurface)
+            }
+        }
     }
     Spacer(Modifier.height(10.dp))
-    // Permissions live at the very bottom, away from the daily-use controls.
+    RedCard(bar = true) {
+        Label("CLOUD SYNC")
+        Spacer(Modifier.height(8.dp))
+        Text(email ?: "Not signed in", fontSize = 15.sp, color = JupiterColors.OnSurface)
+    }
+}
+
+/** Permissions stay above the Log out button at the very bottom. */
+@Composable
+private fun PermissionsCard(
+    notificationAccess: Boolean,
+    bleReady: Boolean,
+    contactsGranted: Boolean,
+    callLogGranted: Boolean,
+    onNotificationAccess: () -> Unit,
+) {
     RedCard {
         Label("PERMISSIONS")
         Spacer(Modifier.height(12.dp))
@@ -1705,9 +1652,155 @@ private fun SettingsContent(
                 .clickable { onNotificationAccess() }
                 .padding(vertical = 12.dp))
     }
-    if (email != null) {
-        Spacer(Modifier.height(10.dp))
-        SecondaryButton("Log out", onSignOut, Modifier.fillMaxWidth())
+}
+
+/** One shared add form, used by the More card and the full-screen list. */
+@Composable
+private fun IssueForm() {
+    var title by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
+    var severity by remember { mutableStateOf("medium") }
+    var message by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    OutlinedTextField(
+        value = title,
+        onValueChange = { title = it },
+        label = { Text("Issue for next service") },
+        singleLine = true,
+        shape = RoundedCornerShape(JupiterMetrics.Button),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("low", "medium", "high").forEach { level ->
+            ChoiceChip(level.uppercase(), severity == level,
+                { severity = level }, Modifier.weight(1f))
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = notes,
+        onValueChange = { notes = it },
+        label = { Text("Details (optional)") },
+        maxLines = 2,
+        shape = RoundedCornerShape(JupiterMetrics.Button),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Spacer(Modifier.height(10.dp))
+    PrimaryButton("Add issue", {
+        if (busy || title.isBlank()) return@PrimaryButton
+        busy = true
+        scope.launch {
+            val token = SupabaseClient.currentToken()
+            if (token == null) {
+                message = "Sign in first"
+            } else {
+                val live = RideStore.lastReading.value.odometerKm
+                val odo = if (live > 0) live else CloudGarageStore.odometerKm.value
+                val error = CloudGarageStore.addIssue(
+                    token, title, notes, severity, odo.toInt())
+                if (error == null) {
+                    title = ""
+                    notes = ""
+                    message = "Saved for the next service"
+                } else {
+                    message = "Could not save: ${error.take(60)}"
+                }
+            }
+            busy = false
+        }
+    }, Modifier.fillMaxWidth())
+    if (message.isNotBlank()) {
+        Spacer(Modifier.height(8.dp))
+        Text(message, fontSize = 12.sp, color = JupiterColors.Accent)
+    }
+}
+
+@Composable
+private fun IssueRow(issue: ServiceIssue) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        IconCircle(Icons.Rounded.Info, "Service issue")
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(issue.title, fontSize = 14.sp, color = JupiterColors.OnSurface)
+            if (issue.notes.isNotBlank()) {
+                Text(issue.notes, fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+            }
+            Text("${issue.severity} · ${issue.status} · ${issue.atLabel}",
+                fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
+        }
+    }
+}
+
+/** Quick-add in More: at most two rows, with a Show more for the rest. */
+@Composable
+private fun ServiceIssuesCard(onShowAll: () -> Unit) {
+    val issues by CloudGarageStore.issues.collectAsState()
+    RedCard {
+        Label("SERVICE ISSUES TO REPORT")
+        Spacer(Modifier.height(12.dp))
+        IssueForm()
+        Spacer(Modifier.height(14.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
+        Spacer(Modifier.height(14.dp))
+        if (issues.isEmpty()) {
+            Text("No issues reported yet.", fontSize = 13.sp,
+                color = JupiterColors.OnSurfaceVariant)
+        } else {
+            issues.take(2).forEachIndexed { i, issue ->
+                if (i > 0) Spacer(Modifier.height(12.dp))
+                IssueRow(issue)
+            }
+            if (issues.size > 2) {
+                Spacer(Modifier.height(12.dp))
+                SecondaryButton("Show more (${issues.size})", onShowAll,
+                    Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+/** Full-screen list reached from Show more; adding here writes to the cloud. */
+@Composable
+fun AllServiceIssuesScreen(onBack: () -> Unit) {
+    val issues by CloudGarageStore.issues.collectAsState()
+    Box(Modifier.fillMaxSize().background(JupiterColors.Surface)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = JupiterMetrics.Screen,
+                    vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back",
+                        tint = JupiterColors.OnSurface)
+                }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Label("NEXT SERVICE")
+                    Text("Service issues", fontSize = 28.sp,
+                        fontWeight = FontWeight.SemiBold, color = JupiterColors.OnSurface)
+                }
+                Spacer(Modifier.size(48.dp))
+            }
+            Column(Modifier.padding(horizontal = JupiterMetrics.Screen)) {
+                RedCard { IssueForm() }
+                Spacer(Modifier.height(10.dp))
+                if (issues.isEmpty()) {
+                    RedCard {
+                        Text("Nothing to report yet.", fontSize = 13.sp,
+                            color = JupiterColors.OnSurfaceVariant)
+                    }
+                } else {
+                    issues.forEach { issue ->
+                        RedCard { IssueRow(issue) }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(48.dp))
+        }
     }
 }
 
@@ -1837,23 +1930,45 @@ fun MoreScreenV2(
     callLogGranted: Boolean,
     phoneMirroring: Boolean,
     onPhoneMirroring: (Boolean) -> Unit,
+    mirroring: Boolean,
+    onMirroring: (Boolean) -> Unit,
     email: String?,
     onNotificationAccess: () -> Unit,
     onSignOut: () -> Unit,
     onPickPhoto: () -> Unit,
+    onShowAllIssues: () -> Unit,
     onTab: (Int) -> Unit,
 ) {
     JupiterShell("More", "DEVICES & SETTINGS", 4, onTab, {}) {
         Spacer(Modifier.height(4.dp))
+        // Requested order: Last connected, Nearby, call/message, traffic,
+        // rider greeting, high-speed alert, cluster settings, Settings,
+        // Permissions, then Log out.
         DevicesContent(devices, rememberedAddress, bluetoothOn, bleReady, onEnableBluetooth,
             onScan, onConnect, onForget)
         Spacer(Modifier.height(22.dp))
         Label("SETTINGS")
         Spacer(Modifier.height(10.dp))
-        SettingsContent(notificationAccess, bleReady, contactsGranted, callLogGranted,
-            phoneMirroring, onPhoneMirroring, email, onNotificationAccess, onSignOut,
-            onPickPhoto)
+        DailyControlsContent(phoneMirroring, onPhoneMirroring,
+            mirroring, onMirroring, onPickPhoto)
         Spacer(Modifier.height(18.dp))
         ClusterControlsCard()
+        Spacer(Modifier.height(18.dp))
+        ServiceIssuesCard(onShowAllIssues)
+        Spacer(Modifier.height(18.dp))
+        SettingsCard(email, notificationAccess)
+        Spacer(Modifier.height(18.dp))
+        PermissionsCard(notificationAccess, bleReady, contactsGranted,
+            callLogGranted, onNotificationAccess)
+        if (email != null) {
+            Spacer(Modifier.height(18.dp))
+            SecondaryButton("Log out", onSignOut, Modifier.fillMaxWidth())
+        }
+        // Cloud sync status moved here from the Rides header: it belongs with
+        // the account controls, not above the ride metrics.
+        val syncLabel by CloudGarageStore.lastSyncLabel.collectAsState()
+        Spacer(Modifier.height(12.dp))
+        Text(syncLabel, fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant,
+            modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
     }
 }

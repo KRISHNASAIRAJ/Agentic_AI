@@ -87,7 +87,7 @@ fun ScooterSplash(
 }
 
 /** Draw one scooter centred on the current origin; the road is the y=0 line. */
-private fun DrawScope.drawScooter(
+internal fun DrawScope.drawScooter(
     sx: Float,
     sy: Float,
     wheelRotation: Float,
