@@ -914,18 +914,6 @@ fun RidesScreenV2(
         if (rides.isEmpty()) {
             RedCard { Text("No rides saved yet.", color = JupiterColors.OnSurfaceVariant, fontSize = 13.sp) }
         }
-        // Cloud restore is automatic in the sync loop; no manual button. The
-        // status line stays so a failed/empty pull is still diagnosable.
-        val restoreStatus by RideStore.restoreStatus.collectAsState()
-        if (restoreStatus.isNotBlank()) {
-            Text(restoreStatus, fontSize = 12.sp, color = JupiterColors.Accent)
-            Spacer(Modifier.height(8.dp))
-        }
-        val backupStatus by RideStore.backupStatus.collectAsState()
-        if (backupStatus.isNotBlank()) {
-            Text(backupStatus, fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
-            Spacer(Modifier.height(8.dp))
-        }
         Spacer(Modifier.height(18.dp))
         Label("HISTORY · LAST 6 MONTHS")
         Spacer(Modifier.height(10.dp))
@@ -1287,6 +1275,7 @@ private fun DevicesContent(
     onScan: () -> Unit,
     onConnect: (String) -> Unit,
     onForget: () -> Unit,
+    onShowAllDevices: () -> Unit,
 ) {
     var connectResult by remember { mutableStateOf("") }
     val driving by ClusterRepository.drivingMode.collectAsState()
@@ -1328,7 +1317,7 @@ private fun DevicesContent(
             Text("No devices found. Tap Scan.", fontSize = 13.sp,
                 color = JupiterColors.OnSurfaceVariant)
         }
-        devices.take(8).forEachIndexed { i, d ->
+        devices.take(3).forEachIndexed { i, d ->
             if (i > 0) Spacer(Modifier.height(10.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1352,6 +1341,13 @@ private fun DevicesContent(
                 }
                 Text("${d.rssi} dBm", fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
             }
+        }
+        // Only three nearby results belong in More; the rest live on their own
+        // screen so this tab stays short.
+        if (devices.size > 3) {
+            Spacer(Modifier.height(10.dp))
+            SecondaryButton("Show more (${devices.size - 3})", onShowAllDevices,
+                Modifier.fillMaxWidth())
         }
         if (connectResult.isNotBlank()) {
             Spacer(Modifier.height(10.dp))
@@ -1387,6 +1383,71 @@ private fun DevicesContent(
     }
     Spacer(Modifier.height(10.dp))
     PrimaryButton("Scan for devices", onScan, Modifier.fillMaxWidth())
+}
+
+/** Full nearby list reached from "Show more" in More. */
+@Composable
+fun AllDevicesScreen(
+    devices: List<ScannedDevice>,
+    onConnect: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    Box(Modifier.fillMaxSize().background(JupiterColors.Surface)) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = JupiterMetrics.Screen,
+                    vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back",
+                        tint = JupiterColors.OnSurface)
+                }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Label("NEARBY DEVICES")
+                    Text("${devices.size} found", fontSize = 28.sp,
+                        fontWeight = FontWeight.SemiBold, color = JupiterColors.OnSurface)
+                }
+                Spacer(Modifier.size(48.dp))
+            }
+            Column(Modifier.padding(horizontal = JupiterMetrics.Screen)) {
+                RedCard {
+                    if (devices.isEmpty()) {
+                        Text("No devices found. Go back and tap Scan.", fontSize = 13.sp,
+                            color = JupiterColors.OnSurfaceVariant)
+                    }
+                    devices.forEachIndexed { i, d ->
+                        if (i > 0) Spacer(Modifier.height(10.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(JupiterColors.High)
+                                .clickable { onConnect(d.address) }
+                                .padding(10.dp),
+                        ) {
+                            IconCircle(
+                                if (d.name.contains("JBL", true)) Icons.Rounded.Headphones
+                                else if (d.isCluster) Icons.Rounded.TwoWheeler
+                                else Icons.Rounded.Bluetooth,
+                                "Device",
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(d.name, fontSize = 14.sp, color = JupiterColors.OnSurface)
+                                Text(d.address, fontSize = 11.sp,
+                                    color = JupiterColors.OnSurfaceVariant)
+                            }
+                            Text("${d.rssi} dBm", fontSize = 11.sp,
+                                color = JupiterColors.OnSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(48.dp))
+        }
+    }
 }
 
 /**
@@ -1952,6 +2013,7 @@ fun MoreScreenV2(
     onSignOut: () -> Unit,
     onPickPhoto: () -> Unit,
     onShowAllIssues: () -> Unit,
+    onShowAllDevices: () -> Unit,
     onTab: (Int) -> Unit,
 ) {
     JupiterShell("More", "DEVICES & SETTINGS", 4, onTab, {}) {
@@ -1960,7 +2022,7 @@ fun MoreScreenV2(
         // rider greeting, high-speed alert, cluster settings, Settings,
         // Permissions, then Log out.
         DevicesContent(devices, rememberedAddress, bluetoothOn, bleReady, onEnableBluetooth,
-            onScan, onConnect, onForget)
+            onScan, onConnect, onForget, onShowAllDevices)
         Spacer(Modifier.height(22.dp))
         Label("SETTINGS")
         Spacer(Modifier.height(10.dp))
@@ -1990,5 +2052,13 @@ fun MoreScreenV2(
         Text("Jupiter Connect v${BuildConfig.VERSION_NAME} · GPS park build",
             fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant,
             modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        // Cloud ride restore is automatic; its result is only diagnostic, so
+        // it lives at the very bottom of More instead of on the Rides tab.
+        val restoreStatus by RideStore.restoreStatus.collectAsState()
+        if (restoreStatus.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(restoreStatus, fontSize = 12.sp, color = JupiterColors.Accent,
+                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        }
     }
 }

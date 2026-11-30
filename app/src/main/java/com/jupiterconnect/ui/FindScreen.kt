@@ -5,7 +5,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -16,8 +15,6 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Looper
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -25,11 +22,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -45,13 +40,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Navigation
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -66,12 +57,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -81,7 +69,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import com.jupiterconnect.session.ParkingReminderScheduler
 import com.jupiterconnect.session.ParkingRepository
 import com.jupiterconnect.session.ParkingSpot
 import com.jupiterconnect.transport.ClusterRepository
@@ -89,7 +76,6 @@ import com.jupiterconnect.ui.theme.JupiterColors
 import com.jupiterconnect.ui.theme.JupiterConnectTheme
 import com.jupiterconnect.ui.theme.JupiterMetrics
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
@@ -226,10 +212,11 @@ private fun reverseAddress(lat: Double, lng: Double): String? {
     return address
 }
 
-/** Dark CartoDB tiles: no API key, and it matches the app's black/red palette. */
-private fun darkTileSource() = object : OnlineTileSourceBase(
-    "CartoDB Dark", 0, 18, 256, ".png",
-    arrayOf("https://a.basemaps.cartocdn.com/dark_all/"),
+/** OpenStreetMap tiles need no API key. A dark tint is applied over the map
+ * so it matches the black/red palette (CartoDB now watermarks keyless use). */
+private fun mapTileSource() = object : OnlineTileSourceBase(
+    "OpenStreetMap", 0, 18, 256, ".png",
+    arrayOf("https://tile.openstreetmap.org/"),
 ) {
     override fun getTileURLString(pMapTileIndex: Long): String =
         baseUrl + MapTileIndex.getZoom(pMapTileIndex) + "/" +
@@ -272,14 +259,17 @@ private fun ParkingMapCard(
             else -> AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    Configuration.getInstance().userAgentValue = "JupiterConnect/1.1"
+                    Configuration.getInstance().userAgentValue =
+                        "JupiterConnect/1.1 (parked-spot map)"
                     val base = File(ctx.cacheDir, "osmdroid")
                     Configuration.getInstance().osmdroidBasePath = base
-                    Configuration.getInstance().osmdroidTileCache = File(base, "tiles")
+                    // New directory: old CartoDB tiles are watermarked and must
+                    // never be served again for these coordinates.
+                    Configuration.getInstance().osmdroidTileCache = File(base, "tiles-osm-v2")
                     Configuration.getInstance().load(
                         ctx, ctx.getSharedPreferences("jupiter_osmdroid", Context.MODE_PRIVATE))
                     MapView(ctx).apply {
-                        setTileSource(darkTileSource())
+                        setTileSource(mapTileSource())
                         setMultiTouchControls(false)
                         isClickable = false
                         controller.setZoom(16.0)
@@ -289,6 +279,11 @@ private fun ParkingMapCard(
                     map.controller.setCenter(GeoPoint(spot.lat, spot.lng))
                 },
             )
+        }
+        // Dark tint over the standard OSM tiles so the map matches the app's
+        // black/red palette. The pin is drawn after this, so it stays vivid.
+        if (spot != null && !loading && !inspection) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.58f)))
         }
         if (spot != null && !loading) {
             PinOverlay(glow = glow, drop = drop.value)
@@ -477,63 +472,6 @@ private fun ParkingInfoCard(
 }
 
 @Composable
-private fun ParkingExtrasCard(
-    spot: ParkingSpot?,
-    onNote: (String) -> Unit,
-    onPickPhoto: () -> Unit,
-    photo: ImageBitmap?,
-    onReminder: (Long) -> Unit,
-    onCancelReminder: () -> Unit,
-) {
-    RedCard {
-        Label("PARKING EXTRAS")
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
-            value = spot?.note.orEmpty(),
-            onValueChange = onNote,
-            label = { Text("Note (level, landmark...)") },
-            maxLines = 2,
-            shape = RoundedCornerShape(JupiterMetrics.Button),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconCircle(Icons.Rounded.CameraAlt, "Parking photo")
-            Spacer(Modifier.width(12.dp))
-            Text(if (spot?.photoUri?.isNotBlank() == true) "Photo attached"
-                else "Add a photo of the spot",
-                Modifier.weight(1f), fontSize = 13.sp, color = JupiterColors.OnSurface)
-            SecondaryButton("Choose", onPickPhoto)
-        }
-        if (photo != null) {
-            Spacer(Modifier.height(10.dp))
-            Image(photo, "Parking spot", modifier = Modifier.fillMaxWidth().height(110.dp)
-                .clip(RoundedCornerShape(JupiterMetrics.Chip)), contentScale = ContentScale.Crop)
-        }
-        Spacer(Modifier.height(14.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
-        Spacer(Modifier.height(12.dp))
-        Label("PARKING TIMER")
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(15L, 30L, 60L, 120L).forEach { minutes ->
-                SecondaryButton("${minutes}m",
-                    { onReminder(System.currentTimeMillis() + minutes * 60_000L) },
-                    Modifier.weight(1f))
-            }
-        }
-        if (spot != null && spot.reminderAtMs > 0L) {
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Reminder set", Modifier.weight(1f), fontSize = 12.sp,
-                    color = JupiterColors.Accent)
-                SecondaryButton("Cancel", onCancelReminder)
-            }
-        }
-    }
-}
-
-@Composable
 internal fun FindView(
     spot: ParkingSpot?,
     address: String?,
@@ -543,17 +481,12 @@ internal fun FindView(
     heading: Float,
     compassAvailable: Boolean,
     locationGranted: Boolean,
-    photo: ImageBitmap?,
     activeTab: Int?,
     savedAtMs: Long,
     onSaved: () -> Unit,
     onNavigate: () -> Unit,
     onShare: () -> Unit,
     onSaveCurrent: () -> Unit,
-    onNote: (String) -> Unit,
-    onPickPhoto: () -> Unit,
-    onReminder: (Long) -> Unit,
-    onCancelReminder: () -> Unit,
     onTab: (Int) -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -563,8 +496,6 @@ internal fun FindView(
         Spacer(Modifier.height(10.dp))
         ParkingInfoCard(spot, address, loading, distanceM, bearing, heading,
             compassAvailable, locationGranted, onNavigate, onShare, onSaveCurrent)
-        Spacer(Modifier.height(10.dp))
-        ParkingExtrasCard(spot, onNote, onPickPhoto, photo, onReminder, onCancelReminder)
         Spacer(Modifier.height(10.dp))
     }
 }
@@ -596,26 +527,6 @@ fun FindScreenV2(
             result[0]
         } else null
     }
-    var photo by remember { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(spot?.photoUri) {
-        val uri = spot?.photoUri
-        photo = if (uri.isNullOrBlank()) null else withContext(Dispatchers.IO) {
-            runCatching {
-                context.contentResolver.openInputStream(Uri.parse(uri))?.use {
-                    BitmapFactory.decodeStream(it)?.asImageBitmap()
-                }
-            }.getOrNull()
-        }
-    }
-    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            ParkingRepository.updateExtras(photoUri = uri.toString())
-        }
-    }
     fun tick() = haptic.performHapticFeedback(HapticFeedbackType.LongPress)
 
     FindView(
@@ -627,7 +538,6 @@ fun FindScreenV2(
         heading = heading,
         compassAvailable = current != null,
         locationGranted = hasLocation(context),
-        photo = photo,
         activeTab = activeTab,
         savedAtMs = spot?.atMs ?: 0L,
         onSaved = {},
@@ -674,18 +584,6 @@ fun FindScreenV2(
                 }
             }
         },
-        onNote = { text -> ParkingRepository.updateExtras(note = text.take(120)) },
-        onPickPhoto = { tick(); pickPhoto.launch("image/*") },
-        onReminder = { at ->
-            tick()
-            ParkingRepository.updateExtras(reminderAtMs = at)
-            ParkingReminderScheduler.schedule(context, at)
-        },
-        onCancelReminder = {
-            tick()
-            ParkingRepository.updateExtras(reminderAtMs = 0L)
-            ParkingReminderScheduler.cancel(context)
-        },
         onTab = onTab,
         onSettings = onSettings,
     )
@@ -698,9 +596,8 @@ private fun PreviewFindEmpty() {
         FindView(
             spot = null, address = null, loading = false, distanceM = null,
             bearing = 0f, heading = 0f, compassAvailable = false,
-            locationGranted = true, photo = null, activeTab = 3, savedAtMs = 0L,
+            locationGranted = true, activeTab = 3, savedAtMs = 0L,
             onSaved = {}, onNavigate = {}, onShare = {}, onSaveCurrent = {},
-            onNote = {}, onPickPhoto = {}, onReminder = {}, onCancelReminder = {},
             onTab = {}, onSettings = {},
         )
     }
@@ -716,10 +613,9 @@ private fun PreviewFindSaved() {
                 note = "Level 2, near the lift"),
             address = "Rajiv Gandhi International Airport Road",
             loading = false, distanceM = 840f, bearing = 62f, heading = 10f,
-            compassAvailable = true, locationGranted = true, photo = null,
+            compassAvailable = true, locationGranted = true,
             activeTab = 3, savedAtMs = System.currentTimeMillis(),
             onSaved = {}, onNavigate = {}, onShare = {}, onSaveCurrent = {},
-            onNote = {}, onPickPhoto = {}, onReminder = {}, onCancelReminder = {},
             onTab = {}, onSettings = {},
         )
     }
@@ -733,9 +629,8 @@ private fun PreviewFindLoading() {
             spot = ParkingSpot(17.3850, 78.4867, 12f, System.currentTimeMillis() - 900_000L),
             address = null, loading = true, distanceM = null,
             bearing = 0f, heading = 0f, compassAvailable = false,
-            locationGranted = true, photo = null, activeTab = 3, savedAtMs = 0L,
+            locationGranted = true, activeTab = 3, savedAtMs = 0L,
             onSaved = {}, onNavigate = {}, onShare = {}, onSaveCurrent = {},
-            onNote = {}, onPickPhoto = {}, onReminder = {}, onCancelReminder = {},
             onTab = {}, onSettings = {},
         )
     }

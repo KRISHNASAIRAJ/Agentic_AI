@@ -309,6 +309,7 @@ fun JupiterApp() {
     var showLiveGraph by remember { mutableStateOf(false) }
     var showAllRides by remember { mutableStateOf(false) }
     var showAllIssues by remember { mutableStateOf(false) }
+    var showAllDevices by remember { mutableStateOf(false) }
     var showLoginDialog by remember { mutableStateOf(false) }
     var cloudEmail by remember {
         mutableStateOf(com.jupiterconnect.sync.SupabaseClient.currentEmail())
@@ -326,11 +327,13 @@ fun JupiterApp() {
     // activity, so the app closed from anywhere. Walk back through the full-
     // screen overlays first, then return to Home from any other tab. From Home
     // itself leave the default behaviour intact so Back still exits the app.
-    BackHandler(enabled = showLiveGraph || showAllRides || showAllIssues || selected != 0) {
+    BackHandler(enabled = showLiveGraph || showAllRides || showAllIssues ||
+        showAllDevices || selected != 0) {
         when {
             showLiveGraph -> showLiveGraph = false
             showAllRides -> showAllRides = false
             showAllIssues -> showAllIssues = false
+            showAllDevices -> showAllDevices = false
             selected != 0 -> selected = 0
         }
     }
@@ -345,6 +348,12 @@ fun JupiterApp() {
             AllRidesScreen(rides = rides, onBack = { showAllRides = false })
         } else if (showAllIssues) {
             AllServiceIssuesScreen(onBack = { showAllIssues = false })
+        } else if (showAllDevices) {
+            com.jupiterconnect.ui.AllDevicesScreen(
+                devices = devices,
+                onConnect = { address -> connectAndRemember(address) },
+                onBack = { showAllDevices = false },
+            )
         } else {
         when (selected) {
             0 -> HomeScreenV2(
@@ -412,6 +421,7 @@ fun JupiterApp() {
                 },
                 onPickPhoto = { pickPhoto.launch("image/*") },
                 onShowAllIssues = { showAllIssues = true },
+                onShowAllDevices = { showAllDevices = true },
                 onTab = selectTab,
             )
         }
