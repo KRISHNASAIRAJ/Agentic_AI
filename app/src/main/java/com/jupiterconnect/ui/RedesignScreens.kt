@@ -33,6 +33,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -101,6 +103,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jupiterconnect.R
@@ -501,7 +504,7 @@ fun HomeScreenV2(
                                 color = JupiterColors.OnSurfaceVariant)
                         }
                     }
-                    // Driving-mode toggle, icon only. Bright when BLE scanning
+                    // Driving-mode toggle, icon only. Bright while BLE scanning
                     // is active, dim when the bike is free for other devices.
                     val driving by ClusterRepository.drivingMode.collectAsState()
                     Spacer(Modifier.height(6.dp))
@@ -1406,6 +1409,11 @@ fun CloudLoginDialog(
     var progress by remember { mutableStateOf(0f) }
     var introDone by remember { mutableStateOf(reduceMotion) }
     var success by remember { mutableStateOf(false) }
+    // Must live at the top level: declaring this inside the form branch makes
+    // the scope leave composition (and cancel the coroutine) the moment
+    // `success` flips, so the green tick would hang forever instead of
+    // calling onSuccess().
+    val scope = rememberCoroutineScope()
     val journey = remember { Animatable(0f) }
     LaunchedEffect(reduceMotion) {
         if (reduceMotion) {
@@ -1418,8 +1426,14 @@ fun CloudLoginDialog(
         }
         introDone = true
     }
-    Dialog(onDismissRequest = { /* sign-in is required while signed out */ }) {
-        RedCard(bar = true) {
+    Dialog(
+        onDismissRequest = { /* sign-in is required while signed out */ },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        // Keep this a compact popup: wrap its height instead of letting the
+        // dialog window stretch the card into a full-screen panel.
+        Box(Modifier.fillMaxWidth().wrapContentHeight().padding(horizontal = 20.dp)) {
+            RedCard(bar = true, modifier = Modifier.widthIn(max = 420.dp)) {
             Label("MERIDIAN SIGN IN")
             Spacer(Modifier.height(12.dp))
             // Scooter rides in, camera closes on the cluster, then the form
@@ -1427,7 +1441,7 @@ fun CloudLoginDialog(
             LoginJourney(
                 progress = if (success) 1f else progress,
                 success = success,
-                modifier = Modifier.fillMaxWidth().height(150.dp),
+                modifier = Modifier.fillMaxWidth().height(132.dp),
             )
             Spacer(Modifier.height(14.dp))
             if (success) {
@@ -1441,7 +1455,6 @@ fun CloudLoginDialog(
                 var password by remember { mutableStateOf("") }
                 var result by remember { mutableStateOf("") }
                 var busy by remember { mutableStateOf(false) }
-                val scope = rememberCoroutineScope()
                 OutlinedTextField(
                     value = user,
                     onValueChange = { user = it },
@@ -1484,6 +1497,7 @@ fun CloudLoginDialog(
                     Spacer(Modifier.height(10.dp))
                     Text(result, fontSize = 12.sp, color = JupiterColors.Accent)
                 }
+            }
             }
         }
     }
