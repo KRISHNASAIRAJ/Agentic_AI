@@ -53,11 +53,13 @@ fun weatherIcon(code: Int): Int = when (code) {
  * Weather: 5B 5D <icon> <AQI:u16be> <rain:u8> <short desc, space padded> FF.
  * TVS `createClimateData`.
  */
-fun buildWeatherFrame(tempC: Int, description: String, aqi: Int, rainPct: Int): ByteArray {
+fun buildWeatherFrame(description: String, aqi: Int, rainPct: Int): ByteArray {
     val b = ByteArray(20)
     b[0] = 0x5B; b[1] = 0x5D
     b[2] = u8(weatherIcon(0)) // replaced by caller via buildWeatherFrameWithCode
-    val desc = ascii("$tempC C $description", 13, pad = ' '.code.toByte())
+    // The cluster renders the temperature itself as the large readout on the
+    // right. Sending it here too produced "25 C OVERCAST" beside a bold "25 C".
+    val desc = ascii(description, 13, pad = ' '.code.toByte())
     val aqiBytes = u16be(aqi)
     b[3] = aqiBytes[0]; b[4] = aqiBytes[1]
     b[5] = u8(rainPct)
@@ -67,8 +69,8 @@ fun buildWeatherFrame(tempC: Int, description: String, aqi: Int, rainPct: Int): 
 }
 
 /** Same layout with an explicit Open-Meteo WMO code for the icon. */
-fun buildWeatherFrameWithCode(code: Int, tempC: Int, desc: String, aqi: Int, rainPct: Int): ByteArray {
-    val frame = buildWeatherFrame(tempC, desc, aqi, rainPct)
+fun buildWeatherFrameWithCode(code: Int, desc: String, aqi: Int, rainPct: Int): ByteArray {
+    val frame = buildWeatherFrame(desc, aqi, rainPct)
     frame[2] = u8(weatherIcon(code))
     return frame
 }

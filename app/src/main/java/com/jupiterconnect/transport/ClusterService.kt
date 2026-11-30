@@ -2663,7 +2663,7 @@ class ClusterService : Service() {
                     ClusterRepository.trafficScreen.value = TrafficScreen.WEATHER
                     write(buildScreenSwitch(TrafficScreen.WEATHER))
                     delay(300L)
-                    write(buildWeatherFrameWithCode(w.code, w.tempC, w.desc, w.aqi, w.rainPct))
+                    write(buildWeatherFrameWithCode(w.code, w.desc, w.aqi, w.rainPct))
                     val holdUntil = lastWeatherShownAt + weatherHoldMs
                     while (isActive && System.currentTimeMillis() < holdUntil &&
                         !(ClusterRepository.mirroring.value &&

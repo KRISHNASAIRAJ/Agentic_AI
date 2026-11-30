@@ -32,14 +32,14 @@ class TrafficTest {
 
     @Test
     fun weather_frame_layout() {
-        val f = buildWeatherFrameWithCode(95, 31, "THUNDER", 42, 60)
+        val f = buildWeatherFrameWithCode(95, "THUNDER", 42, 60)
         assertEquals(20, f.size)
         assertEquals(0x5B, u(f, 0)); assertEquals(0x5D, u(f, 1))
         assertEquals(3, u(f, 2))            // icon: thunderstorm
         assertEquals(0, u(f, 3)); assertEquals(42, u(f, 4)) // AQI big-endian u16
         assertEquals(60, u(f, 5))           // rain probability
         assertEquals(0xFF, u(f, 19))
-        assertEquals("31 C THUNDER", String(f, 6, 13, Charsets.US_ASCII).trim())
+        assertEquals("THUNDER", String(f, 6, 13, Charsets.US_ASCII).trim())
     }
 
     @Test
