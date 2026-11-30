@@ -1,6 +1,20 @@
 package com.jupiterconnect.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+
+/**
+ * One radius and spacing scale for the whole app. Every card uses [Card],
+ * every button [Button], every chip [Chip] — no one-off shapes.
+ */
+object JupiterMetrics {
+    val Card = 20.dp
+    val Button = 14.dp
+    val Chip = 8.dp
+    val Screen = 16.dp
+    val Gap = 10.dp
+    val Inset = 16.dp
+}
 
 /**
  * Jupiter Connect palette: black / dark-neutral surfaces and a single red
@@ -10,7 +24,7 @@ object JupiterColors {
     val Accent = Color(0xFFFF4D66)       // light red - icons, links, active tab
     val AccentSoft = Color(0xFFFF4D66)
     val AccentDim = Color(0xFFEB0028)
-    val Red = Color(0xFFEB0028)          // primary red
+    val Red = Color(0xFFE60028)          // primary red - matches the splash brand frame
     val Amber = Color(0xFFFF4D66)        // warnings use light red, never amber
     val RedTint = Color(0xFF2A0E14)      // icon circles
     val ActiveTab = Color(0xFF2A0A10)

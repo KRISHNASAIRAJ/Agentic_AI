@@ -11,6 +11,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.WindowInsets
@@ -118,6 +119,8 @@ import com.jupiterconnect.session.odoKmByMonth
 import com.jupiterconnect.traffic.Cities
 import com.jupiterconnect.transport.ClusterRepository
 import com.jupiterconnect.ui.theme.JupiterColors
+import com.jupiterconnect.ui.theme.JupiterMetrics
+import com.jupiterconnect.ui.theme.NumberStyle
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
@@ -142,35 +145,38 @@ fun JupiterShell(
             // Keep the header out of the status/notification bar.
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().padding(horizontal = JupiterMetrics.Screen,
+                    vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Left spacer keeps the title centred; settings now lives in
-                // the "More" tab instead of a header button.
+                // Equal 48dp gutters keep the title centred on every screen.
                 Spacer(Modifier.size(48.dp))
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Label(kicker)
-                    Text(title, fontSize = 32.sp, fontWeight = FontWeight.Medium,
-                        color = JupiterColors.OnSurface, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(2.dp))
+                    Text(title, fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
+                        color = JupiterColors.OnSurface, textAlign = TextAlign.Center,
+                        maxLines = 1)
                 }
-                // Balance the settings circle so the title stays centred.
                 Spacer(Modifier.size(48.dp))
             }
-            Column(Modifier.padding(horizontal = 16.dp), content = content)
-            Spacer(Modifier.height(110.dp))
+            Column(Modifier.padding(horizontal = JupiterMetrics.Screen), content = content)
+            Spacer(Modifier.height(108.dp))
         }
         Row(
-            Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp, vertical = 14.dp)
-                .fillMaxWidth().height(64.dp)
-                .clip(RoundedCornerShape(34.dp)).background(JupiterColors.NavPill),
+            Modifier.align(Alignment.BottomCenter)
+                .padding(horizontal = JupiterMetrics.Screen, vertical = 12.dp)
+                .fillMaxWidth().height(62.dp)
+                .clip(RoundedCornerShape(22.dp)).background(JupiterColors.NavPill)
+                .border(1.dp, JupiterColors.Outline, RoundedCornerShape(22.dp)),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TAB_LABELS.forEachIndexed { i, label ->
                 val selected = activeTab == i
                 Column(
-                    Modifier.width(62.dp).height(52.dp)
-                        .clip(RoundedCornerShape(18.dp))
+                    Modifier.weight(1f).fillMaxHeight().padding(vertical = 5.dp)
+                        .clip(RoundedCornerShape(JupiterMetrics.Button))
                         .background(if (selected) JupiterColors.ActiveTab else Color.Transparent)
                         .clickable { onTab(i) },
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -179,8 +185,8 @@ fun JupiterShell(
                     Icon(TAB_ICONS[i], label,
                         modifier = Modifier.size(20.dp),
                         tint = if (selected) JupiterColors.Accent else JupiterColors.OnSurfaceVariant)
-                    Spacer(Modifier.height(2.dp))
-                    Text(label, fontSize = 10.sp,
+                    Spacer(Modifier.height(3.dp))
+                    Text(label, fontSize = 11.sp,
                         color = if (selected) JupiterColors.Accent else JupiterColors.OnSurfaceVariant)
                 }
             }
@@ -188,50 +194,72 @@ fun JupiterShell(
     }
 }
 
+/** One section-label style: 11sp, tracked once, never shouty. */
 @Composable
 private fun Label(text: String) = Text(
-    text.uppercase(), fontSize = 11.sp, fontWeight = FontWeight.Medium,
-    color = JupiterColors.OnSurfaceVariant, letterSpacing = 2.sp,
+    text.uppercase(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+    color = JupiterColors.OnSurfaceVariant, letterSpacing = 1.sp,
+    maxLines = 1,
 )
 
-/** One-line compact label for the narrow 3-across telemetry tiles. */
+/** Compact label for the three-across telemetry tiles. */
 @Composable
 private fun TileLabel(text: String) = Text(
-    text.uppercase(), fontSize = 9.sp, fontWeight = FontWeight.Medium,
-    color = JupiterColors.OnSurfaceVariant, letterSpacing = 0.5.sp,
+    text.uppercase(), fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+    color = JupiterColors.OnSurfaceVariant, letterSpacing = 0.4.sp,
     maxLines = 1, softWrap = false,
 )
 
+/** The only card in the app. A hairline edge gives depth without a shadow. */
 @Composable
 private fun RedCard(bar: Boolean = false, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Row(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(34.dp)).background(JupiterColors.Low),
+        modifier.fillMaxWidth().clip(RoundedCornerShape(JupiterMetrics.Card))
+            .background(JupiterColors.Low)
+            .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Card)),
     ) {
-        if (bar) Box(Modifier.width(5.dp).fillMaxHeight().background(JupiterColors.Red))
-        Column(Modifier.padding(18.dp).weight(1f), content = content)
+        if (bar) Box(
+            Modifier.width(3.dp).fillMaxHeight().background(JupiterColors.Red),
+        )
+        Column(Modifier.padding(JupiterMetrics.Inset).weight(1f), content = content)
     }
 }
 
 @Composable
 private fun IconCircle(icon: ImageVector, label: String) = Box(
-    Modifier.size(42.dp).clip(CircleShape).background(JupiterColors.RedTint),
+    Modifier.size(40.dp).clip(CircleShape).background(JupiterColors.RedTint),
     contentAlignment = Alignment.Center,
-) { Icon(icon, label, modifier = Modifier.size(21.dp), tint = JupiterColors.Accent) }
+) { Icon(icon, label, modifier = Modifier.size(20.dp), tint = JupiterColors.Accent) }
 
-/** Compact horizontal stat row so long live readings cannot overlap neighbours. */
+/** Compact stat row: fixed-width figures cannot collide with their label. */
 @Composable
 private fun IconStatRow(icon: ImageVector, label: String, value: String) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(32.dp).clip(CircleShape).background(JupiterColors.RedTint),
+        Box(Modifier.size(28.dp).clip(CircleShape).background(JupiterColors.RedTint),
             contentAlignment = Alignment.Center) {
-            Icon(icon, label, modifier = Modifier.size(17.dp), tint = JupiterColors.Accent)
+            Icon(icon, label, modifier = Modifier.size(16.dp), tint = JupiterColors.Accent)
         }
         Spacer(Modifier.width(10.dp))
-        Text(label, Modifier.weight(1f), fontSize = 10.sp,
+        Text(label, Modifier.weight(1f), fontSize = 11.sp,
             color = JupiterColors.OnSurfaceVariant, maxLines = 1, softWrap = false)
-        Text(value, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+        Text(value, style = NumberStyle, fontSize = 14.sp,
             color = JupiterColors.Accent, maxLines = 1, softWrap = false)
     }
+}
+
+/** Every switch in the app: one look, 48dp touch target. */
+@Composable
+private fun JSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = JupiterColors.Red,
+            uncheckedThumbColor = JupiterColors.OnSurfaceVariant,
+            uncheckedTrackColor = JupiterColors.High,
+        ),
+    )
 }
 
 @Composable
@@ -297,7 +325,7 @@ private fun ColdStartCardV2() {
                             .background(JupiterColors.RedTint)
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                     ) {
-                        Text(phaseSymbol, fontSize = 10.sp,
+                        Text(phaseSymbol, fontSize = 11.sp,
                             color = JupiterColors.Accent, letterSpacing = 1.sp,
                             maxLines = 1, softWrap = false)
                     }
@@ -309,7 +337,7 @@ private fun ColdStartCardV2() {
                         noData -> "No engine data"
                         else -> state.message
                     },
-                    fontSize = 14.sp, color = JupiterColors.OnSurface,
+                    fontSize = 15.sp, color = JupiterColors.OnSurface,
                     maxLines = 2,
                 )
                 Spacer(Modifier.height(4.dp))
@@ -386,31 +414,33 @@ private fun VehicleDetailsRows(
     StatLine("Service due", if (telemetry.serviceDue) "YES" else "NO")
 }
 
+/** The one readout style: tabular figures, unit pinned to the baseline. */
 @Composable
 private fun BigValue(value: String, unit: String, size: Int = 40) {
     Row(verticalAlignment = Alignment.Bottom) {
-        Text(value, fontSize = size.sp, fontWeight = FontWeight.Medium,
-            color = JupiterColors.OnSurface)
+        Text(value, style = NumberStyle, fontSize = size.sp, fontWeight = FontWeight.Medium,
+            color = JupiterColors.OnSurface, maxLines = 1, softWrap = false)
         Spacer(Modifier.width(4.dp))
-        Text(unit, fontSize = 13.sp, color = JupiterColors.OnSurfaceVariant,
-            modifier = Modifier.padding(bottom = 6.dp))
+        Text(unit, fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant,
+            modifier = Modifier.padding(bottom = 5.dp), maxLines = 1, softWrap = false)
     }
 }
 
 @Composable
 private fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) = Button(
-    onClick = onClick, modifier = modifier.height(46.dp),
-    shape = RoundedCornerShape(26.dp),
+    onClick = onClick, modifier = modifier.height(48.dp),
+    shape = RoundedCornerShape(JupiterMetrics.Button),
     colors = ButtonDefaults.buttonColors(
         containerColor = JupiterColors.Red, contentColor = Color.White),
-) { Text(text, fontSize = 15.sp) }
+) { Text(text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
 
 @Composable
 private fun SecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) = OutlinedButton(
-    onClick = onClick, modifier = modifier.height(46.dp),
-    shape = RoundedCornerShape(26.dp),
+    onClick = onClick, modifier = modifier.height(48.dp),
+    shape = RoundedCornerShape(JupiterMetrics.Button),
+    border = BorderStroke(1.dp, JupiterColors.Accent.copy(alpha = 0.55f)),
     colors = ButtonDefaults.outlinedButtonColors(contentColor = JupiterColors.Accent),
-) { Text(text, fontSize = 15.sp) }
+) { Text(text, fontSize = 15.sp, fontWeight = FontWeight.Medium) }
 
 // ------------------------------------------------------------------- HOME
 
@@ -437,7 +467,8 @@ fun HomeScreenV2(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // FUEL - tall left card
             Box(Modifier.weight(170f).height(332.dp)
-                .clip(RoundedCornerShape(34.dp)).background(JupiterColors.Low)) {
+                .clip(RoundedCornerShape(JupiterMetrics.Card)).background(JupiterColors.Low)
+                .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Card))) {
                 Column(Modifier.padding(18.dp).fillMaxSize()) {
                     Label("FUEL")
                     val fuel = if (telemetry.connected) telemetry.fuelBars else lastReading.fuelBars
@@ -468,10 +499,13 @@ fun HomeScreenV2(
                     val driving by ClusterRepository.drivingMode.collectAsState()
                     Spacer(Modifier.height(6.dp))
                     Box(
-                        Modifier.size(34.dp)
+                        Modifier.size(44.dp)
                             .align(Alignment.CenterHorizontally)
                             .clip(CircleShape)
                             .background(if (driving) JupiterColors.RedTint else JupiterColors.High)
+                            .border(1.dp,
+                                if (driving) JupiterColors.Accent.copy(alpha = 0.5f)
+                                else JupiterColors.Outline, CircleShape)
                             .clickable { ClusterRepository.setDrivingMode(!driving) },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -479,7 +513,7 @@ fun HomeScreenV2(
                             Icons.Rounded.TwoWheeler,
                             contentDescription = if (driving) "Driving mode on - tap to turn off"
                                 else "Driving mode off - tap to turn on",
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(22.dp),
                             tint = if (driving) JupiterColors.Red else JupiterColors.OnSurfaceVariant,
                         )
                     }
@@ -520,8 +554,9 @@ fun HomeScreenV2(
                 Box(
                     Modifier
                         .height(161.dp)
-                        .clip(RoundedCornerShape(34.dp))
+                        .clip(RoundedCornerShape(JupiterMetrics.Card))
                         .background(JupiterColors.Low)
+                        .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Card))
                         .clickable { onOpenLiveGraph() },
                 ) {
                     Column(Modifier.padding(18.dp).fillMaxSize()) {
@@ -555,7 +590,9 @@ fun HomeScreenV2(
                         )
                     }
                 }
-                Box(Modifier.height(161.dp).clip(RoundedCornerShape(34.dp)).background(JupiterColors.Low)) {
+                Box(Modifier.height(161.dp).clip(RoundedCornerShape(JupiterMetrics.Card))
+                    .background(JupiterColors.Low)
+                    .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Card))) {
                     Column(Modifier.padding(18.dp).fillMaxSize()) {
                         Label("ODOMETER")
                         val odo = if (telemetry.odometerKm > 0) telemetry.odometerKm else lastReading.odometerKm
@@ -591,37 +628,51 @@ fun HomeScreenV2(
             PrimaryButton("Find my cluster", onFindCluster, Modifier.fillMaxWidth())
         }
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            RedCard(modifier = Modifier.weight(1f)) {
-                Label("ENGINE TEMP")
-                BigValue(if (telemetry.engineTempC != 0) "${telemetry.engineTempC}" else "--", "°C", 36)
+        // One vitals card with hairline dividers instead of four near-identical
+        // cards — the figures are the content, not the containers.
+        RedCard {
+            val volt = if (telemetry.batteryVoltage > 0) telemetry.batteryVoltage
+                else lastReading.batteryVoltage
+            // The cluster's distance-to-empty uses the bike's real fuel level
+            // and economy, so the app matches the dash. Fall back to the last
+            // known reading; never fabricate a tank-size estimate.
+            val dte = if (telemetry.connected && telemetry.distanceToEmptyKm > 0)
+                telemetry.distanceToEmptyKm
+            else if (lastReading.distanceToEmptyKm > 0) lastReading.distanceToEmptyKm
+            else 0
+            val econ = if (telemetry.averageFuelEconomy > 0) telemetry.averageFuelEconomy
+                else lastReading.averageFuelEconomy
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Label("ENGINE TEMP")
+                    Spacer(Modifier.height(6.dp))
+                    BigValue(if (telemetry.engineTempC != 0) "${telemetry.engineTempC}" else "--",
+                        "°C", 34)
+                }
+                Box(Modifier.width(1.dp).height(56.dp).background(JupiterColors.Outline))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Label("BATTERY")
+                    Spacer(Modifier.height(6.dp))
+                    BigValue(if (volt > 0) "%.1f".format(volt) else "--", "V", 34)
+                }
             }
-            RedCard(modifier = Modifier.weight(1f)) {
-                Label("BATTERY")
-                val volt = if (telemetry.batteryVoltage > 0) telemetry.batteryVoltage
-                    else lastReading.batteryVoltage
-                BigValue(if (volt > 0) "%.1f".format(volt) else "--", "V", 36)
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            RedCard(modifier = Modifier.weight(1f)) {
-                Label("RANGE")
-                // Show the cluster's own distance-to-empty — it uses the bike's
-                // real fuel level and economy (e.g. 185 km), so the app matches
-                // the dash. Fall back to the last known reading before the
-                // economy frame arrives; never fabricate a tank-size estimate.
-                val dte = if (telemetry.connected && telemetry.distanceToEmptyKm > 0)
-                    telemetry.distanceToEmptyKm
-                else if (lastReading.distanceToEmptyKm > 0) lastReading.distanceToEmptyKm
-                else 0
-                BigValue(if (dte > 0) "$dte" else "--", "km", 36)
-            }
-            RedCard(modifier = Modifier.weight(1f)) {
-                Label("AVG ECONOMY")
-                val econ = if (telemetry.averageFuelEconomy > 0) telemetry.averageFuelEconomy
-                    else lastReading.averageFuelEconomy
-                BigValue(if (econ > 0) "$econ" else "--", "km/L", 36)
+            Spacer(Modifier.height(16.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Label("RANGE")
+                    Spacer(Modifier.height(6.dp))
+                    BigValue(if (dte > 0) "$dte" else "--", "km", 34)
+                }
+                Box(Modifier.width(1.dp).height(56.dp).background(JupiterColors.Outline))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Label("AVG ECONOMY")
+                    Spacer(Modifier.height(6.dp))
+                    BigValue(if (econ > 0) "$econ" else "--", "km/L", 34)
+                }
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -770,20 +821,33 @@ fun RideScreenV2(
             "ECON" to "${telemetry.averageFuelEconomy} km/L",
             "ENG TEMP" to "${telemetry.engineTempC} °C",
         )
-        tiles.chunked(3).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                row.forEach { (label, value) ->
-                    RedCard(modifier = Modifier.weight(1f).height(92.dp)) {
-                        TileLabel(label)
-                        Spacer(Modifier.height(8.dp))
-                        Text(value, fontSize = 17.sp, fontWeight = FontWeight.Medium,
-                            maxLines = 1, softWrap = false,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            color = JupiterColors.OnSurface)
+        // One card, hairline dividers — six figures read as one instrument
+        // panel instead of six competing containers.
+        RedCard {
+            tiles.chunked(3).forEachIndexed { rowIndex, row ->
+                if (rowIndex > 0) {
+                    Spacer(Modifier.height(14.dp))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
+                    Spacer(Modifier.height(14.dp))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    row.forEachIndexed { colIndex, (label, value) ->
+                        if (colIndex > 0) {
+                            Box(Modifier.width(1.dp).height(40.dp).background(JupiterColors.Outline))
+                            Spacer(Modifier.width(10.dp))
+                        }
+                        Column(Modifier.weight(1f)) {
+                            TileLabel(label)
+                            Spacer(Modifier.height(6.dp))
+                            Text(value, style = NumberStyle, fontSize = 17.sp,
+                                maxLines = 1, softWrap = false,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                color = JupiterColors.OnSurface)
+                        }
+                        if (colIndex < row.lastIndex) Spacer(Modifier.width(10.dp))
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
         }
         // Traffic/cluster-info screens moved to future development (PLAN.md).
         Spacer(Modifier.height(18.dp))
@@ -800,14 +864,7 @@ fun RideScreenV2(
                     Text("Send turn-by-turn to the cluster", fontSize = 12.sp,
                         color = JupiterColors.OnSurfaceVariant)
                 }
-                Switch(
-                    checked = mirroring, onCheckedChange = onMirroring,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = JupiterColors.Red,
-                        uncheckedTrackColor = JupiterColors.High,
-                    ),
-                )
+                JSwitch(checked = mirroring, onCheckedChange = onMirroring)
             }
         }
     }
@@ -1112,8 +1169,6 @@ private fun AnalyticsCards(rides: List<Ride>, fills: List<com.jupiterconnect.ses
                 "From $etaSessions completed navigation sessions · applied to cluster arrival"
              else "From $etaSessions sessions · $etaRides older rides · need 5 sessions",
             fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
-        Text("Trend from a few rides · not a prediction", fontSize = 9.sp,
-            color = JupiterColors.OnSurfaceVariant)
     }
     Spacer(Modifier.height(10.dp))
     Label("MILEAGE TREND")
@@ -1132,8 +1187,6 @@ private fun AnalyticsCards(rides: List<Ride>, fills: List<com.jupiterconnect.ses
                 Text("Latest fill dropped below the band — check tyre pressure or air filter",
                     fontSize = 11.sp, color = JupiterColors.Error)
             }
-            Text("Trends and ranges, not predictions", fontSize = 9.sp,
-                color = JupiterColors.OnSurfaceVariant)
         }
     }
     Spacer(Modifier.height(10.dp))
@@ -1146,8 +1199,7 @@ private fun AnalyticsCards(rides: List<Ride>, fills: List<com.jupiterconnect.ses
                 eco!!.heavyThrottleShare * 100, eco!!.idleShare * 100),
                 fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
         }
-        Text("Latest ride · finer sampling on fast speed changes", fontSize = 9.sp,
-            color = JupiterColors.OnSurfaceVariant)
+        Text("Latest ride", fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
     }
     Spacer(Modifier.height(10.dp))
     Label("SERVICE TIMING")
@@ -1166,8 +1218,6 @@ private fun AnalyticsCards(rides: List<Ride>, fills: List<com.jupiterconnect.ses
         } else {
             Text(anomalies, fontSize = 12.sp, color = JupiterColors.Error)
         }
-        Text("Live checks while riding · trends, not diagnoses", fontSize = 9.sp,
-            color = JupiterColors.OnSurfaceVariant)
     }
 }
 
@@ -1179,7 +1229,8 @@ fun AllRidesScreen(rides: List<Ride>, onBack: () -> Unit) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                Modifier.fillMaxWidth().padding(horizontal = JupiterMetrics.Screen,
+                    vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack) {
@@ -1188,12 +1239,12 @@ fun AllRidesScreen(rides: List<Ride>, onBack: () -> Unit) {
                 }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Label("SAVED ON THIS PHONE")
-                    Text("All rides", fontSize = 26.sp, fontWeight = FontWeight.Medium,
+                    Text("All rides", fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
                         color = JupiterColors.OnSurface)
                 }
                 Spacer(Modifier.size(48.dp))
             }
-            Column(Modifier.padding(horizontal = 16.dp)) {
+            Column(Modifier.padding(horizontal = JupiterMetrics.Screen)) {
                 Text("${rides.size} rides · ${"%.1f".format(rides.sumOf { it.distanceKm })} km",
                     fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
                 rides.forEach { r ->
@@ -1222,21 +1273,33 @@ fun FindScreenV2(
     val parked by RideStore.parkedLocation.collectAsState()
     JupiterShell("Find", "YOUR SCOOTER", activeTab, onTab, onSettings) {
         Spacer(Modifier.height(4.dp))
-        Box(Modifier.fillMaxWidth().height(250.dp).clip(RoundedCornerShape(34.dp))
-            .background(JupiterColors.Low), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().height(250.dp)
+            .clip(RoundedCornerShape(JupiterMetrics.Card))
+            .background(JupiterColors.Low)
+            .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Card)),
+            contentAlignment = Alignment.Center) {
             Canvas(Modifier.fillMaxSize()) {
+                val c = Offset(size.width / 2, size.height / 2)
                 drawCircle(
                     brush = Brush.radialGradient(listOf(
-                        JupiterColors.Red.copy(alpha = 0.30f), Color.Transparent)),
+                        JupiterColors.Red.copy(alpha = 0.20f), Color.Transparent)),
                     radius = size.minDimension * 0.48f,
+                    center = c,
                 )
+                // A quiet locator grid gives the marker somewhere to sit.
+                for (i in 1..3) {
+                    drawCircle(JupiterColors.Outline, radius = size.minDimension * (0.13f * i),
+                        center = c, style = Stroke(1.dp.toPx()))
+                }
+                drawLine(JupiterColors.Outline, Offset(0f, c.y), Offset(size.width, c.y), 1.dp.toPx())
+                drawLine(JupiterColors.Outline, Offset(c.x, 0f), Offset(c.x, size.height), 1.dp.toPx())
             }
             Box(
-                Modifier.size(76.dp).clip(CircleShape).background(JupiterColors.Red),
+                Modifier.size(64.dp).clip(CircleShape).background(JupiterColors.Red),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Rounded.LocationOn, "Parked location",
-                    modifier = Modifier.size(38.dp), tint = Color.White)
+                    modifier = Modifier.size(32.dp), tint = Color.White)
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -1297,9 +1360,10 @@ fun FindScreenV2(
                     Text(rememberedAddress ?: "No remembered cluster", fontSize = 12.sp,
                         color = JupiterColors.OnSurfaceVariant)
                 }
-                Icon(Icons.Rounded.ChevronRight, "Open devices",
-                    modifier = Modifier.size(22.dp).clickable { onFindCluster() },
-                    tint = JupiterColors.Accent)
+                IconButton(onClick = onFindCluster) {
+                    Icon(Icons.Rounded.ChevronRight, "Open devices",
+                        tint = JupiterColors.Accent)
+                }
             }
         }
     }
@@ -1445,6 +1509,7 @@ fun CloudLoginDialog(
                 label = { Text("Email") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                shape = RoundedCornerShape(JupiterMetrics.Button),
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(10.dp))
@@ -1455,6 +1520,7 @@ fun CloudLoginDialog(
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                shape = RoundedCornerShape(JupiterMetrics.Button),
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(14.dp))
@@ -1513,14 +1579,7 @@ private fun SettingsContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Label("CALL & MESSAGE ON CLUSTER")
-            Switch(
-                checked = phoneMirroring, onCheckedChange = onPhoneMirroring,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = JupiterColors.Red,
-                    uncheckedTrackColor = JupiterColors.High,
-                ),
-            )
+            JSwitch(checked = phoneMirroring, onCheckedChange = onPhoneMirroring)
         }
     }
     Spacer(Modifier.height(10.dp))
@@ -1554,14 +1613,9 @@ private fun SettingsContent(
                 modifier = Modifier.size(44.dp), shape = RoundedCornerShape(14.dp),
             ) { Text("+") }
             Spacer(Modifier.width(8.dp))
-            Switch(
+            JSwitch(
                 checked = alert,
                 onCheckedChange = { ClusterRepository.setHighSpeedAlert(it) },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = JupiterColors.Red,
-                    uncheckedTrackColor = JupiterColors.High,
-                ),
             )
         }
 
@@ -1575,14 +1629,9 @@ private fun SettingsContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Label("TRAFFIC SCREENS")
-            Switch(
+            JSwitch(
                 checked = enabled,
                 onCheckedChange = { ClusterRepository.setTrafficEnabled(it) },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = JupiterColors.Red,
-                    uncheckedTrackColor = JupiterColors.High,
-                ),
             )
         }
     }
@@ -1598,6 +1647,7 @@ private fun SettingsContent(
             onValueChange = { ClusterRepository.setRiderName(it) },
             label = { Text("Name shown on the dash") },
             singleLine = true,
+            shape = RoundedCornerShape(JupiterMetrics.Button),
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
@@ -1608,14 +1658,9 @@ private fun SettingsContent(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Send greeting on connect", Modifier.weight(1f), fontSize = 13.sp,
                 color = JupiterColors.OnSurface)
-            Switch(
+            JSwitch(
                 checked = showName,
                 onCheckedChange = { ClusterRepository.setRiderNameEnabled(it) },
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = JupiterColors.Red,
-                    uncheckedTrackColor = JupiterColors.High,
-                ),
             )
         }
     }
@@ -1654,8 +1699,11 @@ private fun SettingsContent(
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text("Notification access", fontSize = 12.sp, color = JupiterColors.Accent,
-            modifier = Modifier.clickable { onNotificationAccess() })
+        Text("Notification access", fontSize = 13.sp, color = JupiterColors.Accent,
+            modifier = Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(JupiterMetrics.Chip))
+                .clickable { onNotificationAccess() }
+                .padding(vertical = 12.dp))
     }
     if (email != null) {
         Spacer(Modifier.height(10.dp))
@@ -1677,11 +1725,11 @@ private fun ChoiceChip(
 ) {
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.height(34.dp).background(
+        modifier = modifier.height(40.dp).background(
             if (selected) JupiterColors.Accent.copy(alpha = 0.12f) else Color.Transparent,
-            RoundedCornerShape(8.dp),
+            RoundedCornerShape(JupiterMetrics.Chip),
         ),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(JupiterMetrics.Chip),
         contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
         border = BorderStroke(
             width = if (selected) 1.5.dp else 1.dp,
