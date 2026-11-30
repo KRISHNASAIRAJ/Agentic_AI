@@ -1820,6 +1820,18 @@ class ClusterService : Service() {
         scope.launch { write(buildScreenSwitch(id)) }
     }
 
+    /** Return the dash to its normal screen after a traffic card finishes. */
+    private suspend fun restoreDefaultScreen() {
+        // A route or a phone card owns the dash right now; leaving it alone is
+        // more important than clearing a traffic screen.
+        if ((ClusterRepository.mirroring.value &&
+                ClusterRepository.navInstruction.value != null) ||
+            phoneEventJob?.isActive == true || warmupNoticeJob?.isActive == true
+        ) return
+        ClusterRepository.trafficScreen.value = TrafficScreen.DEFAULT
+        write(buildScreenSwitch(TrafficScreen.DEFAULT))
+    }
+
     fun sendPlace(name: String) {
         scope.launch { write(buildLocationFrame(name)) }
     }
@@ -2661,6 +2673,9 @@ class ClusterService : Service() {
                     ) {
                         delay(500L)
                     }
+                    // Hand the dash back. Without this the weather screen stayed
+                    // up forever after its 10-second hold.
+                    restoreDefaultScreen()
                     continue
                 }
                 // Cricket has its own six-minute beat and a fresh fetch, so a
@@ -2689,6 +2704,7 @@ class ClusterService : Service() {
                         ) {
                             delay(500L)
                         }
+                        restoreDefaultScreen()
                         continue
                     }
                 }
@@ -2699,6 +2715,7 @@ class ClusterService : Service() {
                     if (news != null) add(TrafficScreen.DEFAULT)
                 }
                 if (screens.isEmpty()) {
+                    restoreDefaultScreen()
                     delay(2000L)
                     continue
                 }
@@ -2720,6 +2737,7 @@ class ClusterService : Service() {
                 }
                 index++
                 delay(8000L)
+                restoreDefaultScreen()
             }
         }
     }
