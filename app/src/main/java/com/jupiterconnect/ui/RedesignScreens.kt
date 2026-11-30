@@ -1,5 +1,6 @@
 package com.jupiterconnect.ui
 
+import com.jupiterconnect.BuildConfig
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -1969,6 +1970,11 @@ fun MoreScreenV2(
         val syncLabel by CloudGarageStore.lastSyncLabel.collectAsState()
         Spacer(Modifier.height(12.dp))
         Text(syncLabel, fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant,
+            modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        // Visible build marker: makes it obvious which APK is actually running.
+        Spacer(Modifier.height(6.dp))
+        Text("Jupiter Connect v${BuildConfig.VERSION_NAME} · GPS park build",
+            fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant,
             modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
     }
 }
