@@ -527,6 +527,7 @@ class ClusterService : Service() {
     private var mediaKeyJob: Job? = null
     private var phoneEventJob: Job? = null
     private var warmupNoticeJob: Job? = null
+    private var speedAlertJob: Job? = null
     private var syncJob: Job? = null
     /** Cloud sync is skipped while offline; cached data stays on screen. */
     @Volatile private var online = true
@@ -1131,12 +1132,6 @@ class ClusterService : Service() {
         fireSpeedAlert(t.speedKmh, limit)
     }
 
-    /**
-     * Send the genuine `5B 4C` "HIGH SPEED ALERT" message frame, hold the same
-     * warning on the cluster's text row, vibrate and post a status-bar alert.
-     * The 0x4A keepalive is deliberately untouched - writing its byte 3 used to
-     * drop the BLE link, so all detection stays in the app.
-     */
     /** Optional haptic feedback; a missing permission must never crash BLE work. */
     private fun buzz(durationMs: Int) {
         runCatching {
@@ -1151,24 +1146,74 @@ class ClusterService : Service() {
         }.onFailure { FrameLog.note("VIBRATE skipped: ${it.message?.take(60) ?: "error"}") }
     }
 
+    /**
+     * Put the warning on the **cluster**, not only the phone. A single 0x4C row
+     * write produced no visible card on the 2026 Jupiter 125, so we use the same
+     * 0x4C row + 0x53 card pair that opens the dash's message card, repeat it
+     * while the rider can read it, then clear both rows. The 0x4F navigation row
+     * is deliberately untouched - a turn-by-turn direction must never be
+     * replaced by an alert.
+     */
     private fun fireSpeedAlert(speed: Int, limit: Int) {
-        val frame = ClusterControlFrames.buildHighSpeedAlertFrame()
-        scope.launch { write(frame) }
-        FrameLog.note("SPEED ALERT $speed >= $limit frame=${hex(frame)}")
-        // Held text survives the navigation bridge's next 1.5 s refresh; a bare
-        // 0x4F write is overwritten before the rider can read it.
-        ClusterRepository.showText("HIGH SPEED $speed km/h", holdMs = 5_000L)
+        speedAlertJob?.cancel()
+        val text = "HIGH SPEED $speed".take(16)
+        speedAlertJob = scope.launch {
+            try {
+                // A call holds the row until dismissed and a message holds it
+                // for 12 s. Neither may be overwritten, so wait for a free row.
+                val deadline = System.currentTimeMillis() + 30_000L
+                var holdUntil = 0L
+                while (isActive && connectionEstablished &&
+                    System.currentTimeMillis() < deadline
+                ) {
+                    if (phoneEventJob?.isActive == true) {
+                        delay(1_000L)
+                        continue
+                    }
+                    if (holdUntil == 0L) holdUntil = System.currentTimeMillis() + 10_000L
+                    write(buildMessageRow(text))
+                    write(buildMessageFrame(text))
+                    if (System.currentTimeMillis() >= holdUntil) break
+                    delay(500L)
+                }
+            } finally {
+                // A disconnect or a fresh alert cancels this job. Clear the dash
+                // card either way, but never blank a newer call/message card.
+                withContext(NonCancellable) {
+                    if (connectionEstablished && phoneEventJob?.isActive != true) {
+                        runCatching {
+                            write(buildMessageRow(""))
+                            write(buildMessageFrame(""))
+                        }
+                    }
+                }
+                speedAlertJob = null
+            }
+        }
+        // Phone haptic + status-bar alert remain as a backup for when the rider
+        // is stopped; the dash card above is the primary, ride-time warning.
         buzz(180)
         postSpeedAlertNotification(speed, limit)
+        FrameLog.note("SPEED ALERT $speed >= $limit -> cluster row/card '$text'")
         FeatureVerification.log("Speed alert", Status.APPLIED,
-            "$speed >= $limit km/h", hex(frame))
+            "$speed >= $limit km/h", text)
     }
 
-    /** Clear the one-shot flag and dismiss the phone notification. */
+    /** Clear the one-shot flag, the dash card and the phone notification. */
     fun clearSpeedAlert() {
         speedAlertActive = false
+        speedAlertJob?.cancel()
+        speedAlertJob = null
         runCatching {
             getSystemService(NotificationManager::class.java)?.cancel(NOTIF_SPEED_ALERT)
+        }
+        scope.launch {
+            if (connectionEstablished && phoneEventJob?.isActive != true) {
+                runCatching {
+                    write(buildMessageRow(""))
+                    write(buildMessageFrame(""))
+                }
+            }
         }
     }
 
@@ -1376,7 +1421,7 @@ class ClusterService : Service() {
                     // A call holds the row until its notification is removed and
                     // a message holds it for 12 s - neither may be overwritten.
                     if (!connectionEstablished || phoneEventJob?.isActive == true ||
-                        warmupNoticeJob?.isActive != true
+                        warmupNoticeJob?.isActive != true || speedAlertJob?.isActive == true
                     ) {
                         delay(2_000L)
                         continue
@@ -2022,6 +2067,8 @@ class ClusterService : Service() {
                     phoneEventJob = null
                     warmupNoticeJob?.cancel()
                     warmupNoticeJob = null
+                    speedAlertJob?.cancel()
+                    speedAlertJob = null
                     if (g === gatt) gatt = null
                     // Android has already finished the disconnect here, so a
                     // direct close is safe (no extra disconnect round-trip).
@@ -2740,6 +2787,8 @@ class ClusterService : Service() {
         phoneEventJob = null
         warmupNoticeJob?.cancel()
         warmupNoticeJob = null
+        speedAlertJob?.cancel()
+        speedAlertJob = null
         networkCallback?.let { cb ->
             runCatching {
                 getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
