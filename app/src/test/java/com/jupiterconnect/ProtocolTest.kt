@@ -21,6 +21,7 @@ import com.jupiterconnect.protocol.sanitize
 import com.jupiterconnect.protocol.Telemetry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -488,15 +489,41 @@ class ProtocolTest {
     }
 
     @Test
-    fun warm_start_skips_to_ready() {
+    fun hot_engine_already_at_target_is_ready() {
+        val tracker = ColdStartTracker { 1_000_000L }
+        // Ambient 25 -> target 60. An engine already at/above the target is
+        // genuinely hot, so it can skip straight to READY.
+        val hot = com.jupiterconnect.protocol.Telemetry(
+            rpm = 1200, speedKmh = 0, intakeTempC = 25, engineTempC = 62,
+        )
+        val state = tracker.update(hot)
+        assertEquals(WarmupPhase.READY, state.phase)
+        assertEquals(60, state.targetC)
+        assertEquals(62, state.engineTempC)
+    }
+
+    @Test
+    fun warm_looking_start_is_not_ready_until_target_reached() {
         var now = 1_000_000L
         val tracker = ColdStartTracker { now }
-        val warm = com.jupiterconnect.protocol.Telemetry(
-            rpm = 1200, speedKmh = 0, intakeTempC = 25, engineTempC = 55,
+        // Reproduces the reported bug: start 35°C, ambient 22°C (target 57°C).
+        // The old "warm start" shortcut showed READY at 38°C and sent
+        // "READY TO GO" to the cluster before the engine was up to temperature.
+        val base = com.jupiterconnect.protocol.Telemetry(
+            rpm = 1200, speedKmh = 0, intakeTempC = 22, engineTempC = 35,
         )
-        val state = tracker.update(warm)
-        assertFalse(state.cold)
-        assertEquals(WarmupPhase.READY, state.phase)
+        val start = tracker.update(base)
+        assertNotEquals(WarmupPhase.READY, start.phase)
+
+        now += 31_000L
+        val warming = tracker.update(base.copy(engineTempC = 38))
+        assertNotEquals(WarmupPhase.READY, warming.phase)
+        assertTrue(warming.engineTempC < warming.targetC)
+
+        now += 90_000L
+        val ready = tracker.update(base.copy(engineTempC = 57))
+        assertEquals(WarmupPhase.READY, ready.phase)
+        assertEquals(57, ready.targetC)
     }
 
     @Test

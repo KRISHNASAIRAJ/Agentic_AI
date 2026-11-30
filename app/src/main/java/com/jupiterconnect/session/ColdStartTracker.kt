@@ -12,6 +12,8 @@ data class WarmupState(
     val targetC: Int = 0,
     val startTemp: Int = 0,
     val ambientC: Int = 0,
+    /** Live engine temperature, so callers can double-check a READY claim. */
+    val engineTempC: Int = 0,
     val slopeCPerMin: Double = 0.0,
     val message: String = "Engine off",
     /** False while the cluster sends no temperature data (all readings 0). */
@@ -19,12 +21,10 @@ data class WarmupState(
 )
 
 /**
- * Decides whether a run is a cold start from engine vs intake temperature,
- * then tracks warm-up until the target, a plateau, or an 8 minute timeout.
- *
- * Temperature is used instead of "first start of the day" so it still works
- * when the app missed the previous shutdown. All thresholds are starting
- * guesses and should be calibrated from real logs.
+ * Tracks warm-up to a target engine temperature. READY is only reached once
+ * the engine actually gets up to temperature — a merely warm-looking start
+ * must never claim "ready" (and fire the daily "READY TO GO" dash notice)
+ * while the engine is still below the target.
  */
 class ColdStartTracker(
     private val nowMs: () -> Long = System::currentTimeMillis,
@@ -63,7 +63,7 @@ class ColdStartTracker(
         if (gap == null || gap > SESSION_GAP_MS) startSession(t, now, gap)
         lastRunMs = now
 
-        if (cold && phase != WarmupPhase.READY) advance(t, now)
+        if (phase != WarmupPhase.READY) advance(t, now)
         return snapshot(t, engineOn = true)
     }
 
@@ -74,11 +74,15 @@ class ColdStartTracker(
         samples.clear()
         lastSampleMs = 0L
         lastSlope = 0.0
-        // Unknown gap (first run or app missed shutdown): trust temperature only.
+        // Kept for the "COLD / WARM" label only; it no longer decides readiness.
         cold = (startTemp - ambient) <= COLD_DELTA_C &&
             (gapMs == null || gapMs >= MIN_COLD_GAP_MS)
         target = (ambient + TARGET_ABOVE_AMBIENT).coerceIn(TARGET_MIN, TARGET_MAX)
-        phase = if (cold) WarmupPhase.STARTING else WarmupPhase.READY
+        // Only a genuinely hot engine (already at or above the target) is ready
+        // at once. Anything below the target must warm up first — the old
+        // "warm start -> instant READY" shortcut showed ready at 38°C with a
+        // 57°C target and sent "READY TO GO" to the cluster prematurely.
+        phase = if (startTemp >= target) WarmupPhase.READY else WarmupPhase.STARTING
     }
 
     private fun advance(t: Telemetry, now: Long) {
@@ -92,14 +96,10 @@ class ColdStartTracker(
         }
         lastSlope = slopeCPerMin()
         phase = if (elapsed < STARTING_MS) WarmupPhase.STARTING else WarmupPhase.WARMING
-
-        val reached = t.engineTempC >= target
-        val plateau = elapsed >= MIN_WARM_MS &&
-            t.engineTempC - startTemp >= MIN_RISE_C &&
-            lastSlope < PLATEAU_C_PER_MIN
-        if (elapsed >= MIN_WARM_MS && (reached || plateau) || elapsed >= MAX_WARM_MS) {
-            phase = WarmupPhase.READY
-        }
+        // The only route to READY (besides an already-hot engine at start) is
+        // the engine actually reaching the target temperature. No plateau or
+        // timeout shortcut may claim "ready" before that happens.
+        if (t.engineTempC >= target) phase = WarmupPhase.READY
     }
 
     private fun slopeCPerMin(): Double {
@@ -123,12 +123,11 @@ class ColdStartTracker(
             gentleBreach -> "Ease off, still warming"
             phase == WarmupPhase.STARTING -> "Let it idle"
             phase == WarmupPhase.WARMING -> "Ride gently, $progress% warm"
-            cold -> "Ready to go"
-            else -> "Warm start, ready"
+            else -> "Ready to go"
         }
         return WarmupState(
             phase = phase, cold = cold, progress = progress, targetC = target,
-            startTemp = startTemp, ambientC = ambient,
+            startTemp = startTemp, ambientC = ambient, engineTempC = t.engineTempC,
             slopeCPerMin = if (lastSlope == Double.MAX_VALUE) 0.0 else lastSlope,
             message = msg,
             hasEngineData = true,
@@ -143,14 +142,10 @@ class ColdStartTracker(
         const val TARGET_ABOVE_AMBIENT = 35
         const val TARGET_MIN = 55
         const val TARGET_MAX = 70
-        // Air-cooled 124.8 cc ETFi: 30 s idle, then ride gently for ~30 s.
+        // Air-cooled 124.8 cc ETFi: idle briefly, then ride gently until hot.
         const val STARTING_MS = 30_000L
-        const val MIN_WARM_MS = 60_000L
-        const val MAX_WARM_MS = 3 * 60_000L
         const val SAMPLE_MS = 15_000L
         const val SLOPE_WINDOW_MS = 2 * 60_000L
-        const val PLATEAU_C_PER_MIN = 0.5
-        const val MIN_RISE_C = 8
         const val HARD_RPM = 6000
         const val GENTLE_KMH = 40
     }

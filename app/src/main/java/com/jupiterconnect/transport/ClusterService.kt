@@ -1318,7 +1318,11 @@ class ClusterService : Service() {
         // day) and keeps retrying until the dash is actually free.
         // Zero-temperature frames have hasEngineData=false and are ignored, so
         // they cannot burn the daily guard.
+        // Double-guarded: the phase itself now only turns READY at the target,
+        // but check the live temperature too so a "READY TO GO" dash notice can
+        // never be sent while the engine is still below temperature.
         if (state.phase == WarmupPhase.READY && state.hasEngineData &&
+            state.targetC > 0 && state.engineTempC >= state.targetC &&
             state.message != "Engine off"
         ) {
             notifyWarmupReady()
@@ -1328,7 +1332,8 @@ class ClusterService : Service() {
     /** True while the Home card shows a finished, engine-on warm-up. */
     private fun warmupReadyNow(): Boolean {
         val s = ClusterRepository.warmup.value
-        return s.phase == WarmupPhase.READY && s.hasEngineData && s.message != "Engine off"
+        return s.phase == WarmupPhase.READY && s.hasEngineData &&
+            s.targetC > 0 && s.engineTempC >= s.targetC && s.message != "Engine off"
     }
 
     private fun warmupNoticePrefs() =
