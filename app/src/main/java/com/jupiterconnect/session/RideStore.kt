@@ -677,8 +677,9 @@ object RideStore {
      * Local rides win on a clash (they may contain newer live samples), and all
      * restored rows are marked synced so they are not uploaded a second time.
      */
-    fun restoreFromCloud(cloud: List<Ride>) {
-        if (cloud.isEmpty()) return
+    /** Returns the number of cloud rows newly added to the local list. */
+    fun restoreFromCloud(cloud: List<Ride>): Int {
+        if (cloud.isEmpty()) return 0
         val byStart = LinkedHashMap<Long, Ride>()
         _rides.value.forEach { byStart[it.startedAt] = it }
         // Only rows actually taken from the cloud are synced. A local ride that
@@ -709,6 +710,7 @@ object RideStore {
             editor?.putInt(KEY_ALL_TIME_TOP, best)
         }
         editor?.apply()
+        return cloudTaken.size
     }
 
     /** Rides not yet confirmed by Supabase, newest first. */

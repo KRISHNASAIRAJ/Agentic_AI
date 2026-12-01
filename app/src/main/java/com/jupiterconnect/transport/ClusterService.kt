@@ -1820,14 +1820,12 @@ class ClusterService : Service() {
     }
 
     /**
-     * Pull `jc_rides` and merge into the local list. Returns the cloud row count,
-     * or null when the request failed so the caller can retry instead of
-     * concluding that the rider has no history.
+     * Pull `jc_rides` and merge into the local list. Returns how many rows were
+     * newly restored, or null when the request failed so the caller can retry.
      */
     private suspend fun restoreRidesFromCloud(token: String): Int? {
         val cloud = SupabaseClient.downloadRides(token) ?: return null
-        RideStore.restoreFromCloud(cloud)
-        return cloud.size
+        return RideStore.restoreFromCloud(cloud)
     }
 
     /**
@@ -2421,7 +2419,6 @@ class ClusterService : Service() {
     private fun startRideSync() {
         if (syncJob?.isActive == true) return
         syncJob = scope.launch {
-            var ridesRestored = false
             var riderNameRestored = false
             while (isActive) {
                 // Offline-first: skip every network call while there is no link,
@@ -2438,20 +2435,16 @@ class ClusterService : Service() {
                 runCatching {
                     val token = SupabaseClient.currentToken()
                     if (!token.isNullOrBlank()) {
-                        // A fresh install starts with an empty local ride list.
-                        // Pull the cloud history before uploading anything; keep
-                        // retrying if the pull came back empty.
-                        if (!ridesRestored) {
-                            val count = restoreRidesFromCloud(token)
-                            when {
-                                count == null -> RideStore.setRestoreStatus(
-                                    "Restore failed: ${SupabaseClient.lastError ?: "unknown"}")
-                                count == 0 -> RideStore.setRestoreStatus("No cloud rides yet")
-                                else -> {
-                                    RideStore.setRestoreStatus("Restored $count cloud rides")
-                                    ridesRestored = true
-                                }
-                            }
+                        // Pull on every pass, not just the first one: rides
+                        // added to the cloud on another device must appear here
+                        // too. Local rides win on a clash, and only rows taken
+                        // from the cloud are marked synced, so this is safe to
+                        // repeat every five minutes.
+                        val added = restoreRidesFromCloud(token)
+                        when {
+                            added == null -> RideStore.setRestoreStatus(
+                                "Restore failed: ${SupabaseClient.lastError ?: "unknown"}")
+                            added > 0 -> RideStore.setRestoreStatus("Restored $added cloud rides")
                         }
                         // A failed upload stays queued for the next pass.
                         uploadPendingRides()
