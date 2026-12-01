@@ -2193,6 +2193,11 @@ class ClusterService : Service() {
                             saveParkedLocation(force = true)
                         }
                         RideStore.onDisconnected()
+                        // Upload the ride the moment the link drops. Without
+                        // this only the manual Disconnect path backed up rides,
+                        // so an ordinary end-of-ride drop could be lost if the
+                        // process was killed before the 5-minute loop ran.
+                        scope.launch { uploadPendingRides() }
                         // No telemetry means no engine data - make that explicit.
                         ClusterRepository.warmup.value = WarmupState(message = "Engine off")
                         // Keep syncing for two minutes after the link drops.
@@ -2472,10 +2477,10 @@ class ClusterService : Service() {
                         SupabaseClient.uploadAppState(buildAppStateJson(), token)
                     }
                 }.onFailure { FrameLog.note("SYNC skipped: ${it.message?.take(80) ?: "error"}") }
-                // One full backup pass every five minutes: rides, cloud
-                // garage data, odometer and the settings/metrics document.
-                // A ride that ends is uploaded immediately as well.
-                delay(300_000L)
+                // Full backup every five minutes, but a ride that failed to
+                // upload retries in 30 s instead of waiting five minutes.
+                val pendingRides = RideStore.unsyncedRides().size
+                delay(if (pendingRides > 0) 30_000L else 300_000L)
             }
             syncJob = null
         }
