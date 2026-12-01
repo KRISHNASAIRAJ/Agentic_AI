@@ -964,7 +964,12 @@ class ClusterService : Service() {
 
     /** Low-level connect used by both user taps and the retry loop. */
     private fun attemptConnect(address: String) {
-        if (!ClusterRepository.drivingMode.value) {
+        // An explicit Reconnect/device tap from More must connect even when
+        // Driving mode is off; the flag is consumed by that one request, so
+        // automatic reconnects still obey the toggle.
+        val forced = forceNextConnect
+        forceNextConnect = false
+        if (!ClusterRepository.drivingMode.value && !forced) {
             FrameLog.note("CONNECT skipped: driving mode off")
             return
         }
@@ -3012,6 +3017,9 @@ class ClusterService : Service() {
         /** Set by the More-screen Scan button so one manual scan ignores the
          * driving-mode gate without changing the background policy. */
         @Volatile var forceNextScan = false
+        /** Set by an explicit Reconnect/device tap so one connect bypasses the
+         * driving-mode gate without changing automatic connection policy. */
+        @Volatile var forceNextConnect = false
 
         private const val TAG = "JupiterBle"
         private const val CHANNEL_SPEED_ALERT = "speed_alert"

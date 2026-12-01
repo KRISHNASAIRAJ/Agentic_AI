@@ -1285,13 +1285,11 @@ private fun DevicesContent(
     onShowAllDevices: () -> Unit,
 ) {
     var connectResult by remember { mutableStateOf("") }
-    val driving by ClusterRepository.drivingMode.collectAsState()
     val link by ClusterRepository.telemetry.collectAsState()
     fun connect(address: String?, name: String = "the bike") {
         connectResult = when {
             !bleReady -> "Grant Bluetooth permissions first (More → Settings)"
             !bluetoothOn -> "Turn on Bluetooth first"
-            !driving -> "Turn on Driving mode (bike icon on Home) first"
             address == null -> "No device remembered"
             else -> {
                 onConnect(address)
