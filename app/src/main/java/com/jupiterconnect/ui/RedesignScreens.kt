@@ -1305,7 +1305,11 @@ private fun DevicesContent(
         Spacer(Modifier.height(14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PrimaryButton("Reconnect", {
-                connect(rememberedAddress)
+                // Prefer the discovered cluster (TVSHD...) over a stale
+                // remembered TVSBT audio device.
+                val cluster = devices.firstOrNull { it.isCluster }
+                connect(cluster?.address ?: rememberedAddress,
+                    cluster?.name ?: "the bike")
             }, Modifier.weight(1f))
             SecondaryButton("Forget", onForget, Modifier.weight(1f))
         }

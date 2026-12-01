@@ -936,16 +936,21 @@ class ClusterService : Service() {
     /** User/service initiated connect: clear any retry backoff first. */
     fun connectTo(address: String) {
         if (!hasBluetoothPermission()) return
-        lastAddress = address
+        // A stale remembered address (often the TVSBT audio device) must not
+        // win over a cluster we have actually discovered.
+        val discovered = ClusterRepository.devices.value.firstOrNull { it.isCluster }
+        val target = discovered?.address ?: address
+        if (target != address) FrameLog.note("CONNECT corrected $address -> $target (cluster)")
+        lastAddress = target
         manualDisconnect = false
         linkPrefs.edit()
-            .putString(KEY_LINK_ADDRESS, address)
+            .putString(KEY_LINK_ADDRESS, target)
             .putBoolean(KEY_USER_DISCONNECTED, false)
             .apply()
         reconnectJob?.cancel()
         reconnectJob = null
         reconnectAttempts = 0
-        attemptConnect(address)
+        attemptConnect(target)
     }
 
     /** Forget must also stop the live service, or it just redials and re-remembers. */
@@ -3043,7 +3048,9 @@ class ClusterService : Service() {
         private const val KEY_USER_DISCONNECTED = "user_disconnected"
         /** Matches `TVS BT...` and `TVSBT...` - the advertised name is inferred
          * from community pairing reports, so both spellings are accepted. */
-        private val CLUSTER_NAME_RE = Regex("""\bTVS\s*BT""", RegexOption.IGNORE_CASE)
+        // The scooter cluster advertises as TVSHD...; TVSBT... is the bike's
+        // Bluetooth audio device and must never be dialled as the cluster.
+        private val CLUSTER_NAME_RE = Regex("""\bTVS\s*HD""", RegexOption.IGNORE_CASE)
         private const val SCAN_FAILED_ALREADY_STARTED = 1
         private const val SCAN_FAILED_APPLICATION_REGISTRATION_FAILED = 2
         private const val SCAN_FAILED_INTERNAL_ERROR = 3
