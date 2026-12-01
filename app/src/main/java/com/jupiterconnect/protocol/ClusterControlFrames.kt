@@ -214,7 +214,10 @@ object ClusterControlFrames {
             this[9] = b(c.get(Calendar.DAY_OF_MONTH))
             this[10] = b(c.get(Calendar.MONTH) + 1)
             this[11] = b(c.get(Calendar.YEAR) % 100)
-            if (reset) this[12] = b(trip)
+            // TVS createVehicleDataArray puts the trip index in byte 12 for
+            // both select and reset. Leaving it 0 on "select Trip B" is why
+            // the dash never switched away from Trip A.
+            this[12] = b(trip)
             this[14] = 1
         }
     }

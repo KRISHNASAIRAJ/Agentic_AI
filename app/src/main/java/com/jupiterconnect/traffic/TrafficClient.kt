@@ -13,6 +13,7 @@ object TrafficClient {
         val runs1: Int, val wickets1: Int, val overs1: Int,
         val runs2: Int, val wickets2: Int, val overs2: Int,
         val state: Int, val live: Boolean = true,
+        val match: String = "",
     )
     data class Market(val nifty: Double, val niftyPct: Double, val sensex: Double, val sensexPct: Double)
     data class News(val headline: String)
@@ -138,8 +139,9 @@ object TrafficClient {
         if (competitors.length() < 2) return null
         val a = inningsOf(competitors.getJSONObject(0))
         val b = inningsOf(competitors.getJSONObject(1))
+        val label = event.optString("shortName").ifBlank { event.optString("name") }
         return Cricket(a.team, b.team, a.runs, a.wickets, a.overs,
-            b.runs, b.wickets, b.overs, 0)
+            b.runs, b.wickets, b.overs, 0, match = label)
     }
 
     /**

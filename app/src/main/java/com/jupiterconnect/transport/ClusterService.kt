@@ -54,6 +54,7 @@ import com.jupiterconnect.protocol.InboundId
 import com.jupiterconnect.protocol.ScannedDevice
 import com.jupiterconnect.protocol.Telemetry
 import com.jupiterconnect.session.CloudGarageStore
+import com.jupiterconnect.session.EcoSaverStore
 import com.jupiterconnect.session.ColdStartTracker
 import com.jupiterconnect.session.DeviceMemory
 import com.jupiterconnect.session.FuelLogStore
@@ -135,6 +136,7 @@ object ClusterRepository {
         if (prefs != null) return
         appContext = context.applicationContext
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        EcoSaverStore.init(context)
         // Load the persisted toggle here too, so the first composition and the
         // resume path agree with the service before it is created.
         drivingMode.value = prefs?.getBoolean(KEY_DRIVING_MODE, false) ?: false
@@ -389,11 +391,18 @@ object ClusterRepository {
         }
     }
 
-    /** True only when every speed seen in the last six seconds is under 3 km/h. */
+    /**
+     * True when the last known speed is under 3 km/h and the last few samples
+     * agree. The cluster stops reporting the moment the ignition is off, so
+     * demanding a full six-second window of zeros made parked disconnects look
+     * like high-speed ones and blocked the auto-save entirely.
+     */
     @Synchronized
     fun wasStationaryBeforeDisconnect(nowMs: Long = System.currentTimeMillis()): Boolean {
-        val recent = parkingSpeeds.filter { it.first >= nowMs - 6_000L }
-        return recent.isNotEmpty() && recent.all { it.second < 3 }
+        val recent = parkingSpeeds.filter { it.first >= nowMs - 8_000L }
+        val latest = recent.maxByOrNull { it.first } ?: return false
+        if (latest.second >= 3) return false
+        return recent.takeLast(3).all { it.second < 3 }
     }
     var service: ClusterService? = null
     /** True while the app UI is on screen; decides screen vs service voice input. */
@@ -451,8 +460,10 @@ object ClusterRepository {
         sourcePackage: String? = null,
         untilDismissed: Boolean = false,
     ) {
-        // Social unread counters use the separate 0x9C frame, never the text row.
-        if (!isCall) onSocialNotification(sourcePackage)
+        // Do NOT bump the 0x9C unread counters here: the dash then pops a
+        // second "N NEW MESSAGES" banner right after the message card. The
+        // dedicated 0x4C/0x53 card already announces every new message from
+        // the same or a different sender, so it stays untouched.
         service?.sendPhoneEvent(isCall, text, holdMs, untilDismissed)
     }
 
@@ -526,6 +537,12 @@ class ClusterService : Service() {
     // on every ignition-off edge.
     @Volatile private var lastIgnitionOn = false
     @Volatile private var settingsAppliedThisIgnition = false
+    private var lastEcoFrameAtMs = 0L
+    private var wasEcoMode = false
+    // True once this link has written the saved settings. A reconnect then
+    // leaves the dash alone instead of re-writing the same frames and changing
+    // the screen every time the bike links.
+    @Volatile private var settingsSentThisSession = false
     // The foreground notification is only meaningful while Bluetooth is on.
     private val bluetoothStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -806,9 +823,11 @@ class ClusterService : Service() {
         }
 
     fun startScan() {
-        if (!ClusterRepository.drivingMode.value) {
-            // Bluetooth may be on for AirPods etc. - never scan unless the
-            // rider explicitly enabled driving mode.
+        // An explicit Scan tap from More must work even with Driving mode off;
+        // the background/auto paths still obey the toggle.
+        val forced = forceNextScan
+        forceNextScan = false
+        if (!ClusterRepository.drivingMode.value && !forced) {
             FrameLog.note("SCAN skipped: driving mode off")
             return
         }
@@ -833,7 +852,16 @@ class ClusterService : Service() {
         }
         // Stop any previous scan so repeated taps never stack callbacks.
         scanCallback?.let { old -> runCatching { scanner.stopScan(old) } }
-        ClusterRepository.devices.value = emptyList()
+        // Bonded devices are known before any advertisement arrives, so list
+        // them immediately instead of showing an empty Nearby card.
+        ClusterRepository.devices.value = runCatching { adapter.bondedDevices }
+            .getOrDefault(emptySet())
+            .mapNotNull { d ->
+                val address = d.address ?: return@mapNotNull null
+                val name = d.name?.takeIf { it.isNotBlank() } ?: "Unknown ${address.takeLast(5)}"
+                ScannedDevice(address, name, -60,
+                    CLUSTER_NAME_RE.containsMatchIn(name))
+            }
         ClusterRepository.scanning.value = true
         Log.i(TAG, "scan started")
 
@@ -1334,27 +1362,30 @@ class ClusterService : Service() {
     }
 
     /**
-     * Re-send the values from the last Apply once per ignition cycle. Trip
-     * resets and one-shot setup frames are deliberately NOT part of this.
-     * Unapplied chip selections are ignored here by design.
+     * Restore the last saved brightness/ride mode once per link. If a chip was
+     * already applied while this phone was connected, do not write again on a
+     * reconnect - that was what kept flipping the dash screen.
      */
     private fun applySavedSettingsOnIgnition() {
         settingsAppliedThisIgnition = true
+        if (settingsSentThisSession) {
+            FrameLog.note("IGNITION APPLY skipped - already sent this link")
+            return
+        }
+        settingsSentThisSession = true
         val a = ClusterRepository.appliedSettings.value
         scope.launch {
             write(ClusterControlFrames.buildVehicleControlFrame(
-                illumination = a.illumination, tsl = a.tsl))
-            write(ClusterControlFrames.buildRegenFrame(a.regen))
+                illumination = a.illumination, tsl = 0))
             if (a.rideMode != 0) {
                 write(ClusterControlFrames.buildRideModeFrame(
-                    a.rideMode, a.illumination, a.tsl))
+                    a.rideMode, a.illumination, 0))
             }
         }
         FrameLog.note("IGNITION APPLY $a")
         FeatureVerification.log(
             "Ignition auto-apply", Status.APPLIED,
-            "illumination ${a.illumination}, TSL ${a.tsl}, " +
-                "regen ${a.regen}, mode ${a.rideMode}")
+            "brightness ${a.illumination}, mode ${a.rideMode}")
     }
 
     /** Fan out one decoded frame to rides, voice, speed graph and warm-up. */
@@ -1365,6 +1396,23 @@ class ClusterService : Service() {
         }
         if (!t.ignitionOn) settingsAppliedThisIgnition = false
         lastIgnitionOn = t.ignitionOn
+        // Eco Saver Fuel Mode log: the cluster reports Eco/Power in telemetry,
+        // so accumulate time and distance spent in Eco rather than inventing a
+        // BLE frame. Each interval is charged only when the engine is running.
+        val ecoNow = t.ignitionOn && !t.powerMode
+        val nowMs = System.currentTimeMillis()
+        if (ecoNow && lastEcoFrameAtMs > 0L) {
+            val seconds = (nowMs - lastEcoFrameAtMs).coerceIn(0L, 5_000L) / 1000.0
+            val distanceKm = t.speedKmh.toDouble() * seconds / 3600.0
+            EcoSaverStore.record(seconds, distanceKm, t.averageFuelEconomy.toDouble())
+        }
+        if (ecoNow != wasEcoMode) {
+            FrameLog.note(
+                "ECO SAVER mode ${if (ecoNow) "entered" else "left"} " +
+                    "at ${t.odometerKm} km")
+            wasEcoMode = ecoNow
+        }
+        lastEcoFrameAtMs = if (t.ignitionOn) nowMs else 0L
         if ((raw[1].toInt() and 0xFF) == 0x10) {
             voiceBridge.onSwitchAction(raw[12].toInt() and 0x3F)
         }
@@ -1896,24 +1944,34 @@ class ClusterService : Service() {
         }
     }
 
-    /** Send the More-screen draft to the cluster and remember it as applied. */
+    /** Send the current brightness/ride-mode draft immediately and persist it. */
     fun applyClusterSettings() {
         scope.launch {
             val r = ClusterRepository
             val draft = ClusterRepository.AppliedSettings(
                 illumination = r.illumination.value,
-                tsl = r.tslSetting.value,
-                regen = r.regenSetting.value,
+                tsl = 0,   // this Jupiter has no app-side turn-signal control
+                regen = 0, // and no app-side regen control
                 rideMode = r.rideMode.value,
             )
             write(ClusterControlFrames.buildVehicleControlFrame(
-                illumination = draft.illumination, tsl = draft.tsl))
-            write(ClusterControlFrames.buildRegenFrame(draft.regen))
+                illumination = draft.illumination, tsl = 0))
             if (draft.rideMode != 0) {
-                write(ClusterControlFrames.buildRideModeFrame(
-                    draft.rideMode, draft.illumination, draft.tsl))
+                val frame = ClusterControlFrames.buildRideModeFrame(
+                    draft.rideMode, draft.illumination, 0)
+                write(frame)
+                // The cluster reports Eco/Power in its telemetry, so we can
+                // prove whether the code was accepted instead of guessing.
+                val before = r.telemetry.value.powerMode
+                delay(1200L)
+                val after = r.telemetry.value.powerMode
+                FeatureVerification.log(
+                    "Ride mode ${draft.rideMode}",
+                    if (after != before) Status.WORKING else Status.NO_CHANGE,
+                    "powerMode $before -> $after", hex(frame))
             }
             r.markSettingsApplied()
+            settingsSentThisSession = true
             r.settingsStatus.value = "Applied at ${nowLabel()}"
             FrameLog.note("SETTINGS APPLIED $draft")
         }
@@ -1998,6 +2056,7 @@ class ClusterService : Service() {
     fun disconnectNow(fromDestroy: Boolean = false) {
         // Stop the retry loop first: an explicit disconnect must stay off.
         manualDisconnect = true
+        settingsSentThisSession = false
         // A system teardown (onDestroy) is not a user action - keep the remembered
         // bike so the restarted service can redial it. An explicit Disconnect is
         // persisted so the restart never fights the user's choice.
@@ -2102,6 +2161,7 @@ class ClusterService : Service() {
 
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     Log.w(TAG, "GATT disconnected, status=$status")
+                    settingsSentThisSession = false
                     FrameLog.endSession()
                     connectWatchdog?.cancel()
                     connectWatchdog = null
@@ -2458,6 +2518,10 @@ class ClusterService : Service() {
             o.put("eco_idle_share", eco.idleShare)
             o.put("eco_high_rpm", eco.highRpm)
             o.put("eco_samples", eco.samples)
+            val ecoSaver = EcoSaverStore.snapshot()
+            o.put("eco_saver_seconds", ecoSaver.seconds)
+            o.put("eco_saver_km", ecoSaver.km)
+            o.put("eco_saver_litres", ecoSaver.litresSaved)
         }
         // Monthly bars, odometer and fuel metrics travel with the account too,
         // so a reinstall shows the same numbers before the raw rows are pulled.
@@ -2695,6 +2759,20 @@ class ClusterService : Service() {
                             c.team1, c.team2, c.runs1, c.wickets1, c.overs1,
                             c.runs2, c.wickets2, c.overs2, c.state,
                         ))
+                        // The score frame only carries numeric team IDs, so the
+                        // dash cannot print "IND VS NZ" by itself. Put the team
+                        // line on text row 2, then the full score line.
+                        val head = buildString {
+                            if (c.match.isNotBlank()) append(c.match.take(7)).append(' ')
+                            append(c.team1).append(" VS ").append(c.team2)
+                        }.take(17)
+                        write(buildNavText(head, 0x63))
+                        delay(1500L)
+                        val scoreLine = buildString {
+                            append(c.team1).append(' ').append(c.runs1).append('/').append(c.wickets1)
+                            append(' ').append(c.team2).append(' ').append(c.runs2).append('/').append(c.wickets2)
+                        }.take(17)
+                        write(buildNavText(scoreLine, 0x63))
                         val holdUntil = lastCricketShownAt + cricketHoldMs
                         while (isActive && System.currentTimeMillis() < holdUntil &&
                             !(ClusterRepository.mirroring.value &&
@@ -2931,6 +3009,9 @@ class ClusterService : Service() {
         const val EXTRA_ADDRESS = "com.jupiterconnect.extra.ADDRESS"
         const val EXTRA_DRIVING_ENABLED = "com.jupiterconnect.extra.DRIVING_ENABLED"
         const val EXTRA_FOREGROUND = "com.jupiterconnect.extra.FOREGROUND"
+        /** Set by the More-screen Scan button so one manual scan ignores the
+         * driving-mode gate without changing the background policy. */
+        @Volatile var forceNextScan = false
 
         private const val TAG = "JupiterBle"
         private const val CHANNEL_SPEED_ALERT = "speed_alert"

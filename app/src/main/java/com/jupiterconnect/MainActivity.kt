@@ -263,12 +263,9 @@ fun JupiterApp() {
     // then asks it to scan. Without this, tapping Scan while the service is
     // null or Bluetooth is off silently does nothing.
     fun scanForDevices() {
-        if (!ClusterRepository.drivingMode.value) {
-            Toast.makeText(context,
-                "Turn on Driving mode (bike icon under the fuel ring on Home) to scan for the cluster",
-                Toast.LENGTH_LONG).show()
-            return
-        }
+        // A manual Scan in More must list devices immediately; Driving mode
+        // only gates automatic background scanning.
+        com.jupiterconnect.transport.ClusterService.forceNextScan = true
         permStatus = currentStatus()
         if (!permStatus.bleReady) {
             launcher.launch(permissions)
@@ -427,11 +424,9 @@ fun JupiterApp() {
         }
         }
     }
-    // Sign-out brings back the same sign-in popup used at startup, so no
-    // credentials screen is ever buried inside Settings.
+    // Sign-out brings back the same simple sign-in screen used at startup.
     if (showLoginDialog) {
-        com.jupiterconnect.ui.CloudLoginDialog(
-            onDismiss = { showLoginDialog = false },
+        com.jupiterconnect.ui.LoginScreen(
             onSuccess = {
                 cloudEmail = com.jupiterconnect.sync.SupabaseClient.currentEmail()
                 showLoginDialog = false

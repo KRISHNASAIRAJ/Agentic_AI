@@ -7,8 +7,6 @@ import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -33,8 +31,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -99,11 +95,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jupiterconnect.R
@@ -910,6 +901,22 @@ fun RidesScreenV2(
                 fontSize = 13.sp, fontWeight = FontWeight.Medium,
                 color = JupiterColors.OnSurface)
         }
+        // Eco Saver is logged from the cluster's own Eco/Power telemetry and
+        // backed up with the other metrics; there is no BLE frame to decode.
+        val ecoSaver by com.jupiterconnect.session.EcoSaverStore.snapshotFlow.collectAsState()
+        if (ecoSaver.seconds > 0L || ecoSaver.km > 0.0) {
+            Spacer(Modifier.height(10.dp))
+            RedCard {
+                Label("ECO SAVER FUEL MODE")
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "${ecoSaver.seconds / 3600}h ${(ecoSaver.seconds % 3600) / 60}m  ·  " +
+                        "%.1f km  ·  %.1f L saved".format(ecoSaver.km, ecoSaver.litresSaved),
+                    fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                    color = JupiterColors.OnSurface,
+                )
+            }
+        }
         Spacer(Modifier.height(18.dp))
         if (rides.isEmpty()) {
             RedCard { Text("No rides saved yet.", color = JupiterColors.OnSurfaceVariant, fontSize = 13.sp) }
@@ -1450,120 +1457,6 @@ fun AllDevicesScreen(
     }
 }
 
-/**
- * Cloud sign-in popup shown right after the splash, never as a screen buried
- * in Settings. The password is always masked on screen.
- */
-@Composable
-fun CloudLoginDialog(
-    onDismiss: () -> Unit,
-    onSuccess: () -> Unit,
-) {
-    val context = LocalContext.current
-    // "Remove animations" must also skip the sign-in reveal.
-    val reduceMotion = remember {
-        runCatching {
-            Settings.Global.getFloat(context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-        }.getOrDefault(false)
-    }
-    var progress by remember { mutableStateOf(0f) }
-    var introDone by remember { mutableStateOf(reduceMotion) }
-    var success by remember { mutableStateOf(false) }
-    // Must live at the top level: declaring this inside the form branch makes
-    // the scope leave composition (and cancel the coroutine) the moment
-    // `success` flips, so the green tick would hang forever instead of
-    // calling onSuccess().
-    val scope = rememberCoroutineScope()
-    val journey = remember { Animatable(0f) }
-    LaunchedEffect(reduceMotion) {
-        if (reduceMotion) {
-            progress = 1f
-            introDone = true
-            return@LaunchedEffect
-        }
-        journey.animateTo(1f, tween(2200, easing = FastOutSlowInEasing)) {
-            progress = value
-        }
-        introDone = true
-    }
-    Dialog(
-        onDismissRequest = { /* sign-in is required while signed out */ },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        // Keep this a compact popup: wrap its height instead of letting the
-        // dialog window stretch the card into a full-screen panel.
-        Box(Modifier.fillMaxWidth().wrapContentHeight().padding(horizontal = 20.dp)) {
-            RedCard(bar = true, modifier = Modifier.widthIn(max = 420.dp)) {
-            Label("MERIDIAN SIGN IN")
-            Spacer(Modifier.height(12.dp))
-            // Scooter rides in, camera closes on the cluster, then the form
-            // appears. After a good login the same cluster shows a green tick.
-            LoginJourney(
-                progress = if (success) 1f else progress,
-                success = success,
-                modifier = Modifier.fillMaxWidth().height(132.dp),
-            )
-            Spacer(Modifier.height(14.dp))
-            if (success) {
-                Text("Signed in - opening your rides",
-                    fontSize = 14.sp, color = JupiterColors.OnSurface)
-            } else if (!introDone) {
-                Text("Bringing the scooter into view...",
-                    fontSize = 13.sp, color = JupiterColors.OnSurfaceVariant)
-            } else {
-                var user by remember { mutableStateOf("") }
-                var password by remember { mutableStateOf("") }
-                var result by remember { mutableStateOf("") }
-                var busy by remember { mutableStateOf(false) }
-                OutlinedTextField(
-                    value = user,
-                    onValueChange = { user = it },
-                    label = { Text("Email") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    shape = RoundedCornerShape(JupiterMetrics.Button),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("Password") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    shape = RoundedCornerShape(JupiterMetrics.Button),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(14.dp))
-                PrimaryButton("Sign in", {
-                    if (!busy) {
-                        busy = true
-                        scope.launch {
-                            val error = SupabaseClient.signIn(user.trim(), password)
-                            if (error == null) {
-                                success = true
-                                delay(1200L) // let the green tick land
-                                ClusterRepository.requestGarageSync()
-                                onSuccess()
-                            } else {
-                                result = error
-                                busy = false
-                            }
-                        }
-                    }
-                }, Modifier.fillMaxWidth())
-                if (result.isNotBlank()) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(result, fontSize = 12.sp, color = JupiterColors.Accent)
-                }
-            }
-            }
-        }
-    }
-}
-
 /** Daily-use controls, in the order requested: call, traffic, greeting, alert. */
 @Composable
 private fun DailyControlsContent(
@@ -1914,19 +1807,15 @@ private fun ChoiceChip(
 }
 
 /**
- * Cluster-side controls recovered from TVS Connect 8.14.3. Everything here is
- * an explicit user action - nothing is sent automatically during connect, so
- * Bluetooth link behaviour is unchanged.
+ * Cluster-side controls recovered from TVS Connect 8.14.3 and trimmed to what
+ * this Jupiter 125 actually supports: brightness and Eco/Power ride mode.
+ * A chip tap applies immediately and is persisted, so reconnecting does not
+ * keep re-writing unsupported frames or flipping the dash screen.
  */
 @Composable
 private fun ClusterControlsCard() {
     val illumination by ClusterRepository.illumination.collectAsState()
-    val tsl by ClusterRepository.tslSetting.collectAsState()
-    val regen by ClusterRepository.regenSetting.collectAsState()
     val mode by ClusterRepository.rideMode.collectAsState()
-    val applied by ClusterRepository.appliedSettings.collectAsState()
-    val dirty = illumination != applied.illumination || tsl != applied.tsl ||
-        regen != applied.regen || mode != applied.rideMode
     val status by ClusterRepository.settingsStatus.collectAsState()
     val reminder by ClusterRepository.serviceReminderCode.collectAsState()
     var roadName by remember { mutableStateOf("") }
@@ -1935,46 +1824,30 @@ private fun ClusterControlsCard() {
         Label("CLUSTER SETTINGS")
         Spacer(Modifier.height(8.dp))
 
-        Text("Illumination / theme", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+        Text("Brightness", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             (1..5).forEach { level ->
                 ChoiceChip("$level", illumination == level,
-                    { ClusterRepository.setIllumination(level) }, Modifier.weight(1f))
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Text("Turn signal lamp", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("Off" to 0, "Left" to 26, "Right" to 27, "Hazard" to 0xAA).forEach { (name, code) ->
-                ChoiceChip(name, tsl == code,
-                    { ClusterRepository.setTsl(code) }, Modifier.weight(1f))
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Text("Regen level", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            (0..3).forEach { level ->
-                ChoiceChip("$level", regen == level,
-                    { ClusterRepository.setRegen(level) }, Modifier.weight(1f))
+                    {
+                        ClusterRepository.setIllumination(level)
+                        ClusterRepository.applyClusterSettings()
+                    }, Modifier.weight(1f))
             }
         }
         Spacer(Modifier.height(8.dp))
         Text("Ride mode", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("Auto" to 0, "M6" to 6, "M7" to 7, "M10" to 10).forEach { (name, code) ->
+            // Jupiter 125 exposes Eco and Power. The old M6/M7/M10 labels came
+            // from other TVS models and only some codes were accepted here.
+            listOf("Auto" to 0, "Eco" to 6, "Power" to 7).forEach { (name, code) ->
                 ChoiceChip(name, mode == code,
-                    { ClusterRepository.setRideMode(code) }, Modifier.weight(1f))
+                    {
+                        ClusterRepository.setRideMode(code)
+                        ClusterRepository.applyClusterSettings()
+                    }, Modifier.weight(1f))
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SecondaryButton("Apply settings to cluster",
-                { ClusterRepository.applyClusterSettings() }, Modifier.weight(2f))
-            if (dirty) {
-                SecondaryButton("Revert", { ClusterRepository.discardSettingsChanges() },
-                    Modifier.weight(1f))
-            }
-        }
         Text(status, fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
