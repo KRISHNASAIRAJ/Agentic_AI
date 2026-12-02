@@ -1287,6 +1287,9 @@ private fun DevicesContent(
     var connectResult by remember { mutableStateOf("") }
     val driving by ClusterRepository.drivingMode.collectAsState()
     val link by ClusterRepository.telemetry.collectAsState()
+    // A phone with Bluetooth off has no nearby devices: stale results from a
+    // previous scan must not linger in the list.
+    val visibleDevices = if (bluetoothOn) devices else emptyList()
     fun connect(address: String?, name: String = "the bike") {
         connectResult = when {
             !bleReady -> "Grant Bluetooth permissions first (More → Settings)"
@@ -1319,16 +1322,17 @@ private fun DevicesContent(
     Spacer(Modifier.height(18.dp))
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
         Label("NEARBY")
-        Text("${devices.size} FOUND", fontSize = 11.sp, color = JupiterColors.Accent,
+        Text("${visibleDevices.size} FOUND", fontSize = 11.sp, color = JupiterColors.Accent,
             letterSpacing = 2.sp)
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
-        if (devices.isEmpty()) {
-            Text("No devices found. Tap Scan.", fontSize = 13.sp,
-                color = JupiterColors.OnSurfaceVariant)
+        if (visibleDevices.isEmpty()) {
+            Text(if (bluetoothOn) "No devices found. Tap Scan."
+                 else "Bluetooth is off - turn it on to see nearby devices",
+                fontSize = 13.sp, color = JupiterColors.OnSurfaceVariant)
         }
-        devices.take(3).forEachIndexed { i, d ->
+        visibleDevices.take(3).forEachIndexed { i, d ->
             if (i > 0) Spacer(Modifier.height(10.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1355,9 +1359,9 @@ private fun DevicesContent(
         }
         // Only three nearby results belong in More; the rest live on their own
         // screen so this tab stays short.
-        if (devices.size > 3) {
+        if (visibleDevices.size > 3) {
             Spacer(Modifier.height(10.dp))
-            SecondaryButton("Show more (${devices.size - 3})", onShowAllDevices,
+            SecondaryButton("Show more (${visibleDevices.size - 3})", onShowAllDevices,
                 Modifier.fillMaxWidth())
         }
         if (connectResult.isNotBlank()) {
@@ -1811,17 +1815,16 @@ private fun ChoiceChip(
 }
 
 /**
- * Cluster-side controls recovered from TVS Connect 8.14.3 and trimmed to what
- * this Jupiter 125 actually supports: brightness and Eco/Power ride mode.
+ * Cluster-side controls recovered from TVS Connect 8.14.3: brightness and the
+ * four ride modes the bike actually has (Auto/M6/M7/M10).
  * A chip tap applies immediately and is persisted, so reconnecting does not
- * keep re-writing unsupported frames or flipping the dash screen.
+ * keep re-writing frames or flipping the dash screen.
  */
 @Composable
 private fun ClusterControlsCard() {
     val illumination by ClusterRepository.illumination.collectAsState()
     val mode by ClusterRepository.rideMode.collectAsState()
     val status by ClusterRepository.settingsStatus.collectAsState()
-    val reminder by ClusterRepository.serviceReminderCode.collectAsState()
     var roadName by remember { mutableStateOf("") }
 
     RedCard {
@@ -1841,10 +1844,9 @@ private fun ClusterControlsCard() {
         Spacer(Modifier.height(8.dp))
         Text("Ride mode", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            // The Jupiter 125 has exactly two modes: Economy and Power (0/1 on
-            // the cluster's 0x10 telemetry). Auto/Sport and the old 6/7/10 codes
-            // belong to other TVS models and were silently ignored here.
-            listOf("Eco" to 0, "Power" to 1).forEach { (name, code) ->
+            // Real bike modes: Auto, M6, M7 and M10. M7/M10 were confirmed
+            // working on this cluster before the chips were briefly changed.
+            listOf("Auto" to 0, "M6" to 6, "M7" to 7, "M10" to 10).forEach { (name, code) ->
                 ChoiceChip(name, mode == code,
                     {
                         ClusterRepository.setRideMode(code)
@@ -1854,16 +1856,16 @@ private fun ClusterControlsCard() {
         }
         Spacer(Modifier.height(10.dp))
         Text(status, fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SecondaryButton("Trip A", { ClusterRepository.sendTrip(0, false) }, Modifier.weight(1f))
             SecondaryButton("Trip B", { ClusterRepository.sendTrip(1, false) }, Modifier.weight(1f))
         }
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SecondaryButton("Reset A", { ClusterRepository.sendTrip(0, true) }, Modifier.weight(1f))
             SecondaryButton("Reset B", { ClusterRepository.sendTrip(1, true) }, Modifier.weight(1f))
         }
-        InfoRow("Service reminder", if (reminder == 0) "none" else "code $reminder")
     }
 
 }

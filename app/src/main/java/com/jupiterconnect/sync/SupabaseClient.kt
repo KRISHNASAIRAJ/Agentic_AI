@@ -308,9 +308,14 @@ object SupabaseClient {
     /** Upsert the one JSON document holding settings and cumulative counters. */
     suspend fun uploadAppState(details: JSONObject, token: String): String? =
         withContext(Dispatchers.IO) {
-            details.put("user_id", prefs()?.getString(KEY_USER, null))
+            // The table has a `details` JSONB column. Posting the fields as
+            // top-level columns made every insert fail ("column does not
+            // exist"), so nothing was ever synced back.
+            val body = JSONObject()
+            body.put("user_id", prefs()?.getString(KEY_USER, null))
+            body.put("details", details)
             val response = request(
-                "$URL_BASE/rest/v1/jc_app_state", "POST", details,
+                "$URL_BASE/rest/v1/jc_app_state", "POST", body,
                 authenticated = true, token = token,
                 prefer = "return=minimal,resolution=merge-duplicates",
             )
@@ -322,7 +327,9 @@ object SupabaseClient {
     /** Read this user's single app-state document (settings + counters). */
     suspend fun downloadAppState(token: String): JSONObject? = withContext(Dispatchers.IO) {
         val rows = getTable("jc_app_state", "select=*&limit=1", token) ?: return@withContext null
-        rows.optJSONObject(0)
+        val row = rows.optJSONObject(0) ?: return@withContext null
+        // Unwrap `details`; tolerate flat rows written before this fix.
+        row.optJSONObject("details") ?: row
     }
 
     /** PostgREST accepts a JSON array for a batched upsert. */

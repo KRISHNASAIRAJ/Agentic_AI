@@ -51,6 +51,7 @@ import com.jupiterconnect.debug.FrameLog
 import com.jupiterconnect.protocol.ClusterControlFrames
 import com.jupiterconnect.protocol.Gatt
 import com.jupiterconnect.protocol.InboundId
+import com.jupiterconnect.protocol.OutboundId
 import com.jupiterconnect.protocol.ScannedDevice
 import com.jupiterconnect.protocol.Telemetry
 import com.jupiterconnect.session.CloudGarageStore
@@ -376,15 +377,16 @@ object ClusterRepository {
     }
 
     // Timestamped speeds for the parking gate. The cluster stops updating once
-    // the ignition is off, so the last few seconds before the link drops are
-    // the only trustworthy evidence that the scooter is actually parked.
+    // the ignition is off, so keep the last known speed for a long time: a bike
+    // parked for ten minutes has no fresh samples at all, which previously
+    // made the auto-save silently do nothing.
     private val parkingSpeeds = mutableListOf<Pair<Long, Int>>()
 
     @Synchronized
     fun recordParkingSpeed(speedKmh: Int, atMs: Long = System.currentTimeMillis()) {
         parkingSpeeds.add(atMs to speedKmh)
         while (parkingSpeeds.size > 240 ||
-            (parkingSpeeds.firstOrNull()?.first ?: atMs) < atMs - 15_000L
+            (parkingSpeeds.firstOrNull()?.first ?: atMs) < atMs - 15 * 60_000L
         ) {
             if (parkingSpeeds.isEmpty()) break
             parkingSpeeds.removeAt(0)
@@ -392,17 +394,18 @@ object ClusterRepository {
     }
 
     /**
-     * True when the last known speed is under 3 km/h and the last few samples
-     * agree. The cluster stops reporting the moment the ignition is off, so
-     * demanding a full six-second window of zeros made parked disconnects look
-     * like high-speed ones and blocked the auto-save entirely.
+     * True when the last known speed is under 3 km/h, so a high-speed link drop
+     * never pins the scooter to the road. Fresh samples must also agree; a
+     * stale low-speed sample is trusted because the cluster goes quiet as soon
+     * as the ignition is off, often minutes before the BLE link drops.
      */
     @Synchronized
     fun wasStationaryBeforeDisconnect(nowMs: Long = System.currentTimeMillis()): Boolean {
-        val recent = parkingSpeeds.filter { it.first >= nowMs - 8_000L }
-        val latest = recent.maxByOrNull { it.first } ?: return false
+        val latest = parkingSpeeds.maxByOrNull { it.first } ?: return false
         if (latest.second >= 3) return false
-        return recent.takeLast(3).all { it.second < 3 }
+        val fresh = parkingSpeeds.filter { it.first >= nowMs - 8_000L }
+        if (fresh.size >= 3 && fresh.takeLast(3).any { it.second >= 3 }) return false
+        return true
     }
     var service: ClusterService? = null
     /** True while the app UI is on screen; decides screen vs service voice input. */
@@ -548,10 +551,23 @@ class ClusterService : Service() {
     private val bluetoothStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             updateForegroundForBluetooth()
+            val state = intent?.takeIf {
+                it.action == BluetoothAdapter.ACTION_STATE_CHANGED
+            }?.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)
+            if (state == BluetoothAdapter.STATE_OFF) {
+                // Stale scan rows would keep showing "Nearby" with Bluetooth
+                // powered off, and a tap could not connect to any of them.
+                scanCallback?.let { cb ->
+                    runCatching { adapter?.bluetoothLeScanner?.stopScan(cb) }
+                }
+                scanCallback = null
+                ClusterRepository.devices.value = emptyList()
+                FrameLog.note("BLUETOOTH OFF - nearby list cleared")
+                return
+            }
             // Bluetooth was toggled back on - redial the remembered cluster so
             // the user never has to reopen the app to get the link back.
-            if (intent?.action == BluetoothAdapter.ACTION_STATE_CHANGED &&
-                intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) == BluetoothAdapter.STATE_ON &&
+            if (state == BluetoothAdapter.STATE_ON &&
                 ClusterRepository.drivingMode.value &&
                 !manualDisconnect && !lastAddress.isNullOrBlank() && gatt == null
             ) {
@@ -853,16 +869,10 @@ class ClusterService : Service() {
         }
         // Stop any previous scan so repeated taps never stack callbacks.
         scanCallback?.let { old -> runCatching { scanner.stopScan(old) } }
-        // Bonded devices are known before any advertisement arrives, so list
-        // them immediately instead of showing an empty Nearby card.
-        ClusterRepository.devices.value = runCatching { adapter.bondedDevices }
-            .getOrDefault(emptySet())
-            .mapNotNull { d ->
-                val address = d.address ?: return@mapNotNull null
-                val name = d.name?.takeIf { it.isNotBlank() } ?: "Unknown ${address.takeLast(5)}"
-                ScannedDevice(address, name, -60,
-                    CLUSTER_NAME_RE.containsMatchIn(name))
-            }
+        // Nearby shows only live advertisements found by this scan. Saved/
+        // bonded devices are not mixed in; the remembered bike is shown
+        // separately under LAST CONNECTED.
+        ClusterRepository.devices.value = emptyList()
         ClusterRepository.scanning.value = true
         Log.i(TAG, "scan started")
 
@@ -1399,9 +1409,15 @@ class ClusterService : Service() {
 
     /** Fan out one decoded frame to rides, voice, speed graph and warm-up. */
     private fun onTelemetryFrame(t: Telemetry, primary: Boolean, raw: ByteArray) {
-        if (t.ignitionOn && !lastIgnitionOn && !settingsAppliedThisIgnition) {
-            FrameLog.note("IGNITION ON - applying saved cluster settings")
-            applySavedSettingsOnIgnition()
+        if (t.ignitionOn && !lastIgnitionOn) {
+            // A greeting written at GATT connect is often ignored because the
+            // dash is still asleep. Resend it when the ignition wakes up.
+            FrameLog.note("IGNITION ON - resending rider greeting")
+            scope.launch { writeRiderGreeting() }
+            if (!settingsAppliedThisIgnition) {
+                FrameLog.note("IGNITION ON - applying saved cluster settings")
+                applySavedSettingsOnIgnition()
+            }
         }
         if (!t.ignitionOn) settingsAppliedThisIgnition = false
         lastIgnitionOn = t.ignitionOn
@@ -1802,12 +1818,12 @@ class ClusterService : Service() {
         scope.launch {
             val token = SupabaseClient.currentToken() ?: return@launch
             CloudGarageStore.pull(token)
-            restoreRiderNameFromCloud(token)
+            restoreAccountStateFromCloud(token)
         }
     }
 
-    /** Adopt the cloud greeting when the local copy is still the default. */
-    private suspend fun restoreRiderNameFromCloud(token: String) {
+    /** Adopt account state (greeting and daily cold-start) from `jc_app_state`. */
+    private suspend fun restoreAccountStateFromCloud(token: String) {
         val state = SupabaseClient.downloadAppState(token) ?: return
         val cloudName = state.optString("rider_name", "").trim()
         if (cloudName.isNotEmpty() && ClusterRepository.riderName.value.trim() == "Rider") {
@@ -1815,6 +1831,20 @@ class ClusterService : Service() {
         }
         if (state.has("rider_name_on")) {
             ClusterRepository.setRiderNameEnabled(state.optBoolean("rider_name_on", true))
+        }
+        // READY TO GO is once per IST day. The marker used to live only in local
+        // prefs, so every APK update made the day look new again. Restore both
+        // the marker and the warm-up baseline before the next telemetry frame.
+        if (state.has("warmup_last_run_ms")) {
+            val ms = state.optLong("warmup_last_run_ms", 0L)
+            if (ms > 0L) {
+                RideStore.warmupLastRunMs = ms
+                coldStartTracker.setLastRunMs(ms)
+            }
+        }
+        val day = state.optString("warmup_notice_day", "")
+        if (day.isNotBlank()) {
+            warmupNoticePrefs().edit().putString("last_day", day).apply()
         }
     }
 
@@ -1843,7 +1873,11 @@ class ClusterService : Service() {
             RideStore.setBackupStatus("Ride backup paused - sign in")
             return@withLock "sign in"
         }
-        val pending = RideStore.unsyncedRides()
+        // Never upload the ride in progress: its 15-second checkpoint would be
+        // marked synced, and the complete ride at ignition-off would then be
+        // skipped, leaving 0.1–2 km fragments on the cloud.
+        val activeStart = RideStore.activeRideStartMs()
+        val pending = RideStore.unsyncedRides().filter { it.startedAt != activeStart }
         if (pending.isEmpty()) {
             RideStore.setBackupStatus("Rides backed up to cloud")
             return@withLock null
@@ -1975,38 +2009,24 @@ class ClusterService : Service() {
                 delay(120L)
             }
             if (writeRideMode) {
-                val expectedPower = draft.rideMode == 1
-                // Primary code is the cluster's own telemetry value (0 Eco,
-                // 1 Power). Legacy 6/7 is probed only when telemetry says the
-                // primary was ignored; the first accepted code wins.
-                val candidates = listOf(
-                    if (expectedPower) 1 else 0,
-                    if (expectedPower) 7 else 6,
-                )
-                var accepted = false
-                var sentCode = candidates[0]
-                for (code in candidates) {
+                // Four real modes: Auto is the default (no mode frame), the
+                // other three use codes 6/7/10. Send only the chosen code -
+                // probing alternates would flicker the dash. The layout below
+                // is the one that worked on the bike before the chips changed.
+                val code = draft.rideMode
+                val label = when (code) { 6 -> "M6"; 7 -> "M7"; 10 -> "M10"; else -> "Auto" }
+                if (code != 0) {
                     val frame = ClusterControlFrames.buildRideModeFrame(
                         code, draft.illumination, 0)
-                    repeat(3) { write(frame); delay(140L) }
-                    delay(900L)
-                    sentCode = code
-                    if (r.telemetry.value.powerMode == expectedPower) {
-                        accepted = true
-                        break
-                    }
+                    repeat(3) { write(frame); delay(150L) }
+                    FeatureVerification.log(
+                        "Ride mode $label", Status.APPLIED, "code $code", hex(frame))
+                } else {
+                    FeatureVerification.log("Ride mode Auto", Status.APPLIED, "default")
                 }
-                val label = if (expectedPower) "Power" else "Eco"
-                FeatureVerification.log(
-                    "Ride mode $label",
-                    if (accepted) Status.WORKING else Status.NO_CHANGE,
-                    "code $sentCode, powerMode=${r.telemetry.value.powerMode}",
-                    hex(ClusterControlFrames.buildRideModeFrame(
-                        sentCode, draft.illumination, 0)))
-                r.settingsStatus.value = if (accepted)
-                    "$label set at ${nowLabel()}" else "$label sent at ${nowLabel()}"
+                r.settingsStatus.value = "Mode $label"
             } else {
-                r.settingsStatus.value = "Brightness ${draft.illumination} at ${nowLabel()}"
+                r.settingsStatus.value = "Brightness ${draft.illumination}"
             }
             r.markSettingsApplied()
             settingsSentThisSession = true
@@ -2031,7 +2051,8 @@ class ClusterService : Service() {
                 name,
                 if (after != before) Status.WORKING else Status.NO_CHANGE,
                 "tripMeter $before -> $after", hex(frame))
-            ClusterRepository.settingsStatus.value = "$name sent at ${nowLabel()}"
+            // No status line here: "Trip A sent at ..." used to overwrite the
+            // settings text and visually collide with the Trip/Reset buttons.
         }
         ClusterRepository.selectedTrip.value = trip
     }
@@ -2074,10 +2095,16 @@ class ClusterService : Service() {
 
     private suspend fun writeRiderGreeting() {
         // A disabled or empty greeting clears the dash row instead of leaving
-        // a stale name on the cluster.
+        // a stale name on the cluster. 0x52 is DATA_ID_NAME (decoded as decimal
+        // 82 in TVS Connect) - the genuine rider-name greeting frame.
         val name = if (ClusterRepository.riderNameEnabled.value)
             ClusterRepository.riderName.value.trim() else ""
-        write(buildNavText(name, 0x52))
+        val frame = buildNavText(name, OutboundId.RIDER_NAME)
+        // A single no-response write is often dropped while the link settles,
+        // which is why the greeting looked like it was never sent.
+        repeat(3) { write(frame); delay(180L) }
+        FrameLog.note("GREETING name='$name' id=0x52 ${hex(frame)}")
+        FeatureVerification.unverifiable("Rider greeting", "name='$name' on 0x52", hex(frame))
         if (ClusterImageTransfer.hasImage) write(ClusterImageTransfer.initFrame())
     }
 
@@ -2128,7 +2155,7 @@ class ClusterService : Service() {
         if ((connectionEstablished || gatt != null) &&
             ClusterRepository.wasStationaryBeforeDisconnect()
         ) {
-            saveParkedLocation(force = true)
+            saveParkedLocation(force = true, reportStatus = true)
         }
         stopGpsSpeed()
         // A manual disconnect after a ride must still finalise that ride.
@@ -2233,7 +2260,7 @@ class ClusterService : Service() {
                         // connection never happened, so neither may change.
                         stopGpsSpeed()
                         if (ClusterRepository.wasStationaryBeforeDisconnect()) {
-                            saveParkedLocation(force = true)
+                            saveParkedLocation(force = true, reportStatus = true)
                         }
                         RideStore.onDisconnected()
                         // Upload the ride the moment the link drops. Without
@@ -2505,7 +2532,7 @@ class ClusterService : Service() {
                         // Fuel, service records and odometer are read-only here.
                         CloudGarageStore.pull(token)
                         if (!riderNameRestored) {
-                            restoreRiderNameFromCloud(token)
+                            restoreAccountStateFromCloud(token)
                             riderNameRestored = true
                         }
                         checkServiceReminder()
@@ -2560,6 +2587,12 @@ class ClusterService : Service() {
         // Greeting travels with the account so an app update never loses it.
         o.put("rider_name", ClusterRepository.riderName.value.trim())
         o.put("rider_name_on", ClusterRepository.riderNameEnabled.value)
+        // Daily cold-start state travels with the account so an update cannot
+        // make the scooter look cold again and re-show READY TO GO.
+        o.put("warmup_last_run_ms", RideStore.warmupLastRunMs)
+        warmupNoticePrefs().getString("last_day", null)?.let {
+            o.put("warmup_notice_day", it)
+        }
         o.put("high_speed_alert", ClusterRepository.highSpeedAlert.value)
         o.put("high_speed_limit", ClusterRepository.highSpeedAlertSpeed.value)
         // Personal analytics travel with the account so a reinstall keeps the
@@ -2727,6 +2760,9 @@ class ClusterService : Service() {
     /** Rider greeting and last-known place, sent once when the link comes up. */
     private fun sendInitialClusterData() {
         scope.launch {
+            // Let the dash finish its post-connect setup before text goes out;
+            // the ignition path below resends it when the cluster wakes up.
+            delay(1200L)
             // Greeting + photo announcement, kept identical to live edits.
             writeRiderGreeting()
             RideStore.parkedLocation.value?.let { p ->

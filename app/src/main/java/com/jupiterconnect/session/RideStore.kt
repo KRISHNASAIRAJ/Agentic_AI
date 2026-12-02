@@ -586,7 +586,11 @@ object RideStore {
     /** Called on GATT disconnected (guarded so it only finalises once). */
     fun onDisconnected() {
         if (!active) return
+        val finishedStart = rideStartMs
         active = false
+        // A mid-ride checkpoint may already have been uploaded. Clear that flag
+        // before the final snapshot, otherwise the full ride is never sent.
+        clearSyncedFor(finishedStart)
         // Remember when the link dropped so a reconnect inside the grace window
         // resumes this ride. We deliberately keep the ride counters and samples
         // in memory instead of throwing them away here.
@@ -718,9 +722,22 @@ object RideStore {
     /** Rides not yet confirmed by Supabase, newest first. */
     fun unsyncedRides(): List<Ride> = _rides.value.filter { it.startedAt !in syncedIds }
 
+    /** startedAt of the ride in progress, or 0 when no ride is active. */
+    fun activeRideStartMs(): Long = if (active) rideStartMs else 0L
+
     /** Mark a ride as successfully uploaded so it is not retried forever. */
     fun markSynced(id: Long) {
         if (!syncedIds.add(id)) return
+        prefs?.edit()?.putString(KEY_SYNCED, syncedIds.joinToString(","))?.apply()
+    }
+
+    /**
+     * A 15-second checkpoint can be uploaded mid-ride. Forget that sync flag
+     * when the ride ends so the complete journey replaces the partial cloud
+     * row; the (user, client_id) key makes the upsert overwrite it safely.
+     */
+    fun clearSyncedFor(id: Long) {
+        if (!syncedIds.remove(id)) return
         prefs?.edit()?.putString(KEY_SYNCED, syncedIds.joinToString(","))?.apply()
     }
 
