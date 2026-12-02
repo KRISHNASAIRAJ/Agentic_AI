@@ -1834,16 +1834,17 @@ private fun ClusterControlsCard() {
                 ChoiceChip("$level", illumination == level,
                     {
                         ClusterRepository.setIllumination(level)
-                        ClusterRepository.applyClusterSettings()
+                        ClusterRepository.applyClusterSettings(writeRideMode = false)
                     }, Modifier.weight(1f))
             }
         }
         Spacer(Modifier.height(8.dp))
         Text("Ride mode", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            // Jupiter 125 exposes Eco and Power. The old M6/M7/M10 labels came
-            // from other TVS models and only some codes were accepted here.
-            listOf("Auto" to 0, "Eco" to 6, "Power" to 7, "Sport" to 10).forEach { (name, code) ->
+            // The Jupiter 125 has exactly two modes: Economy and Power (0/1 on
+            // the cluster's 0x10 telemetry). Auto/Sport and the old 6/7/10 codes
+            // belong to other TVS models and were silently ignored here.
+            listOf("Eco" to 0, "Power" to 1).forEach { (name, code) ->
                 ChoiceChip(name, mode == code,
                     {
                         ClusterRepository.setRideMode(code)

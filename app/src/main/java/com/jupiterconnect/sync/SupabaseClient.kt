@@ -3,6 +3,7 @@
 import android.content.Context
 import com.jupiterconnect.session.Ride
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -230,6 +231,7 @@ object SupabaseClient {
         query: String,
         token: String,
         retried: Boolean = false,
+        transportRetried: Boolean = false,
     ): JSONArray? = withContext(Dispatchers.IO) {
             val conn = URL("$URL_BASE/rest/v1/$table?$query").openConnection() as HttpURLConnection
             conn.requestMethod = "GET"
@@ -260,6 +262,14 @@ object SupabaseClient {
                 }
             } catch (e: Exception) {
                 lastError = e.message?.take(90) ?: "network error"
+                // A phone can report a network with INTERNET capability while
+                // DNS is not answering yet. Retry once instead of leaving a
+                // permanent "Restore failed" on the status line.
+                if (!transportRetried && e is java.net.UnknownHostException) {
+                    delay(1500L)
+                    return@withContext getTable(
+                        table, query, token, retried, transportRetried = true)
+                }
                 null
             } finally {
                 conn.disconnect()

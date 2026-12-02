@@ -509,7 +509,8 @@ object ClusterRepository {
 
     // UI delegates. All are explicit user actions; none run automatically on
     // connect, so the Bluetooth link setup is unchanged.
-    fun applyClusterSettings() = service?.applyClusterSettings()
+    fun applyClusterSettings(writeRideMode: Boolean = true) =
+        service?.applyClusterSettings(writeRideMode)
     fun sendTrip(trip: Int, reset: Boolean) = service?.sendTrip(trip, reset)
     fun sendCalibrationRequest() = service?.sendCalibrationRequest()
     fun sendFollowMeTimer(minutes: Int) = service?.sendFollowMeTimer(minutes)
@@ -1382,12 +1383,12 @@ class ClusterService : Service() {
         settingsSentThisSession = true
         val a = ClusterRepository.appliedSettings.value
         scope.launch {
-            writeControl(ClusterControlFrames.buildVehicleControlFrame(
+            write(ClusterControlFrames.buildVehicleControlFrame(
                 illumination = a.illumination, tsl = 0))
             if (a.rideMode != 0) {
                 val frame = ClusterControlFrames.buildRideModeFrame(
                     a.rideMode, a.illumination, 0)
-                repeat(3) { writeControl(frame); delay(150L) }
+                repeat(3) { write(frame); delay(150L) }
             }
         }
         FrameLog.note("IGNITION APPLY $a")
@@ -1817,13 +1818,17 @@ class ClusterService : Service() {
         }
     }
 
+    /** Cloud pull result: total rows in `jc_rides`, and rows newly restored. */
+    private data class RidePull(val cloudCount: Int, val added: Int)
+
     /**
-     * Pull `jc_rides` and merge into the local list. Returns how many rows were
-     * newly restored, or null when the request failed so the caller can retry.
+     * Pull `jc_rides` and merge into the local list. Returns null only on a
+     * transport failure so the caller can retry quickly instead of waiting out
+     * the five-minute full-sync interval.
      */
-    private suspend fun restoreRidesFromCloud(token: String): Int? {
+    private suspend fun restoreRidesFromCloud(token: String): RidePull? {
         val cloud = SupabaseClient.downloadRides(token) ?: return null
-        return RideStore.restoreFromCloud(cloud)
+        return RidePull(cloud.size, RideStore.restoreFromCloud(cloud))
     }
 
     /**
@@ -1832,16 +1837,16 @@ class ClusterService : Service() {
      * shortly after a ride cannot leave it only on the phone. The lock keeps
      * the two callers from uploading the same ride twice.
      */
-    private suspend fun uploadPendingRides() = rideUploadLock.withLock {
+    private suspend fun uploadPendingRides(): String? = rideUploadLock.withLock {
         val token = SupabaseClient.currentToken()
         if (token.isNullOrBlank()) {
             RideStore.setBackupStatus("Ride backup paused - sign in")
-            return@withLock
+            return@withLock "sign in"
         }
         val pending = RideStore.unsyncedRides()
         if (pending.isEmpty()) {
             RideStore.setBackupStatus("Rides backed up to cloud")
-            return@withLock
+            return@withLock null
         }
         var failed = 0
         var error: String? = null
@@ -1854,6 +1859,7 @@ class ClusterService : Service() {
             if (failed == 0) "Rides backed up to cloud"
             else "Ride backup pending - ${error ?: "retrying"}"
         )
+        if (failed == 0) null else (error ?: "retrying")
     }
 
     /** The call notification disappeared: stop re-sending 0x43 and clear the card. */
@@ -1951,7 +1957,7 @@ class ClusterService : Service() {
     }
 
     /** Send the current brightness/ride-mode draft immediately and persist it. */
-    fun applyClusterSettings() {
+    fun applyClusterSettings(writeRideMode: Boolean = true) {
         scope.launch {
             val r = ClusterRepository
             val draft = ClusterRepository.AppliedSettings(
@@ -1960,25 +1966,50 @@ class ClusterService : Service() {
                 regen = 0, // and no app-side regen control
                 rideMode = r.rideMode.value,
             )
-            writeControl(ClusterControlFrames.buildVehicleControlFrame(
-                illumination = draft.illumination, tsl = 0))
-            if (draft.rideMode != 0) {
-                val frame = ClusterControlFrames.buildRideModeFrame(
-                    draft.rideMode, draft.illumination, 0)
-                repeat(3) { writeControl(frame); delay(150L) }
-                // The cluster reports Eco/Power in its telemetry, so we can
-                // prove whether the code was accepted instead of guessing.
-                val before = r.telemetry.value.powerMode
-                delay(1200L)
-                val after = r.telemetry.value.powerMode
+            // TVS Connect configures the write characteristic as
+            // WRITE_NO_RESPONSE for every frame. An acknowledged write made the
+            // cluster drop the whole control frame, so no chip ever worked.
+            repeat(3) {
+                write(ClusterControlFrames.buildVehicleControlFrame(
+                    illumination = draft.illumination, tsl = 0))
+                delay(120L)
+            }
+            if (writeRideMode) {
+                val expectedPower = draft.rideMode == 1
+                // Primary code is the cluster's own telemetry value (0 Eco,
+                // 1 Power). Legacy 6/7 is probed only when telemetry says the
+                // primary was ignored; the first accepted code wins.
+                val candidates = listOf(
+                    if (expectedPower) 1 else 0,
+                    if (expectedPower) 7 else 6,
+                )
+                var accepted = false
+                var sentCode = candidates[0]
+                for (code in candidates) {
+                    val frame = ClusterControlFrames.buildRideModeFrame(
+                        code, draft.illumination, 0)
+                    repeat(3) { write(frame); delay(140L) }
+                    delay(900L)
+                    sentCode = code
+                    if (r.telemetry.value.powerMode == expectedPower) {
+                        accepted = true
+                        break
+                    }
+                }
+                val label = if (expectedPower) "Power" else "Eco"
                 FeatureVerification.log(
-                    "Ride mode ${draft.rideMode}",
-                    if (after != before) Status.WORKING else Status.NO_CHANGE,
-                    "powerMode $before -> $after", hex(frame))
+                    "Ride mode $label",
+                    if (accepted) Status.WORKING else Status.NO_CHANGE,
+                    "code $sentCode, powerMode=${r.telemetry.value.powerMode}",
+                    hex(ClusterControlFrames.buildRideModeFrame(
+                        sentCode, draft.illumination, 0)))
+                r.settingsStatus.value = if (accepted)
+                    "$label set at ${nowLabel()}" else "$label sent at ${nowLabel()}"
+            } else {
+                r.settingsStatus.value = "Brightness ${draft.illumination} at ${nowLabel()}"
             }
             r.markSettingsApplied()
             settingsSentThisSession = true
-            r.settingsStatus.value = "Applied at ${nowLabel()}"
             FrameLog.note("SETTINGS APPLIED $draft")
         }
     }
@@ -1989,9 +2020,9 @@ class ClusterService : Service() {
         scope.launch {
             val before = clusterTripValue()
             // The dash drops control writes sent only once; repeat like the
-            // stock app and use an acknowledged write type.
+            // stock app. TVS uses WRITE_NO_RESPONSE for every frame.
             repeat(3) {
-                writeControl(frame)
+                write(frame)
                 delay(200L)
             }
             delay(1200L)
@@ -2434,6 +2465,7 @@ class ClusterService : Service() {
         if (syncJob?.isActive == true) return
         syncJob = scope.launch {
             var riderNameRestored = false
+            var syncFailed = false
             while (isActive) {
                 // Offline-first: skip every network call while there is no link,
                 // keeping local ride/fuel data and the last good cache on screen.
@@ -2449,19 +2481,27 @@ class ClusterService : Service() {
                 runCatching {
                     val token = SupabaseClient.currentToken()
                     if (!token.isNullOrBlank()) {
+                        syncFailed = false
                         // Pull on every pass, not just the first one: rides
                         // added to the cloud on another device must appear here
                         // too. Local rides win on a clash, and only rows taken
                         // from the cloud are marked synced, so this is safe to
-                        // repeat every five minutes.
-                        val added = restoreRidesFromCloud(token)
-                        when {
-                            added == null -> RideStore.setRestoreStatus(
+                        // repeat. The status always reports the cloud count so
+                        // a success with zero new rows also clears a past error.
+                        val pull = restoreRidesFromCloud(token)
+                        if (pull == null) {
+                            syncFailed = true
+                            RideStore.setRestoreStatus(
                                 "Restore failed: ${SupabaseClient.lastError ?: "unknown"}")
-                            added > 0 -> RideStore.setRestoreStatus("Restored $added cloud rides")
+                        } else {
+                            val pending = RideStore.unsyncedRides().size
+                            RideStore.setRestoreStatus(
+                                "Cloud: ${pull.cloudCount} rides · " +
+                                    (if (pull.added > 0) "restored ${pull.added}" else "up to date") +
+                                    " · $pending pending")
                         }
                         // A failed upload stays queued for the next pass.
-                        uploadPendingRides()
+                        if (uploadPendingRides() != null) syncFailed = true
                         // Fuel, service records and odometer are read-only here.
                         CloudGarageStore.pull(token)
                         if (!riderNameRestored) {
@@ -2483,11 +2523,16 @@ class ClusterService : Service() {
                         }
                         SupabaseClient.uploadAppState(buildAppStateJson(), token)
                     }
-                }.onFailure { FrameLog.note("SYNC skipped: ${it.message?.take(80) ?: "error"}") }
-                // Full backup every five minutes, but a ride that failed to
-                // upload retries in 30 s instead of waiting five minutes.
+                }.onFailure {
+                    syncFailed = true
+                    FrameLog.note("SYNC skipped: ${it.message?.take(80) ?: "error"}")
+                }
+                // Full backup every five minutes. A ride waiting to upload, or
+                // a pass that failed (e.g. DNS was not answering yet), retries
+                // in 30 s so a transient network failure cannot hide the cloud
+                // ride history until the next five-minute cycle.
                 val pendingRides = RideStore.unsyncedRides().size
-                delay(if (pendingRides > 0) 30_000L else 300_000L)
+                delay(if (pendingRides > 0 || syncFailed) 30_000L else 300_000L)
             }
             syncJob = null
         }
@@ -2878,35 +2923,6 @@ class ClusterService : Service() {
             if (writeFailures % 5 == 0) {
                 FrameLog.note("TX failures=$writeFailures (${e.message})")
             }
-        }
-    }
-
-    /**
-     * Control frames (vehicle settings, trip select/reset) need an acknowledged
-     * write on this cluster. Data frames keep the no-response write type.
-     */
-    private suspend fun writeControl(bytes: ByteArray) = writeLock.withLock {
-        val g = gatt
-        val ch = writeChar
-        if (g == null || ch == null) return@withLock
-        FrameLog.record("TX-C", bytes)
-        val writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeCharacteristic(ch, bytes, writeType)
-            } else {
-                @Suppress("DEPRECATION")
-                ch.value = bytes
-                @Suppress("DEPRECATION")
-                ch.writeType = writeType
-                @Suppress("DEPRECATION")
-                g.writeCharacteristic(ch)
-            }
-            delay(60L)
-        } catch (e: SecurityException) {
-            ClusterRepository.telemetry.value = ClusterRepository.telemetry.value.copy(error = e.message)
-        } catch (e: Exception) {
-            FrameLog.note("TX-C failed: ${e.message?.take(60)}")
         }
     }
 

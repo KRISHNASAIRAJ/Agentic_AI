@@ -147,6 +147,8 @@ object RideStore {
     private const val PREFS = "jupiter_ride_store"
     /** A reconnect within this window continues the same ride after a BLE drop. */
     private const val RESUME_GRACE_MS = 5 * 60_000L
+    /** Matches the cloud pull limit so no backed-up ride is hidden locally. */
+    private const val MAX_RIDES = 200
     private const val KEY_LAST_ODO = "last_odo"
     private const val KEY_LAST_FUEL = "last_fuel"
     private const val KEY_LAST_DTE = "last_dte"
@@ -688,7 +690,7 @@ object RideStore {
         cloud.forEach { r ->
             if (byStart.putIfAbsent(r.startedAt, r) == null) cloudTaken += r.startedAt
         }
-        val merged = byStart.values.sortedByDescending { it.startedAt }.take(50)
+        val merged = byStart.values.sortedByDescending { it.startedAt }.take(MAX_RIDES)
         _rides.value = merged
         val editor = prefs?.edit()
         editor?.putString(KEY_RIDES, serialiseRides(merged))
@@ -747,7 +749,7 @@ object RideStore {
     private fun String.parseSamples(): List<Int> =
         if (isBlank()) emptyList() else split("_").mapNotNull { it.toIntOrNull() }
 
-    private fun serialiseRides(list: List<Ride>): String = list.take(50).joinToString(";") { r ->
+    private fun serialiseRides(list: List<Ride>): String = list.take(MAX_RIDES).joinToString(";") { r ->
         listOf(
             r.startedAt, r.endedAt,
             (r.distanceKm * 100).toLong(), (r.avgSpeedKmh * 10).toLong(),

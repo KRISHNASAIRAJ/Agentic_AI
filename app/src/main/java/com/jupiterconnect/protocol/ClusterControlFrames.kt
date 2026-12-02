@@ -146,23 +146,20 @@ object ClusterControlFrames {
     /** 5A F2 regen level (BluetoothUtil.getRegenDataToWriteToU546Cluster:885). */
     fun buildRegenFrame(value: Int): ByteArray = controlFrame(0xF2).apply { this[5] = b(value) }
 
-    /** 5A F1 ride mode: mode 6 -> 6, 7 -> 7, 10 -> 10 (sendVehicleMode:1944). */
-    fun buildRideModeFrame(mode: Int, illumination: Int = 2, tsl: Int = 0): ByteArray {
-        val c = cal
-        val modeByte = when (mode) { 6 -> 6; 7 -> 7; 10 -> 10; else -> 7 }
-        return controlFrame(0xF1).apply {
-            this[2] = b(illuminationByte(illumination, false))
-            this[3] = b(modeByte)
-            this[4] = 0
-            this[5] = 2
-            this[6] = b(tsl)
-            this[9] = b(c.get(Calendar.DAY_OF_MONTH))
-            this[10] = b(c.get(Calendar.MONTH))
-            this[11] = b(c.get(Calendar.YEAR))
-            this[12] = 1
-            this[13] = 1
-        }
-    }
+    /**
+     * 5A F1 ride mode (BlePacketsProvider.sendVehicleMode:1944).
+     *
+     * The genuine builder is the same vehicle-control frame as brightness with
+     * only byte 3 changed, so reuse it instead of the old hand-written layout
+     * (which used the wrong illumination byte and put 2 in byte 5). The Jupiter
+     * 125 reports its mode on 0x10 byte 8 as 0 = Economy, 1 = Power; those are
+     * the values this cluster accepts. [mode] is written verbatim so a legacy
+     * code can still be probed if a variant ignores the telemetry values.
+     */
+    fun buildRideModeFrame(mode: Int, illumination: Int = 2, tsl: Int = 0): ByteArray =
+        buildVehicleControlFrame(
+            illumination = illumination, tsl = tsl, jupiterTheme = true,
+        ).apply { this[3] = b(mode) }
 
     /** 5B 73 08 calibration write request, sent once during BLE setup. */
     fun buildCalibrationRequest(): ByteArray = dataFrame(0x73).apply { this[2] = 8 }

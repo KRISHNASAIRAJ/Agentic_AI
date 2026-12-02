@@ -37,9 +37,16 @@ class ClusterControlFramesTest {
     fun regen_and_ride_mode_frames() {
         val regen = ClusterControlFrames.buildRegenFrame(2)
         assertEquals(0xF2, u(regen, 1)); assertEquals(2, u(regen, 5))
-        val mode = ClusterControlFrames.buildRideModeFrame(10, 2, 0)
-        assertEquals(0xF1, u(mode, 1)); assertEquals(10, u(mode, 3))
-        assertEquals(2, u(mode, 5)); assertEquals(1, u(mode, 12))
+        // Ride mode reuses the genuine Jupiter vehicle-control layout: only
+        // byte 3 differs. The cluster's telemetry codes are 0 = Eco, 1 = Power.
+        val eco = ClusterControlFrames.buildRideModeFrame(0, 2, 0)
+        assertEquals(0x5A, u(eco, 0)); assertEquals(0xF1, u(eco, 1))
+        assertEquals(0x70, u(eco, 2)) // same illumination byte as brightness
+        assertEquals(0, u(eco, 3)); assertEquals(0, u(eco, 5))
+        assertEquals(1, u(eco, 12)); assertEquals(0xFF, u(eco, 19))
+        val power = ClusterControlFrames.buildRideModeFrame(1, 2, 0)
+        assertEquals(1, u(power, 3))
+        assertEquals(0x70, u(power, 2)); assertEquals(0, u(power, 5))
     }
 
     @Test
