@@ -1285,11 +1285,13 @@ private fun DevicesContent(
     onShowAllDevices: () -> Unit,
 ) {
     var connectResult by remember { mutableStateOf("") }
+    val driving by ClusterRepository.drivingMode.collectAsState()
     val link by ClusterRepository.telemetry.collectAsState()
     fun connect(address: String?, name: String = "the bike") {
         connectResult = when {
             !bleReady -> "Grant Bluetooth permissions first (More → Settings)"
             !bluetoothOn -> "Turn on Bluetooth first"
+            !driving -> "Turn on Driving mode (bike icon on Home) first"
             address == null -> "No device remembered"
             else -> {
                 onConnect(address)
@@ -1841,7 +1843,7 @@ private fun ClusterControlsCard() {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             // Jupiter 125 exposes Eco and Power. The old M6/M7/M10 labels came
             // from other TVS models and only some codes were accepted here.
-            listOf("Auto" to 0, "Eco" to 6, "Power" to 7).forEach { (name, code) ->
+            listOf("Auto" to 0, "Eco" to 6, "Power" to 7, "Sport" to 10).forEach { (name, code) ->
                 ChoiceChip(name, mode == code,
                     {
                         ClusterRepository.setRideMode(code)

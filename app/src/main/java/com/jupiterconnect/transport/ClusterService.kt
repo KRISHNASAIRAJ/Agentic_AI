@@ -969,12 +969,9 @@ class ClusterService : Service() {
 
     /** Low-level connect used by both user taps and the retry loop. */
     private fun attemptConnect(address: String) {
-        // An explicit Reconnect/device tap from More must connect even when
-        // Driving mode is off; the flag is consumed by that one request, so
-        // automatic reconnects still obey the toggle.
-        val forced = forceNextConnect
-        forceNextConnect = false
-        if (!ClusterRepository.drivingMode.value && !forced) {
+        // The bike icon is the only permission to touch BLE. Auto or manual
+        // connects are both refused while it is off.
+        if (!ClusterRepository.drivingMode.value) {
             FrameLog.note("CONNECT skipped: driving mode off")
             return
         }
@@ -1385,11 +1382,12 @@ class ClusterService : Service() {
         settingsSentThisSession = true
         val a = ClusterRepository.appliedSettings.value
         scope.launch {
-            write(ClusterControlFrames.buildVehicleControlFrame(
+            writeControl(ClusterControlFrames.buildVehicleControlFrame(
                 illumination = a.illumination, tsl = 0))
             if (a.rideMode != 0) {
-                write(ClusterControlFrames.buildRideModeFrame(
-                    a.rideMode, a.illumination, 0))
+                val frame = ClusterControlFrames.buildRideModeFrame(
+                    a.rideMode, a.illumination, 0)
+                repeat(3) { writeControl(frame); delay(150L) }
             }
         }
         FrameLog.note("IGNITION APPLY $a")
@@ -1962,12 +1960,12 @@ class ClusterService : Service() {
                 regen = 0, // and no app-side regen control
                 rideMode = r.rideMode.value,
             )
-            write(ClusterControlFrames.buildVehicleControlFrame(
+            writeControl(ClusterControlFrames.buildVehicleControlFrame(
                 illumination = draft.illumination, tsl = 0))
             if (draft.rideMode != 0) {
                 val frame = ClusterControlFrames.buildRideModeFrame(
                     draft.rideMode, draft.illumination, 0)
-                write(frame)
+                repeat(3) { writeControl(frame); delay(150L) }
                 // The cluster reports Eco/Power in its telemetry, so we can
                 // prove whether the code was accepted instead of guessing.
                 val before = r.telemetry.value.powerMode
@@ -1987,7 +1985,23 @@ class ClusterService : Service() {
 
     fun sendTrip(trip: Int, reset: Boolean) {
         val name = "Trip ${if (trip == 0) "A" else "B"} ${if (reset) "reset" else "select"}"
-        verifySetting(name, ClusterControlFrames.buildTripFrame(trip, reset), ::clusterTripValue)
+        val frame = ClusterControlFrames.buildTripFrame(trip, reset)
+        scope.launch {
+            val before = clusterTripValue()
+            // The dash drops control writes sent only once; repeat like the
+            // stock app and use an acknowledged write type.
+            repeat(3) {
+                writeControl(frame)
+                delay(200L)
+            }
+            delay(1200L)
+            val after = clusterTripValue()
+            FeatureVerification.log(
+                name,
+                if (after != before) Status.WORKING else Status.NO_CHANGE,
+                "tripMeter $before -> $after", hex(frame))
+            ClusterRepository.settingsStatus.value = "$name sent at ${nowLabel()}"
+        }
         ClusterRepository.selectedTrip.value = trip
     }
 
@@ -2774,7 +2788,9 @@ class ClusterService : Service() {
                             if (c.match.isNotBlank()) append(c.match.take(7)).append(' ')
                             append(c.team1).append(" VS ").append(c.team2)
                         }.take(17)
-                        write(buildNavText(head, 0x63))
+                        // Row 1 (0x4C) is the visible match-name line; row 2
+                        // carries the live score.
+                        write(buildNavText(head, 0x4C))
                         delay(1500L)
                         val scoreLine = buildString {
                             append(c.team1).append(' ').append(c.runs1).append('/').append(c.wickets1)
@@ -2789,6 +2805,12 @@ class ClusterService : Service() {
                             warmupNoticeJob?.isActive != true
                         ) {
                             delay(500L)
+                        }
+                        if (ClusterRepository.navInstruction.value == null &&
+                            phoneEventJob?.isActive != true && warmupNoticeJob?.isActive != true
+                        ) {
+                            write(buildNavText("", 0x4C))
+                            write(buildNavText("", 0x63))
                         }
                         restoreDefaultScreen()
                         continue
@@ -2856,6 +2878,35 @@ class ClusterService : Service() {
             if (writeFailures % 5 == 0) {
                 FrameLog.note("TX failures=$writeFailures (${e.message})")
             }
+        }
+    }
+
+    /**
+     * Control frames (vehicle settings, trip select/reset) need an acknowledged
+     * write on this cluster. Data frames keep the no-response write type.
+     */
+    private suspend fun writeControl(bytes: ByteArray) = writeLock.withLock {
+        val g = gatt
+        val ch = writeChar
+        if (g == null || ch == null) return@withLock
+        FrameLog.record("TX-C", bytes)
+        val writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                g.writeCharacteristic(ch, bytes, writeType)
+            } else {
+                @Suppress("DEPRECATION")
+                ch.value = bytes
+                @Suppress("DEPRECATION")
+                ch.writeType = writeType
+                @Suppress("DEPRECATION")
+                g.writeCharacteristic(ch)
+            }
+            delay(60L)
+        } catch (e: SecurityException) {
+            ClusterRepository.telemetry.value = ClusterRepository.telemetry.value.copy(error = e.message)
+        } catch (e: Exception) {
+            FrameLog.note("TX-C failed: ${e.message?.take(60)}")
         }
     }
 
@@ -3020,9 +3071,6 @@ class ClusterService : Service() {
         /** Set by the More-screen Scan button so one manual scan ignores the
          * driving-mode gate without changing the background policy. */
         @Volatile var forceNextScan = false
-        /** Set by an explicit Reconnect/device tap so one connect bypasses the
-         * driving-mode gate without changing automatic connection policy. */
-        @Volatile var forceNextConnect = false
 
         private const val TAG = "JupiterBle"
         private const val CHANNEL_SPEED_ALERT = "speed_alert"

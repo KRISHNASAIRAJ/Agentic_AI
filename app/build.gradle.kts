@@ -17,8 +17,8 @@ android {
         applicationId = "com.jupiterconnect"
         minSdk = 26
         targetSdk = 35
-        versionCode = 29
-        versionName = "0.7.2"
+        versionCode = 30
+        versionName = "0.7.3"
     }
 
     signingConfigs {

@@ -189,8 +189,6 @@ fun JupiterApp() {
             devices.firstOrNull { it.address.equals(address, true) }?.name
                 ?: DeviceMemory.read(context)?.name)
         rememberedAddress = address
-        // Explicit tap from More: connect even if Driving mode is currently off.
-        com.jupiterconnect.transport.ClusterService.forceNextConnect = true
         // Send the action with the Intent; onStartCommand performs the connect
         // after onCreate has initialised the service. No main-thread race.
         ClusterRepository.startService(context, ClusterService.ACTION_CONNECT, address)
