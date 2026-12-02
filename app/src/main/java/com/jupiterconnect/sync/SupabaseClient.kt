@@ -312,10 +312,18 @@ object SupabaseClient {
             // top-level columns made every insert fail ("column does not
             // exist"), so nothing was ever synced back.
             val body = JSONObject()
-            body.put("user_id", prefs()?.getString(KEY_USER, null))
+            // user_id is `text not null default auth.uid()::text`. Only set it
+            // when we actually know it; an empty string would fail RLS
+            // (user_id = auth.uid()::text). Otherwise let PostgREST default.
+            val uid = prefs()?.getString(KEY_USER, null)?.takeIf { it.isNotBlank() }
+            if (uid != null) body.put("user_id", uid)
             body.put("details", details)
+            body.put("updated_at", java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC)
+                .format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME))
+            // Explicit conflict target so merge-duplicates upserts onto the
+            // PRIMARY KEY(user_id) instead of inserting duplicates.
             val response = request(
-                "$URL_BASE/rest/v1/jc_app_state", "POST", body,
+                "$URL_BASE/rest/v1/jc_app_state?on_conflict=user_id", "POST", body,
                 authenticated = true, token = token,
                 prefer = "return=minimal,resolution=merge-duplicates",
             )

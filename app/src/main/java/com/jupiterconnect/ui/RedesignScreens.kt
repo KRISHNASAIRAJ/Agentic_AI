@@ -1894,6 +1894,7 @@ fun MoreScreenV2(
     onPickPhoto: () -> Unit,
     onShowAllIssues: () -> Unit,
     onShowAllDevices: () -> Unit,
+    onSync: () -> Unit,
     onTab: (Int) -> Unit,
 ) {
     JupiterShell("More", "DEVICES & SETTINGS", 4, onTab, {}) {
@@ -1924,21 +1925,43 @@ fun MoreScreenV2(
         // Cloud sync status moved here from the Rides header: it belongs with
         // the account controls, not above the ride metrics.
         val syncLabel by CloudGarageStore.lastSyncLabel.collectAsState()
+        val appSync by ClusterRepository.syncStatus.collectAsState()
+        val autoSync by ClusterRepository.autoSyncEnabled.collectAsState()
+        val restoreStatus by RideStore.restoreStatus.collectAsState()
+        Spacer(Modifier.height(18.dp))
+        Label("CLOUD SYNC")
+        Spacer(Modifier.height(10.dp))
+        RedCard {
+            Text(if (autoSync) "Auto sync: ON" else "Auto sync: OFF",
+                fontSize = 13.sp, color = JupiterColors.OnSurface)
+            Spacer(Modifier.height(4.dp))
+            Text("Syncs automatically and whenever the app is opened.",
+                fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                SecondaryButton("Sync now", onSync, Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+                SecondaryButton(if (autoSync) "Disable auto" else "Enable auto",
+                    { ClusterRepository.setAutoSync(!autoSync) }, Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(10.dp))
+            // Sync status is shown by default (not hidden when blank).
+            Text(appSync, fontSize = 12.sp, color = JupiterColors.Accent,
+                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+            Spacer(Modifier.height(4.dp))
+            Text(syncLabel, fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+            if (restoreStatus.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(restoreStatus, fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+            }
+        }
         Spacer(Modifier.height(12.dp))
-        Text(syncLabel, fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant,
-            modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
         // Visible build marker: makes it obvious which APK is actually running.
         Spacer(Modifier.height(6.dp))
         Text("Jupiter Connect v${BuildConfig.VERSION_NAME} · GPS park build",
             fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant,
             modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
-        // Cloud ride restore is automatic; its result is only diagnostic, so
-        // it lives at the very bottom of More instead of on the Rides tab.
-        val restoreStatus by RideStore.restoreStatus.collectAsState()
-        if (restoreStatus.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text(restoreStatus, fontSize = 12.sp, color = JupiterColors.Accent,
-                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
-        }
     }
 }

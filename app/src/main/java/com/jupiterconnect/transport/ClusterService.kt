@@ -100,6 +100,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
@@ -129,6 +130,7 @@ object ClusterRepository {
     private const val KEY_SPEED_ALERT = "high_speed_alert"
     private const val KEY_SPEED_ALERT_LIMIT = "high_speed_alert_limit"
     private const val KEY_DRIVING_MODE = "driving_mode"
+    private const val KEY_AUTO_SYNC = "auto_sync"
     private var prefs: SharedPreferences? = null
     private var appContext: Context? = null
 
@@ -141,6 +143,9 @@ object ClusterRepository {
         // Load the persisted toggle here too, so the first composition and the
         // resume path agree with the service before it is created.
         drivingMode.value = prefs?.getBoolean(KEY_DRIVING_MODE, false) ?: false
+        // Cloud sync is ON by default; once signed in everything syncs
+        // automatically and whenever the app is opened.
+        autoSyncEnabled.value = prefs?.getBoolean(KEY_AUTO_SYNC, true) ?: true
         trafficEnabled.value = prefs?.getBoolean(KEY_TRAFFIC_ENABLED, true) ?: true
         FeatureVerification.init(context)
         riderName.value = prefs?.getString(KEY_RIDER_NAME, "Rider") ?: "Rider"
@@ -170,6 +175,23 @@ object ClusterRepository {
     val riderName = MutableStateFlow("Rider")
     val riderNameEnabled = MutableStateFlow(true)
     val weatherCity = MutableStateFlow(Cities.HYDERABAD.name)
+
+    /** Cloud sync ON by default. */
+    val autoSyncEnabled = MutableStateFlow(true)
+    /** Human-readable last sync result, shown in More. */
+    val syncStatus = MutableStateFlow("Cloud sync ready")
+
+    fun setSyncStatus(msg: String) { syncStatus.value = msg }
+
+    fun setAutoSync(enabled: Boolean) {
+        autoSyncEnabled.value = enabled
+        prefs?.edit()?.putBoolean(KEY_AUTO_SYNC, enabled)?.apply()
+        // Turning it on syncs immediately; turning it off stops the loop.
+        if (enabled) requestSyncNow() else service?.cancelRideSync()
+    }
+
+    /** Manual Sync button + sync-on-open: run one pass now. */
+    fun requestSyncNow() = service?.requestSyncNow()
     /**
      * One weather reading for the whole app. The dash's ambient byte and the
      * weather screen text both read this object, so they can never disagree.
@@ -2488,8 +2510,9 @@ class ClusterService : Service() {
      * report the cluster odometer. Runs at a slow cadence while parked so
      * sign-in without a bike still syncs.
      */
-    private fun startRideSync() {
+    private fun startRideSync(force: Boolean = false) {
         if (syncJob?.isActive == true) return
+        if (!force && !ClusterRepository.autoSyncEnabled.value) return
         syncJob = scope.launch {
             var riderNameRestored = false
             var syncFailed = false
@@ -2548,21 +2571,82 @@ class ClusterService : Service() {
                                 lastOdoReportAtMs = now
                             }
                         }
-                        SupabaseClient.uploadAppState(buildAppStateJson(), token)
+                        // App-state (settings + counters + cold-start + parked
+                        // + fuel/odo). Check the result instead of dropping it,
+                        // so a failure is visible and retried on the next pass.
+                        val appStateJson = buildAppStateJsonSafe()
+                        val appStateError = SupabaseClient.uploadAppState(appStateJson, token)
+                        if (appStateError != null) {
+                            syncFailed = true
+                            FrameLog.note("APP STATE SYNC failed: $appStateError")
+                        }
+                        ClusterRepository.setSyncStatus(
+                            if (appStateError == null && !syncFailed) {
+                                "Cloud sync OK · " + java.text.SimpleDateFormat(
+                                    "HH:mm", java.util.Locale.US)
+                                    .apply { timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata") }
+                                    .format(java.util.Date()) + " IST"
+                            } else {
+                                "Cloud sync issue: ${appStateError ?: SupabaseClient.lastError ?: "retrying"}"
+                            })
+                    } else {
+                        ClusterRepository.setSyncStatus(
+                            if (SupabaseClient.isSignedIn()) "Cloud sync: retrying…"
+                            else "Cloud sync: sign in to sync")
                     }
                 }.onFailure {
                     syncFailed = true
                     FrameLog.note("SYNC skipped: ${it.message?.take(80) ?: "error"}")
+                    ClusterRepository.setSyncStatus(
+                        "Cloud sync error: ${it.message?.take(80) ?: "unknown"}")
                 }
                 // Full backup every five minutes. A ride waiting to upload, or
                 // a pass that failed (e.g. DNS was not answering yet), retries
                 // in 30 s so a transient network failure cannot hide the cloud
                 // ride history until the next five-minute cycle.
                 val pendingRides = RideStore.unsyncedRides().size
+                // Fast retry on failure/pending; otherwise the full backup
+                // cadence. Auto sync OFF cancels this loop; manual Sync still
+                // runs a single forced pass.
+                if (!ClusterRepository.autoSyncEnabled.value) break
                 delay(if (pendingRides > 0 || syncFailed) 30_000L else 300_000L)
             }
             syncJob = null
         }
+    }
+
+    /** Manual Sync / sync-on-open: cancel any current loop and run one pass now. */
+    fun requestSyncNow() {
+        scope.launch {
+            // Wait for the current pass to unwind so its `syncJob = null` can't
+            // clear the job we're about to start.
+            runCatching { syncJob?.cancelAndJoin() }
+            syncJob = null
+            startRideSync(force = true)
+        }
+    }
+
+    fun cancelRideSync() {
+        syncJob?.cancel()
+        syncJob = null
+        ClusterRepository.setSyncStatus("Auto sync off · tap Sync to sync once")
+    }
+
+    /** Never let a bad number abort app-state sync; org.json throws on NaN. */
+    private fun buildAppStateJsonSafe(): JSONObject =
+        runCatching { sanitizeNonFinite(buildAppStateJson()) }
+            .getOrDefault(JSONObject())
+
+    private fun sanitizeNonFinite(o: JSONObject): JSONObject {
+        val keys = o.keys().asSequence().toList()
+        for (k in keys) {
+            when (val v = o.opt(k)) {
+                is Double -> if (v.isNaN() || v.isInfinite()) o.put(k, JSONObject.NULL)
+                is Float -> if (v.isNaN() || v.isInfinite()) o.put(k, JSONObject.NULL)
+                is JSONObject -> sanitizeNonFinite(v)
+            }
+        }
+        return o
     }
 
     /** Settings, cumulative counters and last-known readings sent as JSONB. */

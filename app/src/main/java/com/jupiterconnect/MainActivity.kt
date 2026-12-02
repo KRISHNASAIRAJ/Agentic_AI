@@ -286,12 +286,16 @@ fun JupiterApp() {
         } else {
             startServiceIfReady()
         }
+        // Cloud sync whenever the app is opened (auto sync default ON).
+        ClusterRepository.requestSyncNow()
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 ClusterRepository.uiResumed = true
                 startServiceIfReady()
+                // Sync whenever the app comes back to the foreground.
+                ClusterRepository.requestSyncNow()
             }
             if (event == Lifecycle.Event.ON_PAUSE) ClusterRepository.uiResumed = false
         }
@@ -419,6 +423,7 @@ fun JupiterApp() {
                 onPickPhoto = { pickPhoto.launch("image/*") },
                 onShowAllIssues = { showAllIssues = true },
                 onShowAllDevices = { showAllDevices = true },
+                onSync = { ClusterRepository.requestSyncNow() },
                 onTab = selectTab,
             )
         }
@@ -430,6 +435,9 @@ fun JupiterApp() {
             onSuccess = {
                 cloudEmail = com.jupiterconnect.sync.SupabaseClient.currentEmail()
                 showLoginDialog = false
+                // Signed in: pull everything and push local state right away.
+                ClusterRepository.requestGarageSync()
+                ClusterRepository.requestSyncNow()
             },
         )
     }
