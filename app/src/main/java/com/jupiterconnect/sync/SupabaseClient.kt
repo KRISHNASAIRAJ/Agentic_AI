@@ -142,7 +142,11 @@ object SupabaseClient {
             put("maps_eta_min", ride.mapsEtaMinutes)
         }
         val response = request(
-            "$URL_BASE/rest/v1/jc_rides", "POST", body,
+            // merge-duplicates alone updates only the primary key (`id`). This
+            // row has no id, so retries would insert a second partial/full row.
+            // Always upsert onto the stable ride identity and replace every
+            // field with the latest complete local snapshot.
+            "$URL_BASE/rest/v1/jc_rides?on_conflict=user_id,client_id", "POST", body,
             authenticated = true, token = token,
             prefer = "return=minimal,resolution=merge-duplicates",
         )

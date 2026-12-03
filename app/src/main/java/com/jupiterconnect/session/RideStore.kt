@@ -129,13 +129,14 @@ internal fun foldIssDuration(
  * the decision can be unit tested without BLE or SharedPreferences.
  */
 internal fun chooseRideDistance(odoDeltaKm: Double, integratedKm: Double): Double {
-    if (odoDeltaKm <= 0.0) return integratedKm.coerceAtLeast(0.0)
-    if (integratedKm <= 0.05) return odoDeltaKm
-    // Odometer within 40% either way of the speed integral is trustworthy.
-    return if (odoDeltaKm >= integratedKm * 0.6 && odoDeltaKm <= integratedKm * 1.4)
-        odoDeltaKm
-    else
-        integratedKm
+    val speedDistance = integratedKm.coerceAtLeast(0.0)
+    if (odoDeltaKm <= 0.0) return speedDistance
+    // A complete odometer span is authoritative. In particular, do not replace
+    // it with a shorter speed integral when BLE samples are sparse or frames
+    // arrive late; that produced cloud rides of only 0.1/0.8/2 km. Speed
+    // integration remains the fallback for a stuck/coarse odometer.
+    if (speedDistance <= 0.05 || odoDeltaKm >= speedDistance * 0.6) return odoDeltaKm
+    return speedDistance
 }
 
 /**
@@ -521,14 +522,6 @@ object RideStore {
             _tripFKm.value = t.odometerKm - lowStart
         }
         if (active) {
-            if (t.odometerKm > 0) {
-                if (rideStartOdo == null) rideStartOdo = t.odometerKm
-                rideLastOdo = t.odometerKm
-                val start = rideStartOdo
-                if (start != null) {
-                    _liveTripKm.value = (rideLastOdo!! - start).coerceAtLeast(0.0)
-                }
-            }
             // Checkpoint the ride every 15 s so a link drop or process kill
             // cannot lose it before the disconnect callback finalises it.
             val nowCheckpoint = System.currentTimeMillis()
@@ -538,6 +531,16 @@ object RideStore {
                 persistRideSnapshot()
             }
             if (primary) {
+                // Only 0x10 frames carry a fresh odometer. Other frame types
+                // reuse the cached value and must never become ride boundaries.
+                if (t.odometerKm > 0) {
+                    if (rideStartOdo == null) rideStartOdo = t.odometerKm
+                    rideLastOdo = t.odometerKm
+                    val start = rideStartOdo
+                    if (start != null) {
+                        _liveTripKm.value = (rideLastOdo!! - start).coerceAtLeast(0.0)
+                    }
+                }
                 val now = System.currentTimeMillis()
                 // Integrate speed x elapsed time. Cap a single gap so a BLE
                 // stall cannot invent distance, and read speed from the frame
@@ -685,14 +688,31 @@ object RideStore {
      */
     /** Returns the number of cloud rows newly added to the local list. */
     fun restoreFromCloud(cloud: List<Ride>): Int {
-        if (cloud.isEmpty()) return 0
+        val localBefore = _rides.value
+        val cloudStarts = cloud.mapTo(HashSet()) { it.startedAt }
+        // A locally "synced" flag is not proof the cloud row still exists. Old
+        // app versions could mark a partial checkpoint synced; recover by
+        // re-uploading the full local ride when the cloud row is absent.
+        localBefore.forEach { local ->
+            if (local.startedAt !in cloudStarts) syncedIds -= local.startedAt
+        }
+
         val byStart = LinkedHashMap<Long, Ride>()
-        _rides.value.forEach { byStart[it.startedAt] = it }
+        localBefore.forEach { byStart[it.startedAt] = it }
         // Only rows actually taken from the cloud are synced. A local ride that
         // wins a key clash may hold newer samples and still needs an upsert.
         val cloudTaken = HashSet<Long>()
         cloud.forEach { r ->
-            if (byStart.putIfAbsent(r.startedAt, r) == null) cloudTaken += r.startedAt
+            val local = byStart[r.startedAt]
+            if (local == null) {
+                byStart[r.startedAt] = r
+                cloudTaken += r.startedAt
+            } else if (local.startedAt in syncedIds &&
+                r.distanceKm + 0.01 < local.distanceKm) {
+                // Older no-conflict upserts could leave a tiny cloud fragment
+                // beside a complete local ride. Local wins; queue a full upsert.
+                syncedIds -= local.startedAt
+            }
         }
         val merged = byStart.values.sortedByDescending { it.startedAt }.take(MAX_RIDES)
         _rides.value = merged

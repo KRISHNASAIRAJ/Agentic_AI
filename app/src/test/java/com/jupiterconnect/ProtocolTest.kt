@@ -267,6 +267,8 @@ class ProtocolTest {
         // odometer frame barely advanced during the ride.
         assertEquals(12.0, com.jupiterconnect.session.chooseRideDistance(0.1, 12.0), 0.01)
         assertEquals(8.0, com.jupiterconnect.session.chooseRideDistance(0.0, 8.0), 0.01)
+        // A complete odometer span wins over a shortened speed trace.
+        assertEquals(12.0, com.jupiterconnect.session.chooseRideDistance(12.0, 0.8), 0.01)
         // When the odometer agrees, keep its more precise value.
         assertEquals(12.1, com.jupiterconnect.session.chooseRideDistance(12.1, 12.0), 0.01)
         assertEquals(12.0, com.jupiterconnect.session.chooseRideDistance(12.0, 11.0), 0.01)

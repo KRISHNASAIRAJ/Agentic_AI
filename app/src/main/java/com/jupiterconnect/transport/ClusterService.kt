@@ -1431,7 +1431,8 @@ class ClusterService : Service() {
 
     /** Fan out one decoded frame to rides, voice, speed graph and warm-up. */
     private fun onTelemetryFrame(t: Telemetry, primary: Boolean, raw: ByteArray) {
-        if (t.ignitionOn && !lastIgnitionOn) {
+        val ignitionTurnedOn = t.ignitionOn && !lastIgnitionOn
+        if (ignitionTurnedOn) {
             // A greeting written at GATT connect is often ignored because the
             // dash is still asleep. Resend it when the ignition wakes up.
             FrameLog.note("IGNITION ON - resending rider greeting")
@@ -1440,6 +1441,9 @@ class ClusterService : Service() {
                 FrameLog.note("IGNITION ON - applying saved cluster settings")
                 applySavedSettingsOnIgnition()
             }
+            // Ignition-off can end a ride without ending BLE. Start a fresh
+            // journey instead of leaving RideStore inactive for the next ride.
+            if (RideStore.activeRideStartMs() == 0L) RideStore.onConnected()
         }
         if (!t.ignitionOn) settingsAppliedThisIgnition = false
         lastIgnitionOn = t.ignitionOn
@@ -1477,6 +1481,13 @@ class ClusterService : Service() {
         // Speed fusion was removed: the cluster's own speed is authoritative,
         // and the GPS-derived estimate never updated reliably on the bike.
         RideStore.onFrame(t, primary)
+        if (!t.ignitionOn && RideStore.activeRideStartMs() != 0L) {
+            // Do not wait for a separate BLE disconnect. Fold this ignition-off
+            // frame into the ride, persist the complete snapshot, then upload.
+            RideStore.onDisconnected()
+            RideStore.discardResumableRide()
+            scope.launch { uploadPendingRides() }
+        }
         voiceBridge.onFrame(t)
         ClusterRepository.recordSpeed(t.speedKmh)
         ClusterRepository.recordParkingSpeed(t.speedKmh)
@@ -1889,33 +1900,35 @@ class ClusterService : Service() {
      * shortly after a ride cannot leave it only on the phone. The lock keeps
      * the two callers from uploading the same ride twice.
      */
-    private suspend fun uploadPendingRides(): String? = rideUploadLock.withLock {
-        val token = SupabaseClient.currentToken()
-        if (token.isNullOrBlank()) {
-            RideStore.setBackupStatus("Ride backup paused - sign in")
-            return@withLock "sign in"
+    private suspend fun uploadPendingRides(): String? = withContext(NonCancellable) {
+        rideUploadLock.withLock {
+            val token = SupabaseClient.currentToken()
+            if (token.isNullOrBlank()) {
+                RideStore.setBackupStatus("Ride backup paused - sign in")
+                return@withLock "sign in"
+            }
+            // Never upload the ride in progress: its 15-second checkpoint would be
+            // marked synced, and the complete ride at ignition-off would then be
+            // skipped, leaving 0.1–2 km fragments on the cloud.
+            val activeStart = RideStore.activeRideStartMs()
+            val pending = RideStore.unsyncedRides().filter { it.startedAt != activeStart }
+            if (pending.isEmpty()) {
+                RideStore.setBackupStatus("Rides backed up to cloud")
+                return@withLock null
+            }
+            var failed = 0
+            var error: String? = null
+            pending.take(20).forEach { ride ->
+                val result = SupabaseClient.uploadRide(ride, token)
+                if (result == null) RideStore.markSynced(ride.startedAt)
+                else { failed++; error = result }
+            }
+            RideStore.setBackupStatus(
+                if (failed == 0) "Rides backed up to cloud"
+                else "Ride backup pending - ${error ?: "retrying"}"
+            )
+            if (failed == 0) null else (error ?: "retrying")
         }
-        // Never upload the ride in progress: its 15-second checkpoint would be
-        // marked synced, and the complete ride at ignition-off would then be
-        // skipped, leaving 0.1–2 km fragments on the cloud.
-        val activeStart = RideStore.activeRideStartMs()
-        val pending = RideStore.unsyncedRides().filter { it.startedAt != activeStart }
-        if (pending.isEmpty()) {
-            RideStore.setBackupStatus("Rides backed up to cloud")
-            return@withLock null
-        }
-        var failed = 0
-        var error: String? = null
-        pending.take(20).forEach { ride ->
-            val result = SupabaseClient.uploadRide(ride, token)
-            if (result == null) RideStore.markSynced(ride.startedAt)
-            else { failed++; error = result }
-        }
-        RideStore.setBackupStatus(
-            if (failed == 0) "Rides backed up to cloud"
-            else "Ride backup pending - ${error ?: "retrying"}"
-        )
-        if (failed == 0) null else (error ?: "retrying")
     }
 
     /** The call notification disappeared: stop re-sending 0x43 and clear the card. */
