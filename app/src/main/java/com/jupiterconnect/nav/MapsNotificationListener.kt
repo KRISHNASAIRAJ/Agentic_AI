@@ -382,10 +382,6 @@ class MapsNotificationListener : NotificationListenerService() {
         // direction row is never overwritten. Calls stay until their
         // notification is removed; messages clear after a short hold.
         if (isCall) activeCallKey = n.key
-        // Social unread counters (0x9C) for WhatsApp/Instagram/Facebook are
-        // independent of the message card; `onSocialNotification` was defined
-        // but never called, so the cluster social screen stayed at zero.
-        if (!isCall) ClusterRepository.onSocialNotification(n.packageName)
         ClusterRepository.showPhoneEvent(
             isCall, text, PHONE_HOLD_MS, n.packageName, untilDismissed = isCall)
     }
