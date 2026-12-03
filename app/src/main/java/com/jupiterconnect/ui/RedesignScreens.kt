@@ -1540,14 +1540,14 @@ private fun DailyControlsContent(
         Slider(
             value = limit.toFloat(),
             onValueChange = { ClusterRepository.setHighSpeedAlertSpeed(it.toInt()) },
-            valueRange = 40f..100f,
-            steps = 11, // 40, 45, 50 ... 100 km/h
+            valueRange = 40f..80f,
+            steps = 40, // every km/h from 40 to 80
             modifier = Modifier.fillMaxWidth(),
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("40", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
-            Text("70", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
-            Text("100", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
+            Text("60", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
+            Text("80", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
         }
     }
 }
