@@ -93,6 +93,15 @@ class ProtocolTest {
     }
 
     @Test
+    fun keepalive_stores_the_overspeed_limit_on_the_cluster() {
+        // TVS Connect writes the saved threshold in byte 3, so the dash keeps
+        // the alert with the phone disconnected. 0 = no alert stored.
+        assertEquals(0, buildKeepalive()[3].toInt() and 0xFF)
+        assertEquals(61, buildKeepalive(overspeedLimitKm = 61)[3].toInt() and 0xFF)
+        assertEquals(100, buildKeepalive(overspeedLimitKm = 200)[3].toInt() and 0xFF)
+    }
+
+    @Test
     fun jupiter_caller_uses_single_20_byte_frame() {
         // TVS Connect 8.14.3 writeJupiterCallerInformationToCluster: one 20-byte
         // 5B 43 frame, text at byte 2, no sub-id. The 1/3/2 sequence is legacy.

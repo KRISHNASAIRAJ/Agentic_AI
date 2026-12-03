@@ -17,8 +17,8 @@ android {
         applicationId = "com.jupiterconnect"
         minSdk = 26
         targetSdk = 35
-        versionCode = 35
-        versionName = "0.7.8"
+        versionCode = 38
+        versionName = "0.8.1"
     }
 
     signingConfigs {
@@ -87,6 +87,10 @@ dependencies {
 
     // Dark, keyless parked-spot map. No Google Maps API key is needed.
     implementation("org.osmdroid:osmdroid-android:6.1.20")
+
+    // 2x2 "Last ride" home-screen widget.
+    implementation("androidx.glance:glance-appwidget:1.1.0")
+    implementation("androidx.glance:glance-material3:1.1.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

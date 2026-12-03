@@ -77,6 +77,19 @@
             android:name=".session.ParkingReminderReceiver"
             android:exported="false" />
 
+        <!-- 2x2 "Last ride" Glance widget. -->
+        <receiver
+            android:name=".widget.LastRideWidgetReceiver"
+            android:exported="true"
+            android:label="Last ride">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/last_ride_widget_info" />
+        </receiver>
+
         <service
             android:name=".nav.MapsNotificationListener"
             android:exported="true"

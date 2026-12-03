@@ -124,19 +124,22 @@ fun buildKeepalive(
     signalBars: Int = -1,
     missedCalls: Int = 0,
     ambientTempC: Int = 0,
+    overspeedLimitKm: Int = 0,
 ): ByteArray {
     val b = ByteArray(20)
     b[0] = 0x5B
     b[1] = OutboundId.MOBILE_DATA.toByte()
-    // Byte 3 stays ZERO as in the stable build. Writing a value here changed
-    // cluster behaviour after ~1 minute of riding and dropped the BLE link.
-    // Bluetooth connection behaviour is deliberately left untouched.
+    // Byte 3 carries the over-speed threshold (TVS Connect BlePacketsProvider:
+    // 721-738). 0 means no alert stored on the cluster. The rider now asks for
+    // the limit to be saved on the dash itself, so it is written here only when
+    // the alert is explicitly enabled in Settings.
     // Jupiter's enriched mobile-data layout: byte 2 packs cellular signal in
     // the high nibble and a phone-battery bucket (ceil(pct/25)) in the low
     // nibble. Leaving it zero made the cluster show "no signal / low battery".
     val bucket = if (batteryPct >= 0) ((batteryPct + 24) / 25).coerceIn(0, 4) else 0
     val bars = signalBars.coerceIn(0, 4)
     b[2] = ((bars shl 4) or bucket).toByte()
+    b[3] = overspeedLimitKm.coerceIn(0, 100).toByte()
     // The cluster's own temperature readout is byte 4 of this frame: ambient
     // temperature + 40. Hardcoding 40 made the dash permanently show 0 C.
     b[4] = (ambientTempC + 40).coerceIn(0, 255).toByte()

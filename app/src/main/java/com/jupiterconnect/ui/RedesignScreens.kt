@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TwoWheeler
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.DeviceThermostat
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -68,6 +69,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -82,10 +84,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -115,7 +119,6 @@ import com.jupiterconnect.sync.SupabaseClient
 import com.jupiterconnect.session.WarmupPhase
 import com.jupiterconnect.session.lastMonthKeys
 import com.jupiterconnect.session.monthlyDistanceKm
-import com.jupiterconnect.session.odoKmByMonth
 import com.jupiterconnect.traffic.Cities
 import com.jupiterconnect.transport.ClusterRepository
 import com.jupiterconnect.ui.theme.JupiterColors
@@ -867,14 +870,18 @@ fun RidesScreenV2(
     onTab: (Int) -> Unit,
     onSettings: () -> Unit,
     onViewAll: () -> Unit,
+    initialExpandedRideId: Long? = null,
 ) {
     val total = rides.sumOf { it.distanceKm }
     val top = rides.maxOfOrNull { it.topSpeedKmh } ?: 0
     val fills by FuelLogStore.fills.collectAsState()
     val fuelMonths = remember(fills) { FuelLogStore.monthly() }
     val lastOdo by RideStore.lastReading.collectAsState()
-    val lastFillOdo = remember(fills) { fills.maxByOrNull { it.dateIst }?.odometerKm }
-    var expandedId by remember { mutableStateOf<Long?>(null) }
+    var expandedId by remember { mutableStateOf(initialExpandedRideId) }
+    // A widget tap sets the target after first composition, so react to it.
+    LaunchedEffect(initialExpandedRideId) {
+        if (initialExpandedRideId != null) expandedId = initialExpandedRideId
+    }
     var selectedBar by remember { mutableStateOf<Int?>(null) }
     // Cloud status lives in More, below Log out; the Rides header stays a
     // plain section title so the metrics read as the content of the tab.
@@ -924,19 +931,18 @@ fun RidesScreenV2(
         Spacer(Modifier.height(18.dp))
         Label("HISTORY · LAST 6 MONTHS")
         Spacer(Modifier.height(10.dp))
-        val months = remember(rides, fuelMonths, fills, lastFillOdo, lastOdo.odometerKm) {
+        val months = remember(rides, fuelMonths, lastOdo.odometerKm, RideStore.lastRideOdoKm) {
             val fmt = java.text.DateFormatSymbols().shortMonths
             val now = System.currentTimeMillis()
             val kmByKey = monthlyDistanceKm(
                 rides = rides,
                 fuelMonths = fuelMonths,
-                fills = fills,
-                lastFillOdometerKm = lastFillOdo,
                 currentOdometerKm = lastOdo.odometerKm,
                 nowMs = now,
+                lastRideOdoKm = RideStore.lastRideOdoKm,
             )
-            // Every bar comes from cloud odometer deltas where fills exist;
-            // the live tail fills in the current month.
+            // Old months use fuel-fill kilometres; months with stored rides use
+            // their odometer spans, plus the live odo tail for the current one.
             lastMonthKeys(6, now).map { key ->
                 Triple(fmt[key % 100], kmByKey[key] ?: 0.0, key)
             }
@@ -983,29 +989,6 @@ fun RidesScreenV2(
                                 maxLines = 1, softWrap = false)
                         }
                     }
-                }
-            }
-        }
-        // Cross-check every bar against the odometer deltas implied by fuel
-        // fills. A mismatch means a missing fill or a stale odometer reading.
-        val odoAudit = remember(fills, months, lastOdo.odometerKm) {
-            val odoByKey = odoKmByMonth(fills, lastOdo.odometerKm,
-                System.currentTimeMillis())
-            months.mapNotNull { (label, shown, key) ->
-                val odo = odoByKey[key] ?: 0.0
-                val diff = shown - odo
-                if (kotlin.math.abs(diff) >= 1.0) Triple(label, shown, diff) else null
-            }
-        }
-        if (odoAudit.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
-            RedCard {
-                Label("ODO CHECK")
-                Spacer(Modifier.height(8.dp))
-                odoAudit.forEach { (label, shown, diff) ->
-                    Text("%s bar %.0f km · odo %.0f km (%+.0f)".format(
-                        label, shown, shown - diff, diff),
-                        fontSize = 11.sp, color = JupiterColors.Accent)
                 }
             }
         }
@@ -1540,31 +1523,31 @@ private fun DailyControlsContent(
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
-        Label("HIGH SPEED ALERT")
+        Label("OVERSPEED ALERT")
         Spacer(Modifier.height(8.dp))
         val alert by ClusterRepository.highSpeedAlert.collectAsState()
         val limit by ClusterRepository.highSpeedAlertSpeed.collectAsState()
-        val connected by ClusterRepository.telemetry.collectAsState()
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Alert at $limit km/h", fontSize = 15.sp, color = JupiterColors.OnSurface)
-                Text(if (connected.connected) "Linked" else "Waiting for cluster",
-                    fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
-            }
-            OutlinedButton(
-                onClick = { ClusterRepository.setHighSpeedAlertSpeed(limit - 5) },
-                modifier = Modifier.size(44.dp), shape = RoundedCornerShape(14.dp),
-            ) { Text("-") }
-            Spacer(Modifier.width(6.dp))
-            OutlinedButton(
-                onClick = { ClusterRepository.setHighSpeedAlertSpeed(limit + 5) },
-                modifier = Modifier.size(44.dp), shape = RoundedCornerShape(14.dp),
-            ) { Text("+") }
-            Spacer(Modifier.width(8.dp))
+            Text("Enable Speed Alerts", Modifier.weight(1f), fontSize = 13.sp,
+                color = JupiterColors.OnSurface)
             JSwitch(
                 checked = alert,
                 onCheckedChange = { ClusterRepository.setHighSpeedAlert(it) },
             )
+        }
+        Spacer(Modifier.height(10.dp))
+        Text("Alert set at $limit km/h", fontSize = 13.sp, color = JupiterColors.OnSurface)
+        Slider(
+            value = limit.toFloat(),
+            onValueChange = { ClusterRepository.setHighSpeedAlertSpeed(it.toInt()) },
+            valueRange = 40f..100f,
+            steps = 11, // 40, 45, 50 ... 100 km/h
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("40", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
+            Text("70", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
+            Text("100", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
         }
     }
 }
@@ -1814,6 +1797,44 @@ private fun ChoiceChip(
     }
 }
 
+/** Five slanted segments like TVS Connect's speedometer brightness control. */
+@Composable
+private fun BrightnessSegments(level: Int) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.WbSunny, "Dim", Modifier.size(16.dp),
+            tint = JupiterColors.OnSurfaceVariant)
+        Spacer(Modifier.width(6.dp))
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            (1..5).forEach { step ->
+                Box(Modifier.weight(1f).height(15.dp)
+                    .clickable {
+                        ClusterRepository.setIllumination(step)
+                        // Write only when the rider changes the slider. The
+                        // cluster keeps the value, so reopening the app or
+                        // reconnecting never re-applies or flickers it.
+                        ClusterRepository.applyClusterSettings(writeRideMode = false)
+                    }
+                    .drawBehind {
+                        val w = size.width
+                        val h = size.height
+                        val slant = h * 0.35f
+                        val bar = Path().apply {
+                            moveTo(slant, 0f)
+                            lineTo(w, 0f)
+                            lineTo(w - slant, h)
+                            lineTo(0f, h)
+                            close()
+                        }
+                        drawPath(bar, if (step <= level) JupiterColors.Red else JupiterColors.High)
+                    })
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        Icon(Icons.Rounded.WbSunny, "Bright", Modifier.size(20.dp),
+            tint = JupiterColors.OnSurface)
+    }
+}
+
 /**
  * Cluster-side controls recovered from TVS Connect 8.14.3: brightness and the
  * four ride modes the bike actually has (Auto/M6/M7/M10).
@@ -1831,16 +1852,10 @@ private fun ClusterControlsCard() {
         Label("CLUSTER SETTINGS")
         Spacer(Modifier.height(8.dp))
 
-        Text("Brightness", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            (1..5).forEach { level ->
-                ChoiceChip("$level", illumination == level,
-                    {
-                        ClusterRepository.setIllumination(level)
-                        ClusterRepository.applyClusterSettings(writeRideMode = false)
-                    }, Modifier.weight(1f))
-            }
-        }
+        Text("Speedometer brightness", fontSize = 12.sp,
+            color = JupiterColors.OnSurfaceVariant)
+        Spacer(Modifier.height(4.dp))
+        BrightnessSegments(illumination)
         Spacer(Modifier.height(8.dp))
         Text("Ride mode", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1868,6 +1883,60 @@ private fun ClusterControlsCard() {
         }
     }
 
+}
+
+@Composable
+private fun NotificationToggle(
+    label: String,
+    checked: Boolean,
+    hint: String? = null,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, fontSize = 13.sp, color = JupiterColors.OnSurface)
+            if (hint != null) Text(hint, fontSize = 10.sp,
+                color = JupiterColors.OnSurfaceVariant)
+        }
+        JSwitch(checked = checked, onCheckedChange = onChange)
+    }
+    Spacer(Modifier.height(6.dp))
+}
+
+/** Mirrors TVS Connect's Cluster Notifications screen (no Facebook option). */
+@Composable
+private fun ClusterNotificationsCard() {
+    val dnd by ClusterRepository.clusterDnd.collectAsState()
+    val whatsapp by ClusterRepository.whatsappNotifications.collectAsState()
+    val instagram by ClusterRepository.instagramNotifications.collectAsState()
+    val weather by ClusterRepository.weatherNotifications.collectAsState()
+    val sports by ClusterRepository.sportsNotifications.collectAsState()
+    RedCard {
+        Label("CLUSTER NOTIFICATIONS")
+        Spacer(Modifier.height(8.dp))
+        NotificationToggle("Do Not Disturb (DND)", dnd,
+            "Hide cluster notification cards") { ClusterRepository.setClusterDnd(it) }
+        Spacer(Modifier.height(6.dp))
+        Label("SOCIAL MEDIA NOTIFICATIONS")
+        Spacer(Modifier.height(6.dp))
+        // WhatsApp display is unchanged from the existing build; this toggle is
+        // stored for the cluster settings surface only. Facebook is not offered.
+        NotificationToggle("WhatsApp", whatsapp) {
+            ClusterRepository.setWhatsappNotifications(it)
+        }
+        NotificationToggle("Instagram", instagram) {
+            ClusterRepository.setInstagramNotifications(it)
+        }
+        Spacer(Modifier.height(6.dp))
+        Label("NOTIFICATIONS")
+        Spacer(Modifier.height(6.dp))
+        NotificationToggle("Weather", weather) {
+            ClusterRepository.setWeatherNotifications(it)
+        }
+        NotificationToggle("Sports", sports) {
+            ClusterRepository.setSportsNotifications(it)
+        }
+    }
 }
 
 /** Devices at the top, all settings below, in one scrollable "More" tab. */
@@ -1909,6 +1978,8 @@ fun MoreScreenV2(
         Spacer(Modifier.height(10.dp))
         DailyControlsContent(phoneMirroring, onPhoneMirroring,
             mirroring, onMirroring, onPickPhoto)
+        Spacer(Modifier.height(18.dp))
+        ClusterNotificationsCard()
         Spacer(Modifier.height(18.dp))
         ClusterControlsCard()
         Spacer(Modifier.height(18.dp))

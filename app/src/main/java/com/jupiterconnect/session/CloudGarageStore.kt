@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.jupiterconnect.R
 import com.jupiterconnect.sync.SupabaseClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -167,6 +168,17 @@ object CloudGarageStore {
         _lastSyncLabel.value = "Offline - showing cached data"
     }
 
+    /**
+     * Adopt an odometer value that the cloud RPC has just accepted. Keeping the
+     * cache in step means the UI and the next app-state backup show the reading
+     * that is actually stored on the backend, not a stale local copy.
+     */
+    fun adoptOdometer(km: Double) {
+        if (km <= _odometerKm.value) return
+        _odometerKm.value = km
+        prefs?.edit()?.putFloat(KEY_ODO, km.toFloat())?.apply()
+    }
+
     /** Restore the last good pull so the UI has data before a network round-trip. */
     fun init(context: Context) {
         if (prefs != null) return
@@ -229,6 +241,9 @@ object CloudGarageStore {
             else "Sync failed: ${failed.joinToString(", ")}$suffix"
             _lastSyncLabel.value = label
             persist(fills, records, issues, _odometerKm.value, label)
+        } catch (e: CancellationException) {
+            // A newer Sync tap cancels this pull; it is not a failed pull.
+            throw e
         } catch (e: Exception) {
             _lastSyncLabel.value = "Sync error: ${e.message?.take(48) ?: "unknown"}"
         }

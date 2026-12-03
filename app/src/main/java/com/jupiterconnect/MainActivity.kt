@@ -2,6 +2,7 @@ package com.jupiterconnect
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Context
@@ -42,6 +43,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -75,6 +77,10 @@ import com.jupiterconnect.ui.PremiumRidesScreen
 import com.jupiterconnect.ui.PremiumSettingsScreen
 import com.jupiterconnect.ui.theme.JupiterColors
 import com.jupiterconnect.ui.theme.JupiterConnectTheme
+import com.jupiterconnect.widget.EXTRA_WIDGET_OPEN_DETAIL
+import com.jupiterconnect.widget.EXTRA_WIDGET_RIDE_ID
+import com.jupiterconnect.widget.EXTRA_WIDGET_TARGET
+import com.jupiterconnect.widget.TARGET_RIDES
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -309,6 +315,8 @@ fun JupiterApp() {
     // expanding inside the card.
     var showLiveGraph by remember { mutableStateOf(false) }
     var showAllRides by remember { mutableStateOf(false) }
+    // Widget tap: open Rides (and expand the latest ride when one exists).
+    var expandRideId by remember { mutableLongStateOf(-1L) }
     var showAllIssues by remember { mutableStateOf(false) }
     var showAllDevices by remember { mutableStateOf(false) }
     var showLoginDialog by remember { mutableStateOf(false) }
@@ -322,6 +330,21 @@ fun JupiterApp() {
     fun findCluster(tab: Int) {
         bluetoothReady("find your cluster")
         selected = tab
+    }
+
+    // A widget tap lands on MainActivity with an explicit target. Apply it
+    // once, then clear the flag so a later resume does not jump tabs again.
+    val widgetActivity = LocalContext.current as? Activity
+    LaunchedEffect(Unit) {
+        val intent = widgetActivity?.intent ?: return@LaunchedEffect
+        if (intent.getStringExtra(EXTRA_WIDGET_TARGET) == TARGET_RIDES) {
+            selected = 2
+            val rideId = intent.getLongExtra(EXTRA_WIDGET_RIDE_ID, -1L)
+            if (intent.getBooleanExtra(EXTRA_WIDGET_OPEN_DETAIL, false) && rideId > 0L) {
+                expandRideId = rideId
+            }
+            intent.removeExtra(EXTRA_WIDGET_TARGET)
+        }
     }
 
     // The system back button used to fall straight through to finishing the
@@ -380,6 +403,7 @@ fun JupiterApp() {
                 onTab = selectTab,
                 onSettings = { selected = 4 },
                 onViewAll = { showAllRides = true },
+                initialExpandedRideId = expandRideId.takeIf { it > 0L },
             )
             3 -> FindScreenV2(
                 activeTab = 3,

@@ -29,90 +29,48 @@ internal fun lastMonthKeys(count: Int, nowMs: Long): List<Int> {
 }
 
 /**
- * Distance ridden since the last fuel fill, taken from the live odometer. The
- * imported fuel log stops at its last fill date; the cluster keeps reporting
- * odometer every day we connect, so this is the missing tail for the current
- * month. Never negative (an odo reset or stale reading must not shrink a bar).
- */
-internal fun odometerKmSinceLastFill(
-    lastFillOdometerKm: Double?,
-    currentOdometerKm: Double,
-): Double = if (lastFillOdometerKm != null && currentOdometerKm > lastFillOdometerKm)
-    currentOdometerKm - lastFillOdometerKm else 0.0
-
-/**
- * Monthly kilometres for the history bars. Odometer deltas between cloud fuel
- * fills drive every month, so a bar always agrees with the odometer. Where a
- * month has no usable fill odometer it falls back to the imported fuel total,
- * and the current month additionally adds the live odometer tail since the last
- * fill. Connected rides are a floor, never the primary source.
+ * Monthly kilometres for the history bars.
+ *
+ * The app was built recently, so old months have no odometer readings of their
+ * own - the only distance record for them is the imported fuel fills. Those
+ * months use the fills' kilometres. Months recorded by this app use the
+ * odometer instead: every saved ride's distance is the odometer span seen while
+ * connected, and the current month also gets the live odometer tail since the
+ * last finalised ride.
+ *
+ * Fuel-fill ODOMETER READINGS are deliberately never used to derive a bar:
+ * imported fills carry stale/0 values that do not match the live odometer,
+ * which is what made the old bar-vs-odo check disagree with total kilometres.
  *
  * @return month key (YEAR*100+MONTH) to kilometres, for all six keys.
  */
 internal fun monthlyDistanceKm(
     rides: List<Ride>,
     fuelMonths: List<FuelMonth>,
-    fills: List<FuelFill>,
-    lastFillOdometerKm: Double?,
     currentOdometerKm: Double,
     nowMs: Long,
+    lastRideOdoKm: Double = 0.0,
 ): Map<Int, Double> {
     val keys = lastMonthKeys(6, nowMs)
     val currentKey = monthKeyFor(nowMs)
     val fuelByKey = fuelMonths.associateBy { it.key }
     val rideByKey = rides.groupingBy { monthKeyFor(it.startedAt) }
         .fold(0.0) { sum, ride -> sum + ride.distanceKm }
-    // Odometer deltas between fills are the source of truth for every bar,
-    // not just an audit after the fact. This keeps history in step with the
-    // cloud odometer and removes the bar-vs-odo mismatches.
-    val odoByKey = odoKmByMonth(fills, currentOdometerKm, nowMs)
+    // Straight from the live odometer, not from a fuel fill. With no recorded
+    // ride there is no trustworthy baseline, so no tail is guessed.
+    val odoTailKm = if (lastRideOdoKm > 0 && currentOdometerKm > lastRideOdoKm)
+        currentOdometerKm - lastRideOdoKm else 0.0
 
     return keys.associateWith { key ->
-        val fromOdo = odoByKey[key]?.takeIf { it > 0 }
-        val fromFuel = fuelByKey[key]?.km
-        val fromRides = rideByKey[key] ?: 0.0
-        when {
-            fromOdo != null -> maxOf(fromOdo, fromRides)
-            key == currentKey -> maxOf(
-                (fromFuel ?: 0.0) + odometerKmSinceLastFill(
-                    lastFillOdometerKm, currentOdometerKm),
-                fromRides,
-            )
-            else -> fromFuel ?: fromRides
+        val fromFuel = fuelByKey[key]?.km?.takeIf { it > 0 }
+        val fromRides = rideByKey[key]?.takeIf { it > 0 }
+        val base = if (key == currentKey) {
+            maxOf(fromFuel ?: 0.0, fromRides ?: 0.0)
+        } else {
+            fromFuel ?: fromRides ?: 0.0
         }
+        base + if (key == currentKey) odoTailKm else 0.0
     }
-}
-
-/**
- * Kilometres implied purely by odometer readings: every fill's delta from the
- * previous fill, assigned to that fill's IST month, plus the live tail since
- * the newest fill in the current month. Used to audit the history bars - if a
- * bar disagrees with this, the cause is a missing fill or a stale odometer.
- * These deltas now also drive the history bars, keeping them in step with the
- * cloud odometer instead of only auditing afterwards.
- */
-internal fun odoKmByMonth(
-    fills: List<FuelFill>,
-    currentOdometerKm: Double,
-    nowMs: Long,
-): Map<Int, Double> {
-    val ordered = fills.sortedBy { it.dateIst }
-    val result = mutableMapOf<Int, Double>()
-    for (i in 1 until ordered.size) {
-        val delta = ordered[i].odometerKm - ordered[i - 1].odometerKm
-        if (delta <= 0) continue
-        val key = fuelMonthKey(ordered[i].dateIst) ?: continue
-        result[key] = (result[key] ?: 0.0) + delta
-    }
-    ordered.lastOrNull()?.let { last ->
-        // A fill with no odometer (0/null in the cloud) must not make the
-        // current bar equal to the whole lifetime odometer reading.
-        if (last.odometerKm > 0 && currentOdometerKm > last.odometerKm) {
-            val key = monthKeyFor(nowMs)
-            result[key] = (result[key] ?: 0.0) + (currentOdometerKm - last.odometerKm)
-        }
-    }
-    return result
 }
 
 private val IST: TimeZone = TimeZone.getTimeZone("Asia/Kolkata")

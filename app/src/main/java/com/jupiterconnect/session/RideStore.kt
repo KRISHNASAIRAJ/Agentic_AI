@@ -3,6 +3,7 @@ package com.jupiterconnect.session
 import android.content.Context
 import android.content.SharedPreferences
 import com.jupiterconnect.protocol.Telemetry
+import com.jupiterconnect.widget.WidgetUpdater
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -151,6 +152,8 @@ object RideStore {
     /** Matches the cloud pull limit so no backed-up ride is hidden locally. */
     private const val MAX_RIDES = 200
     private const val KEY_LAST_ODO = "last_odo"
+    /** Odometer at the end of the last finalised ride: baseline for the current bar. */
+    private const val KEY_LAST_RIDE_ODO = "last_ride_odo"
     private const val KEY_LAST_FUEL = "last_fuel"
     private const val KEY_LAST_DTE = "last_dte"
     private const val KEY_LAST_ECON = "last_econ"
@@ -174,10 +177,23 @@ object RideStore {
     private const val KEY_NAV_ETA_SAMPLES = "nav_eta_samples"
 
     private var prefs: SharedPreferences? = null
+    private var appContext: Context? = null
     private val syncedIds = mutableSetOf<Long>()
 
     private val _lastReading = MutableStateFlow(LastReading())
     val lastReading: StateFlow<LastReading> = _lastReading.asStateFlow()
+
+    /**
+     * Odometer at the end of the last finalised ride. The current month's bar
+     * takes its live odometer tail from this value, never from fuel-fill odo.
+     */
+    val lastRideOdoKm: Double
+        get() = prefs?.getFloat(KEY_LAST_RIDE_ODO, 0f)?.toDouble() ?: 0.0
+
+    private fun rememberRideEndOdo(km: Double?) {
+        if (km == null || km <= 0.0) return
+        prefs?.edit()?.putFloat(KEY_LAST_RIDE_ODO, km.toFloat())?.apply()
+    }
 
     private val _rides = MutableStateFlow<List<Ride>>(emptyList())
     val rides: StateFlow<List<Ride>> = _rides.asStateFlow()
@@ -350,6 +366,7 @@ object RideStore {
     fun init(context: Context) {
         if (prefs != null) return
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        appContext = context.applicationContext
         // The Find tab owns parking data now; adopt any spot saved by an older
         // build on first run and keep both stores in step thereafter.
         ParkingRepository.init(context.applicationContext)
@@ -612,6 +629,8 @@ object RideStore {
         // ride is still complete up to the last frame we received.
         persistRideSnapshot()
         pendingMapsEtaMinutes = -1
+        // The ride is now saved locally: refresh the Last ride widget.
+        appContext?.let { WidgetUpdater.refresh(it) }
     }
 
     /**
@@ -633,6 +652,7 @@ object RideStore {
     private fun persistRideSnapshot() {
         val start = rideStartOdo
         val end = rideLastOdo
+        rememberRideEndOdo(end)
         val odoDelta = if (start != null && end != null && end > start) end - start else 0.0
         // Prefer the odometer when it agrees with the speed trace; fall back to
         // integrated speed when the odometer is stuck or far too coarse. This
