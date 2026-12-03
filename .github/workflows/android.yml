@@ -1,7 +1,7 @@
 name: Android CI
 
 on:
-  # CI runs on PRs only; direct pushes are validated when a PR is opened.
+  push:
   pull_request:
   workflow_dispatch:
 
