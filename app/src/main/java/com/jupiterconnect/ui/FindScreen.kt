@@ -193,7 +193,7 @@ private fun rememberDeviceHeading(): Float {
 }
 
 @Composable
-private fun reverseAddress(lat: Double, lng: Double): String? {
+internal fun reverseAddress(lat: Double, lng: Double): String? {
     val context = LocalContext.current
     var address by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(lat, lng) {
@@ -440,7 +440,7 @@ private fun ParkingInfoCard(
                     Box(Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(6.dp))
                         .background(JupiterColors.High))
                 } else {
-                    Text(address ?: spot?.coordinates ?: "--, --",
+                    Text(address ?: if (spot == null) "No spot saved yet" else "Location saved",
                         fontSize = 13.sp, color = JupiterColors.OnSurfaceVariant)
                 }
                 Spacer(Modifier.height(8.dp))

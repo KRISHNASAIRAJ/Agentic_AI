@@ -27,6 +27,7 @@ import android.os.BatteryManager
 import android.telephony.TelephonyManager
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -2862,11 +2863,35 @@ class ClusterService : Service() {
             delay(1200L)
             // Greeting + photo announcement, kept identical to live edits.
             writeRiderGreeting()
-            RideStore.parkedLocation.value?.let { p ->
-                write(buildLocationFrame("Near ${p.coordinates}"))
-            }
+            // A place name is useful; raw latitude/longitude is not. If no
+            // place can be resolved, clear the field and leave weather intact.
+            val parked = RideStore.parkedLocation.value
+            val placeName = parked?.let { reverseGeocodePlace(it.lat, it.lng) }.orEmpty()
+            write(buildLocationFrame(placeName))
         }
     }
+
+    /** Resolve a readable locality/street name without ever exposing coordinates. */
+    private suspend fun reverseGeocodePlace(lat: Double, lng: Double): String? =
+        withContext(Dispatchers.IO) {
+            if (!Geocoder.isPresent()) return@withContext null
+            runCatching {
+                @Suppress("DEPRECATION")
+                Geocoder(applicationContext, Locale.getDefault())
+                    .getFromLocation(lat, lng, 1)
+                    ?.firstOrNull()
+                    ?.let { address ->
+                        listOfNotNull(
+                            address.thoroughfare,
+                            address.featureName,
+                            address.locality,
+                            address.subLocality,
+                            address.adminArea,
+                        ).map { it.trim() }
+                            .firstOrNull { it.isNotBlank() && it.any(Char::isLetter) }
+                    }
+            }.getOrNull()
+        }
 
     /**
      * Traffic screens need BOTH a screen-select frame (5B 4C 00 <id> ...) and the

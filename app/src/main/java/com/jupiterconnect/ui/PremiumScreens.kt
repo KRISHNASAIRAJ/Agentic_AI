@@ -933,7 +933,8 @@ fun PremiumFindScreen(telemetry: Telemetry, onOpenDevices: () -> Unit) {
                 Caption("LAST PARKED")
                 Spacer(Modifier.height(8.dp))
                 if (parked != null) {
-                    Text(parked.coordinates, style = MaterialTheme.typography.titleLarge,
+                    val placeName = reverseAddress(parked.lat, parked.lng)
+                    Text(placeName ?: "Location saved", style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface)
                     Spacer(Modifier.height(4.dp))
                     Text("Saved ${parked.timeLabel}", style = MaterialTheme.typography.bodyMedium,

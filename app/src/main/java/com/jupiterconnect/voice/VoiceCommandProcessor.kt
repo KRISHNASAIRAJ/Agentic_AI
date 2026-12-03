@@ -205,16 +205,13 @@ class VoiceCommandProcessor(private val context: Context) {
     }
 
     private fun currentLocationReply(): String {
-        val p = RideStore.parkedLocation.value
-            ?: return "No saved location yet"
-        ClusterRepository.service?.sendPlace("Near ${p.coordinates}")
-        return "You are around ${p.coordinates}"
+        RideStore.parkedLocation.value ?: return "No saved location yet"
+        return "Location saved"
     }
 
     private fun saveLocationReply(): String {
-        val p = RideStore.parkedLocation.value ?: return "No location saved yet"
-        ClusterRepository.service?.sendPlace("Saved ${p.coordinates}")
-        return "Location saved at ${p.coordinates}"
+        RideStore.parkedLocation.value ?: return "No location saved yet"
+        return "Location saved"
     }
 
     private fun mediaKey(code: Int) {
