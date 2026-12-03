@@ -89,6 +89,7 @@ import com.jupiterconnect.protocol.buildMessageRow
 import com.jupiterconnect.protocol.decodeFrame
 import com.jupiterconnect.session.RideStore
 import com.jupiterconnect.traffic.Cities
+import com.jupiterconnect.traffic.ClusterPlace
 import com.jupiterconnect.traffic.TrafficClient
 import com.jupiterconnect.traffic.TrafficScreen
 import com.jupiterconnect.traffic.buildCricketFrame
@@ -2863,11 +2864,8 @@ class ClusterService : Service() {
             delay(1200L)
             // Greeting + photo announcement, kept identical to live edits.
             writeRiderGreeting()
-            // A place name is useful; raw latitude/longitude is not. If no
-            // place can be resolved, clear the field and leave weather intact.
-            val parked = RideStore.parkedLocation.value
-            val placeName = parked?.let { reverseGeocodePlace(it.lat, it.lng) }.orEmpty()
-            write(buildLocationFrame(placeName))
+            // Refresh the place row with a readable name, never coordinates.
+            write(buildLocationFrame(clusterPlaceLabel()))
         }
     }
 
@@ -2892,6 +2890,20 @@ class ClusterService : Service() {
                     }
             }.getOrNull()
         }
+
+    /**
+     * Readable place for the cluster's weather row. Uses the same location as
+     * the weather fetch (fresh live fix, then parked spot, then fallback city)
+     * so the dash shows a place rather than raw latitude/longitude. Rewritten
+     * on every weather show so stale coordinate text cannot survive.
+     */
+    private suspend fun clusterPlaceLabel(): String {
+        val (lat, lng) = resolveWeatherLocation()
+        return ClusterPlace.label(
+            reverseGeocodePlace(lat, lng),
+            Cities.byName(ClusterRepository.weatherCity.value).name,
+        )
+    }
 
     /**
      * Traffic screens need BOTH a screen-select frame (5B 4C 00 <id> ...) and the
@@ -2952,6 +2964,11 @@ class ClusterService : Service() {
                     ClusterRepository.trafficScreen.value = TrafficScreen.WEATHER
                     write(buildScreenSwitch(TrafficScreen.WEATHER))
                     delay(300L)
+                    // Overwrite the place row every time the weather screen is
+                    // shown. Earlier the row was written only at connect, so a
+                    // failed reverse geocode left old "Near <lat> <lng>" text
+                    // on the dash indefinitely.
+                    write(buildLocationFrame(clusterPlaceLabel()))
                     write(buildWeatherFrameWithCode(w.code, w.desc, w.aqi, w.rainPct))
                     val holdUntil = lastWeatherShownAt + weatherHoldMs
                     while (isActive && System.currentTimeMillis() < holdUntil &&

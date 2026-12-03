@@ -8,11 +8,13 @@ import com.jupiterconnect.session.RideAnalytics
 import com.jupiterconnect.session.SpeedFusion
 import com.jupiterconnect.session.Ride
 import com.jupiterconnect.session.WarmupPhase
+import com.jupiterconnect.traffic.ClusterPlace
 import com.jupiterconnect.protocol.buildCallerFrame
 import com.jupiterconnect.protocol.buildCallerPackets
 import com.jupiterconnect.protocol.buildMessageFrame
 import com.jupiterconnect.protocol.buildMessageRow
 import com.jupiterconnect.protocol.buildKeepalive
+import com.jupiterconnect.protocol.buildLocationFrame
 import com.jupiterconnect.protocol.buildNavControl
 import com.jupiterconnect.protocol.buildNavText
 import com.jupiterconnect.protocol.buildSocialCounts
@@ -58,6 +60,27 @@ class ProtocolTest {
         assertEquals(0x4F, nav[1].toInt() and 0xFF)
         assertEquals(0xFF, row[19].toInt() and 0xFF)
         assertEquals(0x63, buildMessageRow("Mom: Hello", row2 = true)[1].toInt() and 0xFF)
+    }
+
+    @Test
+    fun place_row_never_sends_coordinates_to_the_cluster() {
+        val bad = buildLocationFrame("Near 17.43159, 78.48670")
+        assertEquals(0x5C, bad[1].toInt() and 0xFF)
+        // Coordinate-like input is dropped so the dash cannot render
+        // "Near 17 43159 78"; an empty row clears any stale text.
+        assertTrue((2..18).all { bad[it] == 0.toByte() })
+
+        val good = buildLocationFrame("Hyderabad")
+        assertEquals("Hyderabad", String(good, 2, 9, Charsets.US_ASCII))
+    }
+
+    @Test
+    fun place_label_prefers_a_readable_place_and_falls_back_to_the_city() {
+        assertEquals("Gachibowli", ClusterPlace.label(" Gachibowli ", "Hyderabad"))
+        assertEquals("Hyderabad", ClusterPlace.label(null, "Hyderabad"))
+        // A geocoder returning raw coordinates is treated as no place at all.
+        assertEquals("Hyderabad", ClusterPlace.label("17.43159, 78.48670", "Hyderabad"))
+        assertEquals("", ClusterPlace.label(null, null))
     }
 
     @Test

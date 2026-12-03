@@ -227,8 +227,18 @@ fun buildSocialCounts(whatsapp: Int, facebook: Int, instagram: Int): ByteArray {
     return b
 }
 
-/** Current place name on the cluster (5B 5C). */
-fun buildLocationFrame(name: String): ByteArray = buildNavText(name, 0x5C)
+/**
+ * Current place name on the cluster (5B 5C).
+ *
+ * Defensive guard: coordinate-like text (four or more digits) must never reach
+ * the dash. The cluster turns the decimal point and comma into spaces, which
+ * is what produced "Near 17 43159 78" on the weather screen. Rejected input is
+ * sent as an empty row so any stale coordinates are cleared.
+ */
+fun buildLocationFrame(name: String): ByteArray {
+    val safe = if (name.count(Char::isDigit) >= 4) "" else name
+    return buildNavText(safe, 0x5C)
+}
 
 
 fun buildNavText(text: String, id: Int = OutboundId.NAVIGATION_TEXT): ByteArray {
