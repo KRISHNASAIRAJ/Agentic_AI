@@ -773,6 +773,7 @@ class ClusterService : Service() {
         RideStore.init(applicationContext)
         SupabaseClient.init(applicationContext)
         coldStartTracker.setLastRunMs(RideStore.warmupLastRunMs)
+        coldStartTracker.setCompletedDay(RideStore.warmupCompletedDay)
         createChannel()
         ClusterRepository.service = this
         // Restore the last linked bike so a killed service can redial it on
@@ -1610,6 +1611,16 @@ class ClusterService : Service() {
         val state = coldStartTracker.update(t)
         ClusterRepository.warmup.value = state
         RideStore.warmupLastRunMs = coldStartTracker.getLastRunMs()
+        // First completion today: persist locally and push app-state to the
+        // cloud right away, so an app update/restart today cannot restart
+        // the cold-start sequence (the tracker also suppresses it in-memory).
+        if (state.completedDay.isNotBlank() &&
+            state.completedDay != RideStore.warmupCompletedDay
+        ) {
+            RideStore.warmupCompletedDay = state.completedDay
+            FrameLog.note("WARMUP completed ${state.completedDay} - backing up to cloud")
+            scheduleAppStateBackup()
+        }
         // Fire as soon as the Home card shows a completed warm-up. Waiting for
         // a STARTING->READY edge lost the notice when the app connected after
         // the warm-up had already finished, or when a call owned the row at
@@ -2058,6 +2069,13 @@ class ClusterService : Service() {
                 RideStore.warmupLastRunMs = ms
                 coldStartTracker.setLastRunMs(ms)
             }
+        }
+        // Cold-start completion day travels too: after a reinstall/update on
+        // the same day the tracker must not restart the sequence.
+        val completedDay = state.optString("warmup_completed_day", "")
+        if (completedDay.isNotBlank()) {
+            RideStore.warmupCompletedDay = completedDay
+            coldStartTracker.setCompletedDay(completedDay)
         }
         val day = state.optString("warmup_notice_day", "")
         if (day.isNotBlank()) {
@@ -2788,6 +2806,16 @@ class ClusterService : Service() {
         }
     }
 
+    /** Push the current app-state JSON now (e.g. cold-start completion). */
+    private fun scheduleAppStateBackup() {
+        scope.launch {
+            val token = SupabaseClient.currentToken()
+            if (!token.isNullOrBlank()) {
+                SupabaseClient.uploadAppState(buildAppStateJsonSafe(), token)
+            }
+        }
+    }
+
     /** Fire-and-forget odometer backup; at most one request in flight. */
     private fun scheduleOdometerBackup() {
         if (odoBackupJob?.isActive == true) return
@@ -2969,6 +2997,7 @@ class ClusterService : Service() {
         // Daily cold-start state travels with the account so an update cannot
         // make the scooter look cold again and re-show READY TO GO.
         o.put("warmup_last_run_ms", RideStore.warmupLastRunMs)
+        o.put("warmup_completed_day", RideStore.warmupCompletedDay)
         warmupNoticePrefs().getString("last_day", null)?.let {
             o.put("warmup_notice_day", it)
         }

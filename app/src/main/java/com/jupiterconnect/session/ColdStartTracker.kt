@@ -1,6 +1,9 @@
 package com.jupiterconnect.session
 
 import com.jupiterconnect.protocol.Telemetry
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 /** Cold-start warm-up phases shown on the Home tab. */
 enum class WarmupPhase { STARTING, WARMING, READY }
@@ -18,6 +21,8 @@ data class WarmupState(
     val message: String = "Engine off",
     /** False while the cluster sends no temperature data (all readings 0). */
     val hasEngineData: Boolean = false,
+    /** IST day (yyyy-MM-dd) the warm-up last completed; "" if never today. */
+    val completedDay: String = "",
 )
 
 /**
@@ -44,6 +49,16 @@ class ColdStartTracker(
     fun setLastRunMs(value: Long) { lastRunMs = value }
     fun getLastRunMs(): Long = lastRunMs
 
+    private var completedDay = ""
+
+    /** Restored from local prefs / cloud app-state at startup. */
+    fun setCompletedDay(value: String) { completedDay = value }
+
+    private fun todayIst(now: Long): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+        }.format(java.util.Date(now))
+
     fun update(t: Telemetry): WarmupState {
         val now = nowMs()
         val engineOn = t.rpm >= RUN_RPM || t.speedKmh >= 1
@@ -58,6 +73,19 @@ class ColdStartTracker(
             )
         }
         if (!engineOn) return snapshot(t, engineOn = false)
+
+        // Completed earlier today (restored from prefs/cloud after an update
+        // or restart): never re-run the cold-start sequence the same day.
+        val today = todayIst(now)
+        if (completedDay == today && today.isNotBlank()) {
+            phase = WarmupPhase.READY
+            cold = false
+            target = TARGET_C
+            ambient = t.intakeTempC
+            startTemp = t.engineTempC
+            lastRunMs = now
+            return snapshot(t, engineOn = true)
+        }
 
         val gap = if (lastRunMs == 0L) null else now - lastRunMs
         if (gap == null || gap > SESSION_GAP_MS) startSession(t, now, gap)
@@ -77,12 +105,14 @@ class ColdStartTracker(
         // Kept for the "COLD / WARM" label only; it no longer decides readiness.
         cold = (startTemp - ambient) <= COLD_DELTA_C &&
             (gapMs == null || gapMs >= MIN_COLD_GAP_MS)
-        target = (ambient + TARGET_ABOVE_AMBIENT).coerceIn(TARGET_MIN, TARGET_MAX)
+        // The cluster's warm-up target is a fixed 57°C (not ambient-relative).
+        target = TARGET_C
         // Only a genuinely hot engine (already at or above the target) is ready
         // at once. Anything below the target must warm up first — the old
         // "warm start -> instant READY" shortcut showed ready at 38°C with a
         // 57°C target and sent "READY TO GO" to the cluster prematurely.
         phase = if (startTemp >= target) WarmupPhase.READY else WarmupPhase.STARTING
+        if (phase == WarmupPhase.READY) completedDay = todayIst(now)
     }
 
     private fun advance(t: Telemetry, now: Long) {
@@ -99,7 +129,11 @@ class ColdStartTracker(
         // The only route to READY (besides an already-hot engine at start) is
         // the engine actually reaching the target temperature. No plateau or
         // timeout shortcut may claim "ready" before that happens.
-        if (t.engineTempC >= target) phase = WarmupPhase.READY
+        if (t.engineTempC >= target) {
+            phase = WarmupPhase.READY
+            val today = todayIst(now)
+            if (completedDay != today) completedDay = today
+        }
     }
 
     private fun slopeCPerMin(): Double {
@@ -131,6 +165,7 @@ class ColdStartTracker(
             slopeCPerMin = if (lastSlope == Double.MAX_VALUE) 0.0 else lastSlope,
             message = msg,
             hasEngineData = true,
+            completedDay = completedDay,
         )
     }
 
@@ -139,9 +174,8 @@ class ColdStartTracker(
         const val SESSION_GAP_MS = 10 * 60_000L
         const val MIN_COLD_GAP_MS = 3 * 60 * 60_000L
         const val COLD_DELTA_C = 12
-        const val TARGET_ABOVE_AMBIENT = 35
-        const val TARGET_MIN = 55
-        const val TARGET_MAX = 70
+        /** Fixed warm-up target temperature for this engine. */
+        const val TARGET_C = 57
         // Air-cooled 124.8 cc ETFi: idle briefly, then ride gently until hot.
         const val STARTING_MS = 30_000L
         const val SAMPLE_MS = 15_000L

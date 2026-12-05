@@ -174,6 +174,7 @@ object RideStore {
     private const val KEY_RIDES = "rides"
     private const val KEY_SYNCED = "synced_rides"
     private const val KEY_WARMUP_LAST = "warmup_last_run"
+    private const val KEY_WARMUP_COMPLETED_DAY = "warmup_completed_day"
     private const val KEY_SAMPLES = "rs_"
     private const val KEY_CARBON_SECONDS = "carbon_iss_seconds"
     private const val KEY_PARK_LAT = "park_lat"
@@ -854,6 +855,16 @@ object RideStore {
     var warmupLastRunMs: Long
         get() = prefs?.getLong(KEY_WARMUP_LAST, 0L) ?: 0L
         set(value) { prefs?.edit()?.putLong(KEY_WARMUP_LAST, value)?.apply() }
+
+    /**
+     * IST day (yyyy-MM-dd) the cold-start warm-up last completed. Persisted
+     * locally and synced in app-state so an update/restart later the same
+     * day does not restart the cold-start sequence; also drives the
+     * once-per-day behavior in ColdStartTracker.
+     */
+    var warmupCompletedDay: String
+        get() = prefs?.getString(KEY_WARMUP_COMPLETED_DAY, "").orEmpty()
+        set(value) { prefs?.edit()?.putString(KEY_WARMUP_COMPLETED_DAY, value)?.apply() }
 
     /**
      * Merge rides pulled from `jc_rides` after a reinstall or preference wipe.
