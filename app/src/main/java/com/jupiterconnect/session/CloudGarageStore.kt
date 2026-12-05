@@ -35,6 +35,8 @@ data class ServiceIssue(
     val status: String,
     val odometerKm: Int?,
     val atLabel: String,
+    /** Server row id; blank only for rows cached before ids were pulled. */
+    val id: String = "",
 )
 
 /** General service is due 3000 km after the last one; reminders start at 2700. */
@@ -141,7 +143,7 @@ object CloudGarageStore {
     private const val MAINTENANCE_QUERY =
         "select=id,date,service_type,odometer,amount,notes&order=date.desc"
     private const val ISSUES_QUERY =
-        "select=title,notes,severity,status,odometer_km,created_at,fixed_at&order=created_at.desc"
+        "select=id,title,notes,severity,status,odometer_km,created_at,fixed_at&order=created_at.desc"
     private val odoQuery =
         "select=vehicle,current_km,recorded_at,source&vehicle=eq." +
             JUPITER_VEHICLE.replace(" ", "%20")
@@ -232,9 +234,13 @@ object CloudGarageStore {
             val issues = if (issueJson != null) serviceIssues(issueJson).also {
                 _issues.value = it
             } else _issues.value
-            if (odoJson != null) {
-                _odometerKm.value = odoJson.optJSONObject(0)?.optDouble("current_km", 0.0) ?: 0.0
+            // A missing vehicle row must not wipe a good cached reading to 0.
+            odoJson?.optJSONObject(0)?.let { row ->
+                _odometerKm.value = row.optDouble("current_km", _odometerKm.value)
             }
+            // The cloud odometer is the floor for the local last reading, so
+            // Home shows the real value after an update/reinstall too.
+            RideStore.adoptCloudOdometer(_odometerKm.value)
 
             val suffix = detail.let { if (it.isBlank()) "" else " ($it)" }
             val label = if (failed.isEmpty()) "Synced ${timeLabel()}"
@@ -265,6 +271,59 @@ object CloudGarageStore {
         }
         pull(token)
         return null
+    }
+
+    /**
+     * Mark an issue resolved: delete its cloud row and remove it locally, so
+     * it disappears from both lists at once. If the table's delete policy
+     * silently matches nothing (verified by re-reading the row), the issue is
+     * patched to resolved instead and the pull filter keeps it hidden.
+     * Returns null on success, else a short error (the issue stays listed).
+     */
+    suspend fun resolveIssue(token: String, issue: ServiceIssue): String? {
+        var target = issue
+        if (target.id.isBlank()) {
+            // Rows cached before server ids were pulled: refresh first so the
+            // row can be addressed, then re-find this exact issue.
+            pull(token)
+            target = _issues.value.firstOrNull {
+                it.title == issue.title && it.atLabel == issue.atLabel
+            } ?: issue
+        }
+        if (target.id.isBlank()) {
+            _lastSyncLabel.value = "Could not resolve: issue not on server yet"
+            return "Issue not on server yet - sync and retry"
+        }
+        var failure: String? = null
+        val deleteError = SupabaseClient.deleteServiceIssue(token, target.id)
+        if (deleteError == null) {
+            val rows = SupabaseClient.getTable(
+                "vehicle_service_issues", "select=id&id=eq.${target.id}", token)
+            if (rows != null && rows.length() == 0) {
+                removeIssueLocally(target)
+                return null
+            }
+            failure = "Issue still on server after delete"
+        } else {
+            failure = deleteError
+        }
+        val patchError = SupabaseClient.resolveServiceIssue(token, target.id)
+        if (patchError == null) {
+            removeIssueLocally(target)
+            return null
+        }
+        _lastSyncLabel.value = "Issue not resolved: ${patchError.take(60)}"
+        return patchError.ifBlank { failure }
+    }
+
+    /** Drop one issue from the in-memory list and the offline cache. */
+    private fun removeIssueLocally(issue: ServiceIssue) {
+        val remaining = _issues.value.filterNot { cached ->
+            if (issue.id.isNotBlank()) cached.id == issue.id
+            else cached.title == issue.title && cached.atLabel == issue.atLabel
+        }
+        _issues.value = remaining
+        prefs?.edit()?.putString(KEY_ISSUES, writeIssues(remaining))?.apply()
     }
 
     private fun persist(
@@ -368,14 +427,22 @@ object CloudGarageStore {
     private fun serviceIssues(array: JSONArray): List<ServiceIssue> = buildList {
         for (i in 0 until array.length()) {
             val o = array.optJSONObject(i) ?: continue
+            // Resolved rows (patched fallback, or resolved in Meridian) are
+            // done: never listed again on either surface.
+            val status = o.optString("status")
+            val fixedAt = if (o.isNull("fixed_at")) "" else o.optString("fixed_at")
+            if (status.equals("resolved", true) || status.equals("closed", true) ||
+                (fixedAt.isNotBlank() && fixedAt != "null")
+            ) continue
             add(ServiceIssue(
                 title = o.optString("title"),
                 notes = o.optString("notes"),
                 severity = o.optString("severity"),
-                status = o.optString("status"),
+                status = status,
                 odometerKm = if (o.isNull("odometer_km")) null
                     else o.optDouble("odometer_km", 0.0).toInt(),
                 atLabel = o.optString("created_at").take(10),
+                id = if (o.isNull("id")) "" else o.optString("id"),
             ))
         }
     }
@@ -384,6 +451,7 @@ object CloudGarageStore {
         val array = JSONArray()
         issues.forEach { i ->
             array.put(JSONObject().apply {
+                put("id", i.id)
                 put("title", i.title)
                 put("notes", i.notes)
                 put("severity", i.severity)

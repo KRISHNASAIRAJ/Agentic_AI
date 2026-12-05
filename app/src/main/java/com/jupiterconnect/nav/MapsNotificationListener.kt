@@ -316,7 +316,11 @@ class MapsNotificationListener : NotificationListenerService() {
         @Suppress("DEPRECATION")
         val messages = runCatching { extras.getParcelableArray(Notification.EXTRA_MESSAGES) }.getOrNull()
         val chat = readChatMessages(extras)
-        val isMessage = messages != null || category == Notification.CATEGORY_MESSAGE
+        // WhatsApp does not consistently set CATEGORY_MESSAGE or EXTRA_MESSAGES;
+        // a regular WhatsApp notification is still a chat message for the cluster.
+        val isWhatsApp = n.packageName.startsWith("com.whatsapp")
+        val isMessage = !isCall &&
+            (messages != null || category == Notification.CATEGORY_MESSAGE || isWhatsApp)
         if (!isCall && !isMessage) return
         if (isCall) {
             // A second incoming call replaces the first card.
@@ -358,6 +362,7 @@ class MapsNotificationListener : NotificationListenerService() {
                 ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
             val sender = resolveContactName(rawSender) ?: rawSender
             val rawBody = newest?.body
+                ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.takeIf { it.isNotBlank() }
                 ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
             // Android 15+ may hand us a redaction placeholder instead of the
             // message. Never print that on the dash; show a short hint and log

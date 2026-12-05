@@ -77,6 +77,7 @@ import com.jupiterconnect.debug.FrameLog
 import com.jupiterconnect.nav.NavInstruction
 import com.jupiterconnect.protocol.ScannedDevice
 import com.jupiterconnect.protocol.Telemetry
+import com.jupiterconnect.session.CloudGarageStore
 import com.jupiterconnect.session.Ride
 import com.jupiterconnect.session.RideStore
 import com.jupiterconnect.session.SPEED_BAND_LABELS
@@ -105,9 +106,11 @@ fun PremiumHomeScreen(
     onGrantPermissions: () -> Unit,
     onOpenDevices: () -> Unit,
 ) {
-    // While disconnected, fall back to the last reading the cluster sent so
-    // the odometer and fuel range don't drop to a misleading zero.
-    val shownOdo = if (telemetry.odometerKm > 0) telemetry.odometerKm else lastReading.odometerKm
+    // While disconnected, fall back to the last reading the cluster sent, then
+    // the cloud odometer, so the value never drops to a misleading zero after
+    // an update/reinstall before the bike reconnects.
+    val cloudOdo by CloudGarageStore.odometerKm.collectAsState()
+    val shownOdo = maxOf(telemetry.odometerKm, lastReading.odometerKm, cloudOdo)
     val shownFuel = if (telemetry.connected) telemetry.fuelBars else lastReading.fuelBars
     val shownDte = if (telemetry.connected) telemetry.distanceToEmptyKm else lastReading.distanceToEmptyKm
     val offline = !telemetry.connected
@@ -304,6 +307,11 @@ fun PremiumHomeScreen(
                 Spacer(Modifier.height(14.dp))
                 MiniRow(Triple("TRIP (APP)", "%.1f".format(appTripKm), "km"),
                     Triple("MODE", if (telemetry.powerMode) "POWER" else "ECO", ""))
+                Spacer(Modifier.height(14.dp))
+                // Cluster trip meter (0x10) with its mileage (0x19 average
+                // economy): appears once riding, back to 0 at ignition-off.
+                MiniRow(Triple("TRIP METER", "%.1f".format(telemetry.tripMeterKm), "km"),
+                    Triple("TRIP MILEAGE", "${telemetry.tripMileageKmpl}", "km/L"))
                 Spacer(Modifier.height(14.dp))
                 MiniRow(Triple("ENGINE LOAD", "${telemetry.engineLoad}", "%"),
                     Triple("INST ECONOMY", "${telemetry.instantEconomy}", "km/L"))
@@ -517,7 +525,7 @@ fun PremiumNavigateScreen(
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             BigReadout("${telemetry.fuelBars}", "/6", "Fuel", modifier = Modifier.weight(1f))
-            BigReadout("${telemetry.averageFuelEconomy}", "km/L", "Avg fuel econ",
+            BigReadout("${telemetry.tripMileageKmpl}", "km/L", "Trip mileage",
                 modifier = Modifier.weight(1f))
             BigReadout("${telemetry.engineTempC}", "°C", "Coolant", modifier = Modifier.weight(1f))
         }
@@ -634,6 +642,8 @@ fun PremiumRidesScreen(
                             RideMetric(Modifier.weight(1f), "AVG", "%.0f".format(r.avgSpeedKmh), "km/h")
                             RideMetric(Modifier.weight(1f), "TOP", "${r.topSpeedKmh}", "km/h")
                             RideMetric(Modifier.weight(1f), "TIME", "${r.durationMin}", "min")
+                            RideMetric(Modifier.weight(1f), "MILEAGE",
+                                if (r.tripMileageKmpl > 0) "${r.tripMileageKmpl}" else "--", "km/L")
                         }
                         Spacer(Modifier.height(8.dp))
                         Text(

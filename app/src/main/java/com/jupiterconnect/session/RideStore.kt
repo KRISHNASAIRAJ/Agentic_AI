@@ -2,6 +2,7 @@ package com.jupiterconnect.session
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.jupiterconnect.debug.CarbonLog
 import com.jupiterconnect.protocol.Telemetry
 import com.jupiterconnect.widget.WidgetUpdater
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +30,13 @@ data class Ride(
     val throttleSamples: List<Int> = emptyList(),
     /** Maps' ETA at ride start, kept for the personal arrival-time correction. */
     val mapsEtaMinutes: Int = -1,
+    /**
+     * Cluster trip mileage for this ride (0x19 average economy, km/L) as last
+     * reported while ignition was on. 0 for rides recorded before this field
+     * existed or restored from the cloud (no cloud column yet); the UI hides
+     * the mileage figure in that case rather than showing a misleading 0.
+     */
+    val tripMileageKmpl: Int = 0,
 ) {
     val dateLabel: String
         get() {
@@ -348,6 +356,8 @@ object RideStore {
     private var idleMs = 0L
     private var lastPrimaryAtMs = 0L
     private var maxRpm = 0
+    /** Latest cluster trip mileage (km/L) seen this ride; saved onto the Ride. */
+    private var rideTripMileageKmpl = 0
     private val rideSpeeds = mutableListOf<Int>()
     private val rideThrottles = mutableListOf<Int>()
     private var lastSampleAtMs = 0L
@@ -382,7 +392,13 @@ object RideStore {
             engineTempC = p.getInt(KEY_LAST_TEMP, 0),
             hasData = p.getBoolean(KEY_LAST_HAS, false),
         )
+        // After an update/reinstall the local last reading may be empty while
+        // the cloud cache already holds the real odometer: seed from it so
+        // Home never shows 0 km until the cluster reconnects.
+        adoptCloudOdometer(CloudGarageStore.odometerKm.value)
         _issSavedSeconds.value = p.getLong(KEY_CARBON_SECONDS, 0L)
+        CarbonLog.init(context.applicationContext)
+        CarbonLog.record(carbonSavedKg, carbonEstimateSource, force = true)
         val storedTop = p.getInt(KEY_ALL_TIME_TOP, 0)
         // Keep the last ride's graph visible after a disconnect or a restart.
         // It is only cleared in onConnected(), when the next ride starts.
@@ -419,6 +435,20 @@ object RideStore {
                 accuracyM = p.getFloat(KEY_PARK_ACCURACY, 0f),
             )
         }
+    }
+
+    /**
+     * Adopt a cloud odometer reading when it is ahead of the local last
+     * reading. Odometers only grow, so a higher cloud value is always safe
+     * to take (fresh install, cleared data, second phone).
+     */
+    fun adoptCloudOdometer(km: Double) {
+        if (km <= 0.0 || km <= _lastReading.value.odometerKm) return
+        _lastReading.value = _lastReading.value.copy(odometerKm = km, hasData = true)
+        prefs?.edit()
+            ?.putFloat(KEY_LAST_ODO, km.toFloat())
+            ?.putBoolean(KEY_LAST_HAS, true)
+            ?.apply()
     }
 
     /** Called on GATT connected. */
@@ -470,6 +500,7 @@ object RideStore {
         idleMs = 0L
         lastPrimaryAtMs = 0L
         maxRpm = 0
+        rideTripMileageKmpl = 0
         active = true
     }
 
@@ -512,6 +543,10 @@ object RideStore {
             p.edit().putInt(KEY_ALL_TIME_TOP, t.speedKmh).apply()
         }
         if (t.rpm > maxRpm) maxRpm = t.rpm
+        // Keep the latest cluster trip mileage for the saved ride. The getter
+        // is 0 whenever ignition is off or the link is down, so the last
+        // riding value survives an ignition-off frame before disconnect.
+        if (t.tripMileageKmpl > 0) rideTripMileageKmpl = t.tripMileageKmpl
         // ISS duration is a lifetime cumulative counter on the cluster. Adopt
         // it as a floor (true "from day one" carbon) while keeping app-tracked
         // deltas as a fallback for clusters that reset it per ride.
@@ -524,6 +559,9 @@ object RideStore {
             }
             lastIssDuration = totals.lastObserved
         }
+        // Carbon changed with the odometer/economy or the lifetime ISS counter.
+        // CarbonLog throttles unchanged values, so this is cheap per frame.
+        CarbonLog.record(carbonSavedKg, carbonEstimateSource)
         // Owner's manual: 6 bars above ~5 L, 3 bars at ~3.2 L, and the last
         // bar blinks at ~1.2 L with a "Low fuel" message and Trip F counting.
         if (t.fuelBars in 0..1) {
@@ -641,6 +679,7 @@ object RideStore {
         lastDisconnectedMs = 0L
         rideStartOdo = null
         rideLastOdo = null
+        rideTripMileageKmpl = 0
         active = false
     }
 
@@ -675,6 +714,7 @@ object RideStore {
             speedSamples = rideSpeeds.toList(),
             throttleSamples = rideThrottles.toList(),
             mapsEtaMinutes = rideMapsEtaMinutes,
+            tripMileageKmpl = rideTripMileageKmpl,
         )
         // A ride finalised from saved/imported data can carry a higher top than
         // this session saw live; keep the all-time best in step with the Rides tab.
@@ -813,6 +853,7 @@ object RideStore {
             r.topSpeedKmh.toLong(), r.durationMin,
             r.bandMs[0], r.bandMs[1], r.bandMs[2], r.bandMs[3],
             r.idleMs, r.maxRpm.toLong(), r.mapsEtaMinutes.toLong(),
+            r.tripMileageKmpl.toLong(),
         ).joinToString(",")
     }
 
@@ -849,7 +890,22 @@ object RideStore {
                         idleMs = f[10].toLong(),
                         maxRpm = f[14].toInt(),
                     )
-                    // Current 13-field format: 11=maxRpm, 12=mapsEtaMinutes.
+                    // 14-field format: 11=maxRpm, 12=mapsEtaMinutes, 13=tripMileageKmpl.
+                    f.size >= 14 -> Ride(
+                        startedAt = f[0].toLong(),
+                        endedAt = f[1].toLong(),
+                        distanceKm = f[2].toLong() / 100.0,
+                        avgSpeedKmh = f[3].toLong() / 10.0,
+                        topSpeedKmh = f[4].toInt(),
+                        durationMin = f[5].toLong(),
+                        bandMs = longArrayOf(
+                            f[6].toLong(), f[7].toLong(), f[8].toLong(), f[9].toLong()),
+                        idleMs = f[10].toLong(),
+                        maxRpm = f[11].toInt(),
+                        mapsEtaMinutes = f[12].toInt(),
+                        tripMileageKmpl = f[13].toInt(),
+                    )
+                    // Previous 13-field format: 11=maxRpm, 12=mapsEtaMinutes.
                     f.size >= 13 -> Ride(
                         startedAt = f[0].toLong(),
                         endedAt = f[1].toLong(),

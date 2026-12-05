@@ -8,7 +8,9 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
@@ -119,6 +121,26 @@ fun JupiterApp() {
     val rides by RideStore.rides.collectAsState()
     var mirroring by remember { mutableStateOf(ClusterRepository.mirroring.value) }
     var phoneMirroring by remember { mutableStateOf(loadPhoneMirroring(context)) }
+    val drivingMode by ClusterRepository.drivingMode.collectAsState()
+
+    // OEM battery optimisation freezes BLE reconnects once the screen is off.
+    // Ask once when driving mode is enabled; the partial wake lock handles the
+    // ordinary Doze case, but the OEM whitelist is needed on some phones.
+    LaunchedEffect(drivingMode) {
+        if (!drivingMode || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return@LaunchedEffect
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return@LaunchedEffect
+        if (pm.isIgnoringBatteryOptimizations(context.packageName)) return@LaunchedEffect
+        val prefs = context.getSharedPreferences("jupiter_device", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("battery_whitelist_prompted", false)) return@LaunchedEffect
+        prefs.edit().putBoolean("battery_whitelist_prompted", true).apply()
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+            )
+        }
+    }
 
     // Notification-listener access is a Settings toggle, not a runtime
     // permission. Read the real value and refresh it whenever the app resumes

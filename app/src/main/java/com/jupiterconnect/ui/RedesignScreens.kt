@@ -2,6 +2,7 @@ package com.jupiterconnect.ui
 
 import com.jupiterconnect.BuildConfig
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
@@ -62,6 +63,7 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.DeviceThermostat
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -73,6 +75,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -83,6 +86,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -91,6 +95,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -126,6 +131,7 @@ import com.jupiterconnect.ui.theme.JupiterMetrics
 import com.jupiterconnect.ui.theme.NumberStyle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Calendar
 
 private val TAB_LABELS = listOf("Home", "Ride", "Rides", "Find", "More")
@@ -253,10 +259,15 @@ private fun IconStatRow(icon: ImageVector, label: String, value: String) {
 
 /** Every switch in the app: one look, 48dp touch target. */
 @Composable
-private fun JSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun JSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+) {
     Switch(
         checked = checked,
         onCheckedChange = onCheckedChange,
+        enabled = enabled,
         colors = SwitchDefaults.colors(
             checkedThumbColor = Color.White,
             checkedTrackColor = JupiterColors.Red,
@@ -386,15 +397,20 @@ private fun VehicleDetailsRows(
 ) {
     StatLine("Speed", "${telemetry.speedKmh} km/h")
     StatLine("RPM", "${telemetry.rpm}")
+    val cloudOdo by CloudGarageStore.odometerKm.collectAsState()
     StatLine("Odometer", "%.1f km".format(
-        if (telemetry.odometerKm > 0) telemetry.odometerKm else lastReading.odometerKm))
+        maxOf(telemetry.odometerKm, lastReading.odometerKm, cloudOdo)))
     StatLine("Trip (app)", "%.2f km".format(RideStore.liveTripKm.collectAsState().value))
-    StatLine("Top speed", "${RideStore.liveTopSpeed.collectAsState().value} km/h")
-    StatLine("Fuel", "${if (telemetry.connected) telemetry.fuelBars else lastReading.fuelBars} / 6 bars")
+    // Cluster trip meter (0x10) with its mileage (0x19 average economy):
+    // 0 whenever disconnected or ignition is off, never a stale last-ride value.
+    StatLine("Trip meter", "%.1f km".format(telemetry.tripMeterKm))
+    StatLine("Trip mileage", "${telemetry.tripMileageKmpl} km/L")
     val lowFuel by RideStore.lowFuel.collectAsState()
     if (lowFuel) {
         StatLine("Trip F", "%.2f km".format(RideStore.tripFKm.collectAsState().value))
     }
+    StatLine("Top speed", "${RideStore.liveTopSpeed.collectAsState().value} km/h")
+    StatLine("Fuel", "${if (telemetry.connected) telemetry.fuelBars else lastReading.fuelBars} / 6 bars")
     StatLine("Intake temp", "${telemetry.intakeTempC} °C")
     StatLine("Engine load", "${telemetry.engineLoad} %")
     StatLine("Throttle", "${telemetry.throttlePosition} %")
@@ -599,7 +615,8 @@ fun HomeScreenV2(
                     .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Card))) {
                     Column(Modifier.padding(18.dp).fillMaxSize()) {
                         Label("ODOMETER")
-                        val odo = if (telemetry.odometerKm > 0) telemetry.odometerKm else lastReading.odometerKm
+                        val cloudOdo by CloudGarageStore.odometerKm.collectAsState()
+                        val odo = maxOf(telemetry.odometerKm, lastReading.odometerKm, cloudOdo)
                         BigValue("%.1f".format(odo), "km", 30)
                         // All-time best only rises and is always shown; the
                         // current ride's peak is shown underneath it.
@@ -608,7 +625,10 @@ fun HomeScreenV2(
                         val rideTop = RideStore.liveTopSpeed.collectAsState().value
                         Text("Best $bestTop km/h", fontSize = 13.sp,
                             fontWeight = FontWeight.Medium, color = JupiterColors.Accent)
-                        Text("This ride $rideTop km/h", fontSize = 11.sp,
+                        Text(
+                            if (telemetry.tripMileageKmpl > 0)
+                                "This ride $rideTop km/h · ${telemetry.tripMileageKmpl} km/L"
+                            else "This ride $rideTop km/h", fontSize = 11.sp,
                             color = JupiterColors.OnSurfaceVariant)
                     }
                 }
@@ -728,7 +748,11 @@ fun LiveGraphScreen(
                         if (telemetry.connected && telemetry.speedKmh > 0) "${telemetry.speedKmh}"
                         else "--", "km/h", 44)
                     Spacer(Modifier.height(8.dp))
-                    Text("Ride top $rideTop km/h · All-time best $allTimeTop km/h",
+                    Text(
+                        if (telemetry.tripMileageKmpl > 0)
+                            "Ride top $rideTop km/h · All-time best $allTimeTop km/h" +
+                                " · Trip mileage ${telemetry.tripMileageKmpl} km/L"
+                        else "Ride top $rideTop km/h · All-time best $allTimeTop km/h",
                         fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
                 }
                 Spacer(Modifier.height(10.dp))
@@ -820,7 +844,7 @@ fun RideScreenV2(
             "RPM" to "${telemetry.rpm}",
             "RANGE" to "${telemetry.distanceToEmptyKm} km",
             "FUEL" to "${telemetry.fuelBars}/6",
-            "ECON" to "${telemetry.averageFuelEconomy} km/L",
+            "TRIP MILEAGE" to "${telemetry.tripMileageKmpl} km/L",
             "ENG TEMP" to "${telemetry.engineTempC} °C",
         )
         // One card, hairline dividers — six figures read as one instrument
@@ -1016,6 +1040,9 @@ fun RidesScreenV2(
                     Text("AVG %.0f".format(r.avgSpeedKmh), fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
                     Text("TOP ${r.topSpeedKmh}", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
                     Text("MIN ${r.durationMin}", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+                    if (r.tripMileageKmpl > 0) {
+                        Text("MILEAGE ${r.tripMileageKmpl} km/L", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+                    }
                 }
                 if (expanded) {
                     Spacer(Modifier.height(12.dp))
@@ -1087,6 +1114,10 @@ private fun RideCard(r: Ride, expanded: Boolean, onToggle: () -> Unit) {
                 color = JupiterColors.OnSurfaceVariant)
             Text("MIN ${r.durationMin}", fontSize = 12.sp,
                 color = JupiterColors.OnSurfaceVariant)
+            if (r.tripMileageKmpl > 0) {
+                Text("MILEAGE ${r.tripMileageKmpl} km/L", fontSize = 12.sp,
+                    color = JupiterColors.OnSurfaceVariant)
+            }
         }
         if (expanded) {
             Spacer(Modifier.height(12.dp))
@@ -1448,58 +1479,23 @@ fun AllDevicesScreen(
     }
 }
 
-/** Daily-use controls, in the order requested: call, traffic, greeting, alert. */
+/** Daily-use controls: rider greeting and overspeed alert. */
 @Composable
 private fun DailyControlsContent(
-    phoneMirroring: Boolean,
-    onPhoneMirroring: (Boolean) -> Unit,
-    mirroring: Boolean,
-    onMirroring: (Boolean) -> Unit,
     onPickPhoto: () -> Unit,
 ) {
-    RedCard(bar = true) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Label("CALL & MESSAGE ON CLUSTER")
-            JSwitch(checked = phoneMirroring, onCheckedChange = onPhoneMirroring)
-        }
-    }
-    Spacer(Modifier.height(10.dp))
-    RedCard(bar = true) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Label("NAVIGATION MIRRORING")
-            JSwitch(checked = mirroring, onCheckedChange = onMirroring)
-        }
-    }
-    Spacer(Modifier.height(10.dp))
-    RedCard(bar = true) {
-        val enabled by ClusterRepository.trafficEnabled.collectAsState()
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Label("TRAFFIC SCREENS")
-            JSwitch(
-                checked = enabled,
-                onCheckedChange = { ClusterRepository.setTrafficEnabled(it) },
-            )
-        }
-    }
-    Spacer(Modifier.height(10.dp))
     RedCard(bar = true) {
         Label("RIDER GREETING")
         Spacer(Modifier.height(8.dp))
         val name by ClusterRepository.riderName.collectAsState()
         val showName by ClusterRepository.riderNameEnabled.collectAsState()
         val photoReady by ClusterRepository.riderPhotoReady.collectAsState()
+        val photoVersion by ClusterRepository.riderPhotoVersion.collectAsState()
+        val riderPhotoContext = LocalContext.current
+        val riderPhoto = remember(photoVersion, photoReady) {
+            val file = File(riderPhotoContext.filesDir, "rider_profile.jpg")
+            if (photoReady && file.exists()) BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() else null
+        }
         OutlinedTextField(
             value = name,
             onValueChange = { ClusterRepository.setRiderName(it) },
@@ -1512,6 +1508,15 @@ private fun DailyControlsContent(
         SecondaryButton(
             if (photoReady) "Change rider photo" else "Add rider photo",
             onPickPhoto, Modifier.fillMaxWidth())
+        riderPhoto?.let { photo ->
+            Spacer(Modifier.height(8.dp))
+            Image(
+                bitmap = photo,
+                contentDescription = "Rider photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(80.dp).clip(CircleShape),
+            )
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Send greeting on connect", Modifier.weight(1f), fontSize = 13.sp,
                 color = JupiterColors.OnSurface)
@@ -1539,15 +1544,15 @@ private fun DailyControlsContent(
         Text("Alert set at $limit km/h", fontSize = 13.sp, color = JupiterColors.OnSurface)
         Slider(
             value = limit.toFloat(),
-            onValueChange = { ClusterRepository.setHighSpeedAlertSpeed(it.toInt()) },
-            valueRange = 40f..100f,
-            steps = 11, // 40, 45, 50 ... 100 km/h
+            onValueChange = { ClusterRepository.setHighSpeedAlertSpeed(kotlin.math.round(it).toInt()) },
+            valueRange = 40f..80f,
+            steps = 40, // every km/h from 40 to 80
             modifier = Modifier.fillMaxWidth(),
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("40", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
-            Text("70", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
-            Text("100", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
+            Text("60", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
+            Text("80", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
         }
     }
 }
@@ -1678,8 +1683,11 @@ private fun IssueForm() {
 }
 
 @Composable
-private fun IssueRow(issue: ServiceIssue) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+private fun IssueRow(issue: ServiceIssue, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick),
+        verticalAlignment = Alignment.Top,
+    ) {
         IconCircle(Icons.Rounded.Info, "Service issue")
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -1690,13 +1698,85 @@ private fun IssueRow(issue: ServiceIssue) {
             Text("${issue.severity} · ${issue.status} · ${issue.atLabel}",
                 fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
         }
+        Icon(Icons.Rounded.ChevronRight, "Issue options",
+            modifier = Modifier.size(20.dp), tint = JupiterColors.OnSurfaceVariant)
     }
+}
+
+/**
+ * Tap popup for one issue. "Mark resolved" deletes the issue (cloud row +
+ * local list) via [CloudGarageStore.resolveIssue]; failures keep the popup
+ * open with the reason so a tap can never silently lose track of an issue.
+ */
+@Composable
+private fun IssueOptionsDialog(issue: ServiceIssue, onDismiss: () -> Unit) {
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        containerColor = JupiterColors.High,
+        title = {
+            Text(issue.title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                color = JupiterColors.OnSurface)
+        },
+        text = {
+            Column {
+                if (issue.notes.isNotBlank()) {
+                    Text(issue.notes, fontSize = 14.sp, color = JupiterColors.OnSurface)
+                    Spacer(Modifier.height(8.dp))
+                }
+                val meta = buildString {
+                    append("${issue.severity} · ${issue.status}")
+                    if (issue.atLabel.isNotBlank()) append(" · ${issue.atLabel}")
+                    issue.odometerKm?.let { append(" · $it km") }
+                }
+                Text(meta, fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+                if (error.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(error, fontSize = 12.sp, color = JupiterColors.Accent)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy,
+                onClick = {
+                    busy = true
+                    error = ""
+                    scope.launch {
+                        val token = SupabaseClient.currentToken()
+                        if (token == null) {
+                            error = "Sign in first"
+                        } else {
+                            val failure = CloudGarageStore.resolveIssue(token, issue)
+                            if (failure == null) {
+                                onDismiss()
+                                return@launch
+                            }
+                            error = "Could not resolve: ${failure.take(80)}"
+                        }
+                        busy = false
+                    }
+                },
+            ) {
+                Text(if (busy) "Resolving…" else "Mark resolved",
+                    color = JupiterColors.Accent, fontSize = 14.sp)
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = onDismiss) {
+                Text("Close", color = JupiterColors.OnSurfaceVariant, fontSize = 14.sp)
+            }
+        },
+    )
 }
 
 /** Quick-add in More: at most two rows, with a Show more for the rest. */
 @Composable
 private fun ServiceIssuesCard(onShowAll: () -> Unit) {
     val issues by CloudGarageStore.issues.collectAsState()
+    var selected by remember { mutableStateOf<ServiceIssue?>(null) }
     RedCard {
         Label("SERVICE ISSUES TO REPORT")
         Spacer(Modifier.height(12.dp))
@@ -1710,14 +1790,17 @@ private fun ServiceIssuesCard(onShowAll: () -> Unit) {
         } else {
             issues.take(2).forEachIndexed { i, issue ->
                 if (i > 0) Spacer(Modifier.height(12.dp))
-                IssueRow(issue)
+                IssueRow(issue) { selected = issue }
             }
             if (issues.size > 2) {
                 Spacer(Modifier.height(12.dp))
-                SecondaryButton("Show more (${issues.size})", onShowAll,
+                SecondaryButton("Show more (${issues.size - 2} more)", onShowAll,
                     Modifier.fillMaxWidth())
             }
         }
+    }
+    selected?.let { issue ->
+        IssueOptionsDialog(issue, onDismiss = { selected = null })
     }
 }
 
@@ -1725,6 +1808,7 @@ private fun ServiceIssuesCard(onShowAll: () -> Unit) {
 @Composable
 fun AllServiceIssuesScreen(onBack: () -> Unit) {
     val issues by CloudGarageStore.issues.collectAsState()
+    var selected by remember { mutableStateOf<ServiceIssue?>(null) }
     Box(Modifier.fillMaxSize().background(JupiterColors.Surface)) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
@@ -1754,13 +1838,16 @@ fun AllServiceIssuesScreen(onBack: () -> Unit) {
                     }
                 } else {
                     issues.forEach { issue ->
-                        RedCard { IssueRow(issue) }
+                        RedCard { IssueRow(issue) { selected = issue } }
                         Spacer(Modifier.height(10.dp))
                     }
                 }
             }
             Spacer(Modifier.height(48.dp))
         }
+    }
+    selected?.let { issue ->
+        IssueOptionsDialog(issue, onDismiss = { selected = null })
     }
 }
 
@@ -1890,30 +1977,54 @@ private fun NotificationToggle(
     label: String,
     checked: Boolean,
     hint: String? = null,
+    enabled: Boolean = true,
     onChange: (Boolean) -> Unit,
 ) {
+    val labelAlpha = if (enabled) 1f else 0.38f
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(label, fontSize = 13.sp, color = JupiterColors.OnSurface)
+            Text(label, fontSize = 13.sp, color = JupiterColors.OnSurface,
+                modifier = Modifier.alpha(labelAlpha))
             if (hint != null) Text(hint, fontSize = 10.sp,
-                color = JupiterColors.OnSurfaceVariant)
+                color = JupiterColors.OnSurfaceVariant,
+                modifier = Modifier.alpha(labelAlpha))
         }
-        JSwitch(checked = checked, onCheckedChange = onChange)
+        JSwitch(checked = checked, onCheckedChange = onChange, enabled = enabled)
     }
     Spacer(Modifier.height(6.dp))
 }
 
 /** Mirrors TVS Connect's Cluster Notifications screen (no Facebook option). */
 @Composable
-private fun ClusterNotificationsCard() {
+private fun ClusterNotificationsCard(
+    phoneMirroring: Boolean,
+    onPhoneMirroring: (Boolean) -> Unit,
+    mirroring: Boolean,
+    onMirroring: (Boolean) -> Unit,
+) {
     val dnd by ClusterRepository.clusterDnd.collectAsState()
     val whatsapp by ClusterRepository.whatsappNotifications.collectAsState()
     val instagram by ClusterRepository.instagramNotifications.collectAsState()
     val weather by ClusterRepository.weatherNotifications.collectAsState()
     val sports by ClusterRepository.sportsNotifications.collectAsState()
+    val trafficEnabled by ClusterRepository.trafficEnabled.collectAsState()
     RedCard {
         Label("CLUSTER NOTIFICATIONS")
         Spacer(Modifier.height(8.dp))
+        // DND is the card's master switch: while it is on, every other toggle
+        // here is inactive (dimmed and unchangeable, stored values kept), and
+        // turning DND off makes them active again with those values intact.
+        val othersEnabled = !dnd
+        // Call/message, navigation and traffic all surface on the cluster's
+        // notification cards, so their toggles live together here.
+        NotificationToggle("Call & Message on Cluster", phoneMirroring,
+            enabled = othersEnabled, onChange = onPhoneMirroring)
+        NotificationToggle("Navigation Mirroring", mirroring,
+            enabled = othersEnabled, onChange = onMirroring)
+        NotificationToggle("Traffic Screens", trafficEnabled,
+            enabled = othersEnabled,
+            onChange = { ClusterRepository.setTrafficEnabled(it) })
+        Spacer(Modifier.height(6.dp))
         NotificationToggle("Do Not Disturb (DND)", dnd,
             "Hide cluster notification cards") { ClusterRepository.setClusterDnd(it) }
         Spacer(Modifier.height(6.dp))
@@ -1921,19 +2032,19 @@ private fun ClusterNotificationsCard() {
         Spacer(Modifier.height(6.dp))
         // WhatsApp display is unchanged from the existing build; this toggle is
         // stored for the cluster settings surface only. Facebook is not offered.
-        NotificationToggle("WhatsApp", whatsapp) {
+        NotificationToggle("WhatsApp", whatsapp, enabled = othersEnabled) {
             ClusterRepository.setWhatsappNotifications(it)
         }
-        NotificationToggle("Instagram", instagram) {
+        NotificationToggle("Instagram", instagram, enabled = othersEnabled) {
             ClusterRepository.setInstagramNotifications(it)
         }
         Spacer(Modifier.height(6.dp))
         Label("NOTIFICATIONS")
         Spacer(Modifier.height(6.dp))
-        NotificationToggle("Weather", weather) {
+        NotificationToggle("Weather", weather, enabled = othersEnabled) {
             ClusterRepository.setWeatherNotifications(it)
         }
-        NotificationToggle("Sports", sports) {
+        NotificationToggle("Sports", sports, enabled = othersEnabled) {
             ClusterRepository.setSportsNotifications(it)
         }
     }
@@ -1968,18 +2079,18 @@ fun MoreScreenV2(
 ) {
     JupiterShell("More", "DEVICES & SETTINGS", 4, onTab, {}) {
         Spacer(Modifier.height(4.dp))
-        // Requested order: Last connected, Nearby, call/message, traffic,
-        // rider greeting, high-speed alert, cluster settings, Settings,
+        // Requested order: Last connected, Nearby, rider greeting, high-speed
+        // alert, cluster notification cards, cluster settings, Settings,
         // Permissions, then Log out.
         DevicesContent(devices, rememberedAddress, bluetoothOn, bleReady, onEnableBluetooth,
             onScan, onConnect, onForget, onShowAllDevices)
         Spacer(Modifier.height(22.dp))
         Label("SETTINGS")
         Spacer(Modifier.height(10.dp))
-        DailyControlsContent(phoneMirroring, onPhoneMirroring,
-            mirroring, onMirroring, onPickPhoto)
+        DailyControlsContent(onPickPhoto)
         Spacer(Modifier.height(18.dp))
-        ClusterNotificationsCard()
+        ClusterNotificationsCard(phoneMirroring, onPhoneMirroring,
+            mirroring, onMirroring)
         Spacer(Modifier.height(18.dp))
         ClusterControlsCard()
         Spacer(Modifier.height(18.dp))

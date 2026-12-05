@@ -55,7 +55,12 @@ private fun LastRideContent() {
     val ride = RideRepository.getLatestRide(context)
     val distance = if (ride != null) "%.1f".format(ride.distanceKm) else "--"
     val stats = if (ride != null) {
-        "Avg %d · Top %d".format(ride.avgSpeedKmh.toInt(), ride.topSpeedKmh)
+        if (ride.tripMileageKmpl > 0) {
+            "Avg %d · Top %d · %d km/L".format(
+                ride.avgSpeedKmh.toInt(), ride.topSpeedKmh, ride.tripMileageKmpl)
+        } else {
+            "Avg %d · Top %d".format(ride.avgSpeedKmh.toInt(), ride.topSpeedKmh)
+        }
     } else {
         "No rides yet"
     }
