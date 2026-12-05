@@ -98,7 +98,7 @@ class ProtocolTest {
         // the alert with the phone disconnected. 0 = no alert stored.
         assertEquals(0, buildKeepalive()[3].toInt() and 0xFF)
         assertEquals(61, buildKeepalive(overspeedLimitKm = 61)[3].toInt() and 0xFF)
-        assertEquals(100, buildKeepalive(overspeedLimitKm = 200)[3].toInt() and 0xFF)
+        assertEquals(80, buildKeepalive(overspeedLimitKm = 200)[3].toInt() and 0xFF)
     }
 
     @Test

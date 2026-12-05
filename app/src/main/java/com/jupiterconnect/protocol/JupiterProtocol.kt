@@ -149,7 +149,7 @@ fun buildKeepalive(
     val bucket = if (batteryPct >= 0) ((batteryPct + 24) / 25).coerceIn(0, 4) else 0
     val bars = signalBars.coerceIn(0, 4)
     b[2] = ((bars shl 4) or bucket).toByte()
-    b[3] = overspeedLimitKm.coerceIn(0, 100).toByte()
+    b[3] = overspeedLimitKm.coerceIn(0, 80).toByte()
     // The cluster's own temperature readout is byte 4 of this frame: ambient
     // temperature + 40. Hardcoding 40 made the dash permanently show 0 C.
     b[4] = (ambientTempC + 40).coerceIn(0, 255).toByte()

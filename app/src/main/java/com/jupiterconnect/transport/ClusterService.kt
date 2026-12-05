@@ -271,6 +271,8 @@ object ClusterRepository {
 
     /** Persist the threshold (40-80 km/h) and update the cluster's saved limit. */
     fun setHighSpeedAlertSpeed(limit: Int) {
+        // The Jupiter 125 will not sustain more than 80 km/h, so higher limits
+        // are meaningless. The slider moves one km/h at a time.
         val v = limit.coerceIn(40, 80)
         highSpeedAlertSpeed.value = v
         prefs?.edit()?.putInt(KEY_SPEED_ALERT_LIMIT, v)?.apply()
