@@ -44,7 +44,7 @@ import com.jupiterconnect.session.formatWeeklyTotalKm
 private val WeekBg = Color(0xFF121216)
 private val WeekBorder = Color(0xFF2A2A30)
 private val WeekGrey = Color(0xFF8A8A8A)
-private val WeekRed = Color(0xFFE60028)
+private val WeekRed = Color(0xFFEB0028)
 private val WeekRedCircle = Color(0xFF2A1015)
 private val WeekDayLabels = listOf("M", "T", "W", "T", "F", "S", "S")
 private val WeekDayNames = listOf(

@@ -79,7 +79,7 @@ import com.jupiterconnect.session.RideStore
 private val RideBg = Color(0xFF121216)
 private val RideBorder = Color(0xFF2A2A30)
 private val RideGrey = Color(0xFF8A8A8A)
-private val RideRed = Color(0xFFE60028)
+private val RideRed = Color(0xFFEB0028)
 private val RideRedTint = Color(0xFF2A1015)
 private val RideChipBg = Color(0xFF1C1C22)
 

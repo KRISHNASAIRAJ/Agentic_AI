@@ -70,7 +70,7 @@ import java.time.temporal.ChronoUnit
 private val StatBg = Color(0xFF121216)
 private val StatBorder = Color(0xFF2A2A30)
 private val StatGrey = Color(0xFF8A8A8A)
-private val StatRed = Color(0xFFE60028)
+private val StatRed = Color(0xFFEB0028)
 private val StatBadgeBg = Color(0xFF2A1015)
 private val StatChipBg = Color(0xFF1C1C22)
 private val StatDarkRedBand = Color(0xFF3D0A14)

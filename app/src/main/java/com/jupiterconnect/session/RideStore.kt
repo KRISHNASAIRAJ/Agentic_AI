@@ -31,10 +31,12 @@ data class Ride(
     /** Maps' ETA at ride start, kept for the personal arrival-time correction. */
     val mapsEtaMinutes: Int = -1,
     /**
-     * Cluster trip mileage for this ride (0x19 average economy, km/L) as last
-     * reported while ignition was on. 0 for rides recorded before this field
-     * existed or restored from the cloud (no cloud column yet); the UI hides
-     * the mileage figure in that case rather than showing a misleading 0.
+     * This ride's own mileage (km/L): distance covered divided by fuel used,
+     * integrated from the cluster's instant-economy byte during the ride.
+     * Falls back to the cluster's reported average economy when no usable
+     * instant data was seen. 0 for rides recorded before this field existed
+     * or restored from the cloud (no cloud column yet); the UI hides the
+     * mileage figure in that case rather than showing a misleading 0.
      */
     val tripMileageKmpl: Int = 0,
 ) {
@@ -374,6 +376,14 @@ object RideStore {
     private var maxRpm = 0
     /** Latest cluster trip mileage (km/L) seen this ride; saved onto the Ride. */
     private var rideTripMileageKmpl = 0
+    /**
+     * Fuel-use integration for this ride's true trip mileage: litres burned
+     * (distance / instant economy, summed per frame) and the distance those
+     * litres cover. The cluster's byte-8 average is a long-run average, so
+     * per-ride mileage is computed from the instant byte instead.
+     */
+    private var rideFuelLitres = 0.0
+    private var rideFuelDistanceKm = 0.0
     private val rideSpeeds = mutableListOf<Int>()
     private val rideThrottles = mutableListOf<Int>()
     private var lastSampleAtMs = 0L
@@ -581,6 +591,8 @@ object RideStore {
         lastPrimaryAtMs = 0L
         maxRpm = 0
         rideTripMileageKmpl = 0
+        rideFuelLitres = 0.0
+        rideFuelDistanceKm = 0.0
         active = true
     }
 
@@ -685,11 +697,19 @@ object RideStore {
                 // stall cannot invent distance, and read speed from the frame
                 // (not a stale GPS fix). This is what rescues rides when the
                 // cluster's odometer barely moves during a journey.
+                var frameDistanceKm = 0.0
                 if (lastSpeedAtMs > 0L) {
                     val dtMs = (now - lastSpeedAtMs).coerceIn(0L, 5_000L)
                     if (t.speedKmh > 0) {
-                        integratedKm += t.speedKmh * (dtMs / 3_600_000.0)
+                        frameDistanceKm = t.speedKmh * (dtMs / 3_600_000.0)
+                        integratedKm += frameDistanceKm
                     }
+                }
+                // Fuel used in this frame from the instant-economy byte;
+                // summed over the ride this gives true per-ride mileage.
+                if (frameDistanceKm > 0 && t.instantEconomy > 0) {
+                    rideFuelLitres += frameDistanceKm / t.instantEconomy
+                    rideFuelDistanceKm += frameDistanceKm
                 }
                 lastSpeedAtMs = now
                 // Adaptive sampling: 2 s while cruising, but 0.5 s while the
@@ -764,6 +784,8 @@ object RideStore {
         rideStartOdo = null
         rideLastOdo = null
         rideTripMileageKmpl = 0
+        rideFuelLitres = 0.0
+        rideFuelDistanceKm = 0.0
         active = false
     }
 
@@ -798,7 +820,14 @@ object RideStore {
             speedSamples = rideSpeeds.toList(),
             throttleSamples = rideThrottles.toList(),
             mapsEtaMinutes = rideMapsEtaMinutes,
-            tripMileageKmpl = rideTripMileageKmpl,
+            // Per-ride mileage from integrated fuel use; the cluster's byte-8
+            // average (a long-run figure) is only the fallback when instant
+            // economy was unusable for most of the ride.
+            tripMileageKmpl = if (rideFuelLitres > 0 && rideFuelDistanceKm >= distance * 0.5) {
+                kotlin.math.round(rideFuelDistanceKm / rideFuelLitres).toInt()
+            } else {
+                rideTripMileageKmpl
+            },
         )
         // A ride finalised from saved/imported data can carry a higher top than
         // this session saw live; keep the all-time best in step with the Rides tab.

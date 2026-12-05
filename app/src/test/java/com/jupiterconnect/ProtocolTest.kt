@@ -183,7 +183,8 @@ class ProtocolTest {
         val decoded = decodeFrame(speed, Telemetry())!!
         assertEquals(42, decoded.speedKmh)
         assertEquals(5498.4, decoded.odometerKm, 0.01)
-        assertEquals(4, decoded.fuelBars)
+        // Fuel level nibble 4 -> 3 displayed segments (TVS mapping).
+        assertEquals(3, decoded.fuelBars)
         assertEquals(3578, decoded.rpm) // 0x0DFA
         assertEquals(1534.4, decoded.tripMeterKm, 0.01) // 0x003BF0 / 10
         assertEquals(true, decoded.ignitionOn) // 0x80 = vehicle OFF, not on
@@ -208,7 +209,7 @@ class ProtocolTest {
             Telemetry())!!
         assertEquals(42, speed.speedKmh)
         assertEquals(5498.4, speed.odometerKm, 0.01)
-        assertEquals(4, speed.fuelBars)
+        assertEquals(3, speed.fuelBars) // fuel level 4 -> 3 segments
         assertEquals(3578, speed.rpm)
         assertEquals(12, speed.averageSpeedKmh)
         assertEquals(true, speed.powerMode)

@@ -1,5 +1,10 @@
 package com.jupiterconnect.ui
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -70,6 +75,7 @@ import androidx.compose.material.icons.rounded.Traffic
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,6 +86,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -126,7 +133,7 @@ import com.jupiterconnect.transport.ClusterRepository
 private val MoreBg = Color(0xFF121216)
 private val MoreBorder = Color(0xFF2A2A30)
 private val MoreGrey = Color(0xFF8A8A8A)
-private val MoreRed = Color(0xFFE60028)
+private val MoreRed = Color(0xFFEB0028)
 private val MoreRedTint = Color(0xFF2A1015)
 private val MoreChipBg = Color(0xFF1C1C22)
 
@@ -318,6 +325,20 @@ private fun MoreSwitch(
                 .clip(CircleShape)
                 .background(Color.White),
         )
+    }
+}
+
+/** Ask the system battery-optimization exemption (OxygenOS kills screen-off BLE without it). */
+private fun requestIgnoreBatteryOptimizations(context: Context) {
+    val intent = Intent(
+        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.parse("package:${context.packageName}"),
+    )
+    val launched = runCatching { context.startActivity(intent) }.isSuccess
+    if (!launched) {
+        runCatching {
+            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
     }
 }
 
@@ -520,8 +541,15 @@ private fun ClusterCard(
     var connectResult by remember { mutableStateOf("") }
     var showSheet by remember { mutableStateOf(false) }
     val driving by ClusterRepository.drivingMode.collectAsState()
+    val link by ClusterRepository.telemetry.collectAsState()
+    val scanning by ClusterRepository.scanning.collectAsState()
+    // Once the link is up the sheet has done its job; back also dismisses it.
+    LaunchedEffect(link.connected) {
+        if (link.connected) showSheet = false
+    }
+    androidx.activity.compose.BackHandler(enabled = showSheet) { showSheet = false }
     val visibleDevices = if (bluetoothOn) devices else emptyList()
-    fun connect(address: String?, name: String = "the bike") {
+    fun connect(address: String?, name: String = "the bike"): Boolean {
         connectResult = when {
             !bleReady -> "Grant Bluetooth permissions first (More → Settings)"
             !bluetoothOn -> "Turn on Bluetooth first"
@@ -532,6 +560,7 @@ private fun ClusterCard(
                 "Connecting to $name..."
             }
         }
+        return connectResult.startsWith("Connecting")
     }
     val deviceTitle = devices.firstOrNull { it.address == rememberedAddress }?.name
         ?: rememberedAddress ?: "No device remembered"
@@ -619,15 +648,35 @@ private fun ClusterCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Nearby devices", Modifier.weight(1f), fontSize = 17.sp,
                         fontWeight = FontWeight.Medium, color = Color.White)
-                    Text("${visibleDevices.size} found", fontSize = 12.sp, color = MoreGrey)
+                    if (scanning) {
+                        CircularProgressIndicator(
+                            Modifier.size(16.dp), color = MoreRed, strokeWidth = 2.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Scanning…", fontSize = 12.sp, color = MoreGrey)
+                    } else {
+                        Text("${visibleDevices.size} found", fontSize = 12.sp, color = MoreGrey)
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
+                if (connectResult.isNotBlank()) {
+                    Text(connectResult, fontSize = 11.sp, color = MoreGrey)
+                    Spacer(Modifier.height(8.dp))
+                }
                 if (visibleDevices.isEmpty()) {
                     Text(
-                        if (bluetoothOn) "No devices found. Scan again from the Cluster card."
-                        else "Bluetooth is off - turn it on to scan.",
+                        when {
+                            scanning -> "Looking for nearby devices…"
+                            bluetoothOn ->
+                                "No devices found. Make sure the scooter ignition is on."
+                            else -> "Bluetooth is off - turn it on to scan."
+                        },
                         fontSize = 13.sp, color = MoreGrey,
                     )
+                    if (!scanning && bluetoothOn) {
+                        Spacer(Modifier.height(10.dp))
+                        MorePillButton("Scan again", Icons.Rounded.Radar, filled = false,
+                            modifier = Modifier.fillMaxWidth()) { onScan() }
+                    }
                 }
                 visibleDevices.forEach { d ->
                     Row(
@@ -636,8 +685,7 @@ private fun ClusterCard(
                             .clip(RoundedCornerShape(12.dp))
                             .background(MoreChipBg)
                             .clickable {
-                                connect(d.address, d.name)
-                                showSheet = false
+                                if (connect(d.address, d.name)) showSheet = false
                             }
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1308,6 +1356,11 @@ private fun PermissionsSubScreen(
             callLogGranted, onRequestPermissions),
     )
     val granted = items.count { it.ok }
+    val batteryContext = LocalContext.current
+    val ignoringBattery = remember {
+        (batteryContext.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+            ?.isIgnoringBatteryOptimizations(batteryContext.packageName) == true
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         MoreCard(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1380,6 +1433,38 @@ private fun PermissionsSubScreen(
                             Text("Fix", fontSize = 12.sp, fontWeight = FontWeight.Medium,
                                 color = MoreRed, maxLines = 1)
                         }
+                    }
+                }
+            }
+        }
+        if (!ignoringBattery) {
+            MoreCard(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape).background(MoreRedTint),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Warning, "Battery optimization",
+                            Modifier.size(17.dp), MoreRed)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Battery optimization on", fontSize = 14.sp, color = Color.White,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("OxygenOS can disconnect the cluster when the screen is off",
+                            fontSize = 12.sp, color = MoreGrey, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis)
+                    }
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50.dp))
+                            .border(1.dp, MoreRed, RoundedCornerShape(50.dp))
+                            .clickable { requestIgnoreBatteryOptimizations(batteryContext) }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Fix", fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                            color = MoreRed, maxLines = 1)
                     }
                 }
             }

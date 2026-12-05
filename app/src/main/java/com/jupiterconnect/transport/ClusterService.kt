@@ -858,8 +858,20 @@ class ClusterService : Service() {
                 ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "JupiterConnect::BleClusterSync")
                 ?.apply { setReferenceCounted(false) }
         }
-        // Renewing the timeout each keepalive makes the lock self-healing.
-        runCatching { wakeLock?.acquire(300_000L) }
+        // Held indefinitely while linked/driving (released on disconnect,
+        // reconnect-abort and destroy): a timed lock that lapses while the
+        // screen is off lets Doze freeze the keepalive loop mid-ride, which
+        // is the "disconnects when the screen is closed" failure.
+        runCatching { wakeLock?.acquire() }
+    }
+
+    /** Ask the system to rebind our notification listener if the OEM unbound it. */
+    private fun rebindNotificationListener() {
+        runCatching {
+            android.service.notification.NotificationListenerService.requestRebind(
+                android.content.ComponentName(
+                    this, com.jupiterconnect.nav.MapsNotificationListener::class.java))
+        }
     }
 
     private fun releaseWakeLock() {
@@ -898,6 +910,11 @@ class ClusterService : Service() {
                 startForegroundSafe(baseForegroundTypes())
             }
         }
+        // OxygenOS sometimes unbinds the notification listener after an app
+        // update or process kill, which silently stops BOTH call mirroring
+        // and navigation mirroring. Ask the system to rebind ours (a no-op
+        // when it is already bound or the user never granted access).
+        rebindNotificationListener()
         if (!hasBluetoothPermission()) return START_STICKY
         // Always handle the requested action HERE, in onStartCommand, which is
         // guaranteed to run after onCreate has set ClusterRepository.service.
@@ -2577,6 +2594,7 @@ class ClusterService : Service() {
                     }
                 }
             }
+            rebindNotificationListener()
             startKeepalive()
             startNavigationBridge()
             startTrafficBridge()
@@ -2695,6 +2713,19 @@ class ClusterService : Service() {
         if (keepaliveJob?.isActive == true) return
         keepaliveJob = scope.launch {
             while (isActive) {
+                // Silent link death (link frozen by the OEM while the screen
+                // was off, cluster powered down without a GATT callback):
+                // no frames for 30s while "connected" means force a redial
+                // instead of showing a stale Connected state forever.
+                val staleNow = System.currentTimeMillis()
+                if (connectionEstablished && lastFrameAtMs > 0L &&
+                    staleNow - lastFrameAtMs > 30_000L
+                ) {
+                    FrameLog.note(
+                        "FRAME STALE ${(staleNow - lastFrameAtMs) / 1000}s - forcing reconnect")
+                    recoverStalledConnect()
+                    break
+                }
                 // Ambient temperature for the dash is fetched independently of
                 // the traffic-screen toggle, so the readout still works when
                 // those screens are off. Failures keep the previous value.

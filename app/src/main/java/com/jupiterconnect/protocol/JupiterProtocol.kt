@@ -31,8 +31,19 @@ fun decodeFrame(raw: ByteArray, current: Telemetry): Telemetry? {
             base.copy(
                 speedKmh = u8(raw[2]),
                 odometerKm = u24(raw, 3) / 10.0,
-                // 125-family uses the low nibble of byte 6 for fuel bars.
-                fuelBars = u8(raw[6]) and 0x0F,
+                // 125-family uses the low nibble of byte 6 for the fuel level
+                // (0..6). Displayed segments follow TVS Connect's mapping
+                // (U507DataParser/ImageUtils: level 6 -> ic_fuel_5): the
+                // cluster lights one fewer segment than the level, so a full
+                // tank shows 5 of 6 segments with the top F segment dark.
+                fuelBars = when (u8(raw[6]) and 0x0F) {
+                    0 -> 0
+                    1, 2 -> 1
+                    3 -> 2
+                    4 -> 3
+                    5 -> 4
+                    else -> 5
+                },
                 rpm = u16(raw, 17),
                 averageSpeedKmh = u8(raw[7]),
                 powerMode = u8(raw[8]) == 1, // 0 = Economy, 1 = Power

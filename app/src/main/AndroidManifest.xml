@@ -67,6 +67,7 @@
         <service
             android:name=".transport.ClusterService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="connectedDevice|microphone|location" />
 
         <receiver

@@ -10,7 +10,7 @@
     <!-- rear wheel -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#E60028"
+        android:strokeColor="#EB0028"
         android:strokeWidth="1.7"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
@@ -18,7 +18,7 @@
     <!-- front wheel -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#E60028"
+        android:strokeColor="#EB0028"
         android:strokeWidth="1.7"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
@@ -26,7 +26,7 @@
     <!-- deck: rear hub up to the step-through, across to the front hub -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#E60028"
+        android:strokeColor="#EB0028"
         android:strokeWidth="1.7"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
@@ -34,7 +34,7 @@
     <!-- seat -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#E60028"
+        android:strokeColor="#EB0028"
         android:strokeWidth="1.7"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
@@ -42,7 +42,7 @@
     <!-- steering column + handlebar -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#E60028"
+        android:strokeColor="#EB0028"
         android:strokeWidth="1.7"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"

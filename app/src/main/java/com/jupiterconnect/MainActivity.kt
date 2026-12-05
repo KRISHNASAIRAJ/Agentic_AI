@@ -282,9 +282,24 @@ fun JupiterApp() {
         }
     }
 
+    // A Scan tap that had to ask for permissions first resumes scanning as
+    // soon as the grant lands, instead of leaving an empty device sheet.
+    var resumeScanAfterPermission by remember { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { startServiceIfReady() }
+    ) {
+        startServiceIfReady()
+        if (resumeScanAfterPermission) {
+            resumeScanAfterPermission = false
+            if (permStatus.bleReady &&
+                bluetoothReady("scan for your cluster", thenScan = true)
+            ) {
+                com.jupiterconnect.transport.ClusterService.forceNextScan = true
+                ClusterRepository.startService(
+                    context, com.jupiterconnect.transport.ClusterService.ACTION_SCAN)
+            }
+        }
+    }
 
     // Scan must work from any screen: it re-checks permissions AND the real
     // adapter state, starts the BLE service if it is not running yet, and only
@@ -296,6 +311,7 @@ fun JupiterApp() {
         com.jupiterconnect.transport.ClusterService.forceNextScan = true
         permStatus = currentStatus()
         if (!permStatus.bleReady) {
+            resumeScanAfterPermission = true
             launcher.launch(permissions)
             return
         }
