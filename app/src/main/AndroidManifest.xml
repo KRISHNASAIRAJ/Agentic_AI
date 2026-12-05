@@ -107,4 +107,11 @@
         </service>
     </application>
 
+    <!-- Package visibility (Android 11+): without this, getLaunchIntentForPackage
+         returns null for the nav apps and their Ride-screen buttons stay hidden. -->
+    <queries>
+        <package android:name="com.google.android.apps.maps" />
+        <package android:name="com.mmi.maps" />
+    </queries>
+
 </manifest>

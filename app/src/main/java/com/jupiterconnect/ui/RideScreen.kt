@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeviceThermostat
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LocalGasStation
+import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Navigation
@@ -168,6 +169,7 @@ private fun RideScreenBody(
             SpeedGauge(
                 speedKmh = telemetry.speedKmh,
                 live = live,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
         RideEnter(2) {
@@ -175,7 +177,7 @@ private fun RideScreenBody(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     MetricTile(
                         icon = Icons.Rounded.LocalGasStation, label = "FUEL",
-                        value = "$fuelBars / 6", unit = null,
+                        value = "$fuelBars", unit = "/ 6",
                         warning = false, live = telemetry.connected,
                         caption = staleCaption, modifier = Modifier.weight(1f),
                     ) {
@@ -587,11 +589,15 @@ fun TripStrip(odometerKm: Double, tripKm: Double, topSpeedKmh: Int, modifier: Mo
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TripColumn("ODOMETER", "%.1f".format(odometerKm), "km", Modifier.weight(1f))
+            TripColumn(
+                "ODOMETER",
+                if (odometerKm >= 1000) "%.0f".format(odometerKm) else "%.1f".format(odometerKm),
+                "km", Modifier.weight(1f),
+            )
             Box(Modifier.width(1.dp).height(36.dp).background(RideBorder))
-            TripColumn("TRIP (APP)", "%.2f".format(tripKm), "km", Modifier.weight(1f))
+            TripColumn("TRIP", "%.1f".format(tripKm), "km", Modifier.weight(1f))
             Box(Modifier.width(1.dp).height(36.dp).background(RideBorder))
-            TripColumn("TOP SPEED", "$topSpeedKmh", "km/h", Modifier.weight(1f))
+            TripColumn("TOP", "$topSpeedKmh", "km/h", Modifier.weight(1f))
         }
     }
 }
@@ -631,7 +637,7 @@ fun LoadBars(throttle: Int, engineLoad: Int, live: Boolean, modifier: Modifier =
 private fun LoadRow(label: String, percent: Int, live: Boolean) {
     val fraction = if (live) (percent / 100f).coerceIn(0f, 1f) else 0f
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, fontSize = 12.sp, color = RideGrey)
+        Text(label.uppercase(), fontSize = 11.sp, letterSpacing = 1.sp, color = RideGrey)
         Spacer(Modifier.weight(1f))
         Text(
             if (live) "$percent%" else "--",
@@ -718,8 +724,21 @@ fun DiagnosticsSection(telemetry: Telemetry, modifier: Modifier = Modifier) {
                 },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("DIAGNOSTICS", fontSize = 11.sp, letterSpacing = 1.sp, color = RideGrey)
-            Spacer(Modifier.weight(1f))
+            Box(
+                Modifier.size(34.dp).clip(CircleShape).background(RideChipBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.MonitorHeart, "Diagnostics",
+                    Modifier.size(17.dp), RideGrey)
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Diagnostics", fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                    color = Color.White, maxLines = 1)
+                Text("Intake temp, ISS, switch, service due", fontSize = 12.sp,
+                    color = RideGrey, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
             Icon(
                 Icons.Rounded.ExpandMore,
                 if (expanded) "Hide diagnostics" else "Show diagnostics",
