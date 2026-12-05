@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.jupiterconnect.session.FuelFill
 import com.jupiterconnect.session.Ride
 import com.jupiterconnect.session.RideAnalytics
+import com.jupiterconnect.session.RideCommentaryEngine
 import com.jupiterconnect.session.RideStore
 import com.jupiterconnect.session.SERVICE_INTERVAL_KM
 import com.jupiterconnect.session.nextServiceFromRecords
@@ -107,6 +108,13 @@ fun StatsSection(rides: List<Ride>, fills: List<FuelFill>) {
     }
     val anomalies by ClusterRepository.anomalyNotes.collectAsState()
     val flags = anomalies.lines().filter { it.isNotBlank() }
+    val coachOn by ClusterRepository.coachComments.collectAsState()
+    val overLimit by ClusterRepository.highSpeedAlertSpeed.collectAsState()
+    val fillCoach = remember(fills, rides, coachOn, overLimit) {
+        if (!coachOn) null else fills
+            .maxWithOrNull(compareBy<FuelFill> { it.dateIst }.thenBy { it.no })
+            ?.let { RideCommentaryEngine.forFill(it, fills, rides, overLimit) }
+    }
 
     val kmLeft = nextService.kmLeft ?: advice.suggestedKm
     val serviceInterval = when {
@@ -121,7 +129,12 @@ fun StatsSection(rides: List<Ride>, fills: List<FuelFill>) {
         StatEnter(0) {
             MileageCard(trend = trend, months = mileageMonths)
         }
-        StatEnter(1) {
+        if (fillCoach != null) {
+            StatEnter(1) {
+                FillCoachCard(coach = fillCoach)
+            }
+        }
+        StatEnter(2) {
             EcoScoreCard(eco = eco)
         }
         Row(
@@ -313,6 +326,35 @@ fun MileageCard(
                     fontSize = 11.sp, color = StatRed)
             }
         }
+    }
+}
+
+/**
+ * Latest-fill coach verdict: mileage vs the rider's own band, what the
+ * rides since the previous fill explain, and price vs usual. Hidden when
+ * there is no usable fill data (engine returns null).
+ */
+@Composable
+fun FillCoachCard(
+    coach: RideCommentaryEngine.FillCommentary,
+    modifier: Modifier = Modifier,
+) {
+    StatCard(modifier) {
+        StatHeader(Icons.Rounded.LocalGasStation, "FILL COACH")
+        Spacer(Modifier.height(10.dp))
+        Text(coach.headline, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+            color = Color.White)
+        Spacer(Modifier.height(6.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            coach.lines.forEach { line ->
+                Text(line, fontSize = 12.sp, lineHeight = 16.sp, color = StatGrey)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "₹%.2f/L · ₹%.2f/km".format(coach.pricePerLitreRupees, coach.costPerKmRupees),
+            fontSize = 11.sp, color = StatGrey,
+        )
     }
 }
 

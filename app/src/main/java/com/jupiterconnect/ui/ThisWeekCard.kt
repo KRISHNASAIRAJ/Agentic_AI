@@ -59,6 +59,7 @@ private val WeekDayNames = listOf(
 fun ThisWeekCard(
     stats: WeeklyStats,
     modifier: Modifier = Modifier,
+    insight: String? = null,
     onClick: () -> Unit,
 ) {
     Column(
@@ -120,6 +121,16 @@ fun ThisWeekCard(
         // height (min-height from the caller), where weight spacers crash.
         Spacer(Modifier.height(12.dp))
         WeekBars(stats)
+        if (!insight.isNullOrBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                insight,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = WeekRed,
+                maxLines = 2,
+            )
+        }
     }
 }
 

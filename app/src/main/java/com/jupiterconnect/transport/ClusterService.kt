@@ -140,6 +140,7 @@ object ClusterRepository {
     private const val KEY_SPEED_ALERT_LIMIT = "high_speed_alert_limit"
     private const val KEY_DRIVING_MODE = "driving_mode"
     private const val KEY_AUTO_SYNC = "auto_sync"
+    private const val KEY_COACH_COMMENTS = "coach_comments"
     private var prefs: SharedPreferences? = null
     private var appContext: Context? = null
 
@@ -161,6 +162,7 @@ object ClusterRepository {
         instagramNotifications.value = prefs?.getBoolean(KEY_INSTAGRAM_NOTIFICATIONS, true) ?: true
         weatherNotifications.value = prefs?.getBoolean(KEY_WEATHER_NOTIFICATIONS, true) ?: true
         sportsNotifications.value = prefs?.getBoolean(KEY_SPORTS_NOTIFICATIONS, true) ?: true
+        coachComments.value = prefs?.getBoolean(KEY_COACH_COMMENTS, true) ?: true
         FeatureVerification.init(context)
         riderName.value = prefs?.getString(KEY_RIDER_NAME, "Rider") ?: "Rider"
         riderNameEnabled.value = prefs?.getBoolean(KEY_RIDER_NAME_ON, true) ?: true
@@ -491,6 +493,8 @@ object ClusterRepository {
     val instagramNotifications = MutableStateFlow(true)
     val weatherNotifications = MutableStateFlow(true)
     val sportsNotifications = MutableStateFlow(true)
+    /** AI coach comments on ride cards and the latest fuel fill (local templates). */
+    val coachComments = MutableStateFlow(true)
 
     fun setClusterDnd(enabled: Boolean) {
         clusterDnd.value = enabled
@@ -515,6 +519,11 @@ object ClusterRepository {
     fun setSportsNotifications(enabled: Boolean) {
         sportsNotifications.value = enabled
         prefs?.edit()?.putBoolean(KEY_SPORTS_NOTIFICATIONS, enabled)?.apply()
+    }
+
+    fun setCoachComments(enabled: Boolean) {
+        coachComments.value = enabled
+        prefs?.edit()?.putBoolean(KEY_COACH_COMMENTS, enabled)?.apply()
     }
 
     /** Persist the rider's last choice so it survives a killed service. */
@@ -1583,7 +1592,7 @@ class ClusterService : Service() {
         checkSpeedAlert(t)
         // Speed fusion was removed: the cluster's own speed is authoritative,
         // and the GPS-derived estimate never updated reliably on the bike.
-        RideStore.onFrame(t, primary)
+        RideStore.onFrame(t, primary, ClusterRepository.highSpeedAlertSpeed.value)
         // Back up a new odometer reading as soon as it arrives instead of
         // waiting for the next five-minute sync pass (or an app open).
         if (t.odometerKm > 0 && t.odometerKm != lastSeenOdoKm) {

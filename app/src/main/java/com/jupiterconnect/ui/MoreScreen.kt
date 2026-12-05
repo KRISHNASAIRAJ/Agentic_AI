@@ -72,6 +72,7 @@ import androidx.compose.material.icons.rounded.SentimentSatisfied
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Traffic
+import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.AlertDialog
@@ -1046,6 +1047,7 @@ private fun NotificationsSubScreen(
     val weather by ClusterRepository.weatherNotifications.collectAsState()
     val sports by ClusterRepository.sportsNotifications.collectAsState()
     val trafficEnabled by ClusterRepository.trafficEnabled.collectAsState()
+    val coachOn by ClusterRepository.coachComments.collectAsState()
     val othersEnabled = !dnd
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("CLUSTER", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
@@ -1079,6 +1081,10 @@ private fun NotificationsSubScreen(
             SettingsDivider()
             SettingsSwitchRow(Icons.Rounded.EmojiEvents, "Sports", null,
                 sports, othersEnabled) { ClusterRepository.setSportsNotifications(it) }
+            SettingsDivider()
+            SettingsSwitchRow(Icons.Rounded.TwoWheeler, "Ride coach comments",
+                "Tips on ride cards and the latest fuel fill",
+                coachOn, othersEnabled) { ClusterRepository.setCoachComments(it) }
         }
     }
 }

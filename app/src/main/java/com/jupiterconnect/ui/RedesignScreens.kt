@@ -124,6 +124,7 @@ import com.jupiterconnect.session.CloudGarageStore
 import com.jupiterconnect.session.FuelLogStore
 import com.jupiterconnect.session.Ride
 import com.jupiterconnect.session.RideAnalytics
+import com.jupiterconnect.session.RideCommentaryEngine
 import com.jupiterconnect.session.nextServiceFromRecords
 import com.jupiterconnect.session.RideStore
 import com.jupiterconnect.session.ServiceIssue
@@ -599,9 +600,16 @@ fun HomeScreenV2(
                 // THIS WEEK replaces the old LIVE SPEED card (same 161dp slot);
                 // the full live graph now lives on the Ride screen.
                 val weeklyStats by RideStore.weeklyStats.collectAsState()
+                val homeRides by RideStore.rides.collectAsState()
+                val coachOn by ClusterRepository.coachComments.collectAsState()
+                val weekInsight = remember(homeRides, coachOn) {
+                    if (coachOn) RideCommentaryEngine.weeklyInsight(
+                        homeRides, System.currentTimeMillis()) else null
+                }
                 ThisWeekCard(
                     stats = weeklyStats,
                     modifier = Modifier.heightIn(min = 182.dp),
+                    insight = weekInsight,
                     onClick = { onTab(2) },
                 )
                 Box(Modifier.heightIn(min = 182.dp).clip(RoundedCornerShape(JupiterMetrics.Card))
@@ -869,6 +877,13 @@ fun RidesScreenV2(
     val fills by FuelLogStore.fills.collectAsState()
     val fuelMonths = remember(fills) { FuelLogStore.monthly() }
     val lastOdo by RideStore.lastReading.collectAsState()
+    val coachOn by ClusterRepository.coachComments.collectAsState()
+    val overLimit by ClusterRepository.highSpeedAlertSpeed.collectAsState()
+    val latestFuelPrice = remember(fills) {
+        fills.filter { it.liters > 0 }
+            .maxWithOrNull(compareBy<com.jupiterconnect.session.FuelFill> { it.dateIst }.thenBy { it.no })
+            ?.let { (it.amountPaise / 100.0) / it.liters }
+    }
     var expandedId by remember { mutableStateOf(initialExpandedRideId) }
     // A widget tap sets the target after first composition, so react to it.
     LaunchedEffect(initialExpandedRideId) {
@@ -1012,10 +1027,22 @@ fun RidesScreenV2(
                         Text("MILEAGE ${r.tripMileageKmpl} km/L", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
                     }
                 }
+                val coach = if (coachOn) {
+                    RideCommentaryEngine.forRide(r, rides, overLimit, latestFuelPrice)
+                } else null
+                if (coach != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("COACH · ${coach.snippet}", fontSize = 12.sp,
+                        color = JupiterColors.Accent, maxLines = 2)
+                }
                 if (expanded) {
                     Spacer(Modifier.height(12.dp))
                     Text("Idle ${r.idleMin} min · Max ${r.topSpeedKmh} km/h",
                         fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+                    if (coach != null) {
+                        Spacer(Modifier.height(12.dp))
+                        RideCoachBlock(coach)
+                    }
                     Spacer(Modifier.height(12.dp))
                     val samples = r.speedSamples
                     val thr = r.throttleSamples
@@ -1060,9 +1087,44 @@ fun RidesScreenV2(
     }
 }
 
+/**
+ * Expanded coach commentary for one ride: headline, evidence bullets, and
+ * the single focus tip for the next ride. Null-safe items are simply omitted.
+ */
+@Composable
+private fun RideCoachBlock(coach: RideCommentaryEngine.RideCommentary) {
+    Label("COACH")
+    Spacer(Modifier.height(6.dp))
+    val scoreLine = "Eco ${coach.ecoScore}" +
+        if (coach.smoothScore != null) " · Smooth ${coach.smoothScore}" else ""
+    Text("${coach.headline} · $scoreLine", fontSize = 14.sp,
+        fontWeight = FontWeight.Medium, color = JupiterColors.OnSurface)
+    coach.bullets.forEach { bullet ->
+        Spacer(Modifier.height(4.dp))
+        Text("• $bullet", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+    }
+    if (coach.focusTip != null) {
+        Spacer(Modifier.height(6.dp))
+        Text("FOCUS · ${coach.focusTip}", fontSize = 12.sp,
+            color = JupiterColors.Accent)
+    }
+}
+
 /** One expandable ride card, shared by the Rides tab and the All rides screen. */
 @Composable
-private fun RideCard(r: Ride, expanded: Boolean, onToggle: () -> Unit) {
+private fun RideCard(
+    r: Ride,
+    expanded: Boolean,
+    historyDesc: List<Ride> = emptyList(),
+    overspeedLimitKmh: Int = 60,
+    coachOn: Boolean = true,
+    fuelPricePerLitreRupees: Double? = null,
+    onToggle: () -> Unit,
+) {
+    val coach = remember(r, historyDesc, overspeedLimitKmh, coachOn, fuelPricePerLitreRupees) {
+        if (coachOn) RideCommentaryEngine.forRide(
+            r, historyDesc, overspeedLimitKmh, fuelPricePerLitreRupees) else null
+    }
     RedCard(modifier = Modifier.clickable { onToggle() }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             ScooterBadge("Ride")
@@ -1087,11 +1149,20 @@ private fun RideCard(r: Ride, expanded: Boolean, onToggle: () -> Unit) {
                     color = JupiterColors.OnSurfaceVariant)
             }
         }
+        if (coach != null) {
+            Spacer(Modifier.height(8.dp))
+            Text("COACH · ${coach.snippet}", fontSize = 12.sp,
+                color = JupiterColors.Accent, maxLines = 2)
+        }
         if (expanded) {
             Spacer(Modifier.height(12.dp))
             val eco = RideAnalytics.ecoScore(r)
             Text("Idle ${r.idleMin} min · Eco ${eco.score}/100",
                 fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+            if (coach != null) {
+                Spacer(Modifier.height(12.dp))
+                RideCoachBlock(coach)
+            }
             Spacer(Modifier.height(12.dp))
             val samples = r.speedSamples
             val thr = r.throttleSamples
@@ -1132,6 +1203,14 @@ private fun RideCard(r: Ride, expanded: Boolean, onToggle: () -> Unit) {
 @Composable
 fun AllRidesScreen(rides: List<Ride>, onBack: () -> Unit) {
     var expandedId by remember { mutableStateOf<Long?>(null) }
+    val coachOn by ClusterRepository.coachComments.collectAsState()
+    val overLimit by ClusterRepository.highSpeedAlertSpeed.collectAsState()
+    val fills by FuelLogStore.fills.collectAsState()
+    val latestFuelPrice = remember(fills) {
+        fills.filter { it.liters > 0 }
+            .maxWithOrNull(compareBy<com.jupiterconnect.session.FuelFill> { it.dateIst }.thenBy { it.no })
+            ?.let { (it.amountPaise / 100.0) / it.liters }
+    }
     Box(Modifier.fillMaxSize().background(JupiterColors.Surface)) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
@@ -1156,7 +1235,13 @@ fun AllRidesScreen(rides: List<Ride>, onBack: () -> Unit) {
                     fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
                 rides.forEach { r ->
                     Spacer(Modifier.height(10.dp))
-                    RideCard(r, expandedId == r.startedAt) {
+                    RideCard(
+                        r, expandedId == r.startedAt,
+                        historyDesc = rides,
+                        overspeedLimitKmh = overLimit,
+                        coachOn = coachOn,
+                        fuelPricePerLitreRupees = latestFuelPrice,
+                    ) {
                         expandedId = if (expandedId == r.startedAt) null else r.startedAt
                     }
                 }

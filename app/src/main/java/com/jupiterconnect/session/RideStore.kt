@@ -39,6 +39,24 @@ data class Ride(
      * mileage figure in that case rather than showing a misleading 0.
      */
     val tripMileageKmpl: Int = 0,
+    /**
+     * Coach counters accumulated live in RideStore.onFrame (local-only, like
+     * tripMileageKmpl; 0 on cloud-restored/legacy rides, where the commentary
+     * engine derives equivalents from the speed/throttle samples instead).
+     */
+    /** Ms spent above the rider's overspeed limit at ride time. */
+    val overspeedMs: Long = 0L,
+    /** Highest speed above that limit, km/h (0 when never above). */
+    val overspeedMaxKmh: Int = 0,
+    /** Sharp decelerations with throttle (nearly) closed. */
+    val harshBrakeCount: Int = 0,
+    /** Sharp accelerations under strong throttle from low speed. */
+    val harshAccelCount: Int = 0,
+    /** Ms ridden in Eco mode / Power mode (cluster powerMode byte). */
+    val ecoModeMs: Long = 0L,
+    val powerModeMs: Long = 0L,
+    /** Ms of strong throttle while the engine was still below 57°C. */
+    val coldHeavyThrottleMs: Long = 0L,
 ) {
     val dateLabel: String
         get() {
@@ -385,6 +403,19 @@ object RideStore {
      */
     private var rideFuelLitres = 0.0
     private var rideFuelDistanceKm = 0.0
+    // Coach counters (see Ride fields). Harsh events need a previous primary
+    // speed and a cooldown so one manoeuvre is counted once, not per frame.
+    private var rideOverspeedMs = 0L
+    private var rideOverspeedMaxKmh = 0
+    private var rideHarshBrakeCount = 0
+    private var rideHarshAccelCount = 0
+    private var rideEcoModeMs = 0L
+    private var ridePowerModeMs = 0L
+    private var rideColdHeavyMs = 0L
+    private var lastEventSpeedKmh = -1
+    private var lastEventAtMs = 0L
+    private var lastHarshBrakeAtMs = 0L
+    private var lastHarshAccelAtMs = 0L
     private val rideSpeeds = mutableListOf<Int>()
     private val rideThrottles = mutableListOf<Int>()
     private var lastSampleAtMs = 0L
@@ -594,6 +625,17 @@ object RideStore {
         rideTripMileageKmpl = 0
         rideFuelLitres = 0.0
         rideFuelDistanceKm = 0.0
+        rideOverspeedMs = 0L
+        rideOverspeedMaxKmh = 0
+        rideHarshBrakeCount = 0
+        rideHarshAccelCount = 0
+        rideEcoModeMs = 0L
+        ridePowerModeMs = 0L
+        rideColdHeavyMs = 0L
+        lastEventSpeedKmh = -1
+        lastEventAtMs = 0L
+        lastHarshBrakeAtMs = 0L
+        lastHarshAccelAtMs = 0L
         active = true
     }
 
@@ -602,7 +644,7 @@ object RideStore {
      * true only for the 0x10 speedometer frame - the only frame that advances
      * the ride clock, so multiple frame types cannot double-count time.
      */
-    fun onFrame(t: Telemetry, primary: Boolean = true) {
+    fun onFrame(t: Telemetry, primary: Boolean = true, overspeedLimitKmh: Int = 0) {
         val p = prefs ?: return
         if (t.odometerKm > 0) {
             val reading = _lastReading.value.copy(
@@ -741,6 +783,47 @@ object RideStore {
                     bandMs[idx] += dt
                     if (t.speedKmh <= 1) idleMs += dt
                 }
+                // Coach counters: overspeed vs the rider's own limit, Eco/Power
+                // split, strong throttle while cold, and harsh brake/accel
+                // events from primary-frame speed deltas (3s cooldown each so
+                // one manoeuvre counts once). All feed RideCommentaryEngine.
+                if (lastPrimaryAtMs > 0) {
+                    val coachDt = (now - lastPrimaryAtMs).coerceIn(0L, 2_000L)
+                    if (overspeedLimitKmh in 40..80 && t.speedKmh > overspeedLimitKmh) {
+                        rideOverspeedMs += coachDt
+                        if (t.speedKmh > rideOverspeedMaxKmh) {
+                            rideOverspeedMaxKmh = t.speedKmh
+                        }
+                    }
+                    if (t.ignitionOn) {
+                        if (t.powerMode) ridePowerModeMs += coachDt
+                        else rideEcoModeMs += coachDt
+                    }
+                    if (t.engineTempC in 1 until 57 && t.throttlePosition >= 60) {
+                        rideColdHeavyMs += coachDt
+                    }
+                    if (lastEventSpeedKmh >= 0 && lastEventAtMs > 0) {
+                        val evtDtMs = now - lastEventAtMs
+                        if (evtDtMs in 100L..2_500L) {
+                            val delta = t.speedKmh - lastEventSpeedKmh
+                            val rate = delta * 1000.0 / evtDtMs
+                            if (delta <= -12 && rate <= -10.0 &&
+                                t.throttlePosition <= 40 &&
+                                now - lastHarshBrakeAtMs >= 3_000L) {
+                                rideHarshBrakeCount++
+                                lastHarshBrakeAtMs = now
+                            }
+                            if (delta >= 12 && rate >= 10.0 &&
+                                t.throttlePosition >= 50 &&
+                                now - lastHarshAccelAtMs >= 3_000L) {
+                                rideHarshAccelCount++
+                                lastHarshAccelAtMs = now
+                            }
+                        }
+                    }
+                }
+                lastEventSpeedKmh = t.speedKmh
+                lastEventAtMs = now
                 lastPrimaryAtMs = now
             }
         }
@@ -787,6 +870,15 @@ object RideStore {
         rideTripMileageKmpl = 0
         rideFuelLitres = 0.0
         rideFuelDistanceKm = 0.0
+        rideOverspeedMs = 0L
+        rideOverspeedMaxKmh = 0
+        rideHarshBrakeCount = 0
+        rideHarshAccelCount = 0
+        rideEcoModeMs = 0L
+        ridePowerModeMs = 0L
+        rideColdHeavyMs = 0L
+        lastEventSpeedKmh = -1
+        lastEventAtMs = 0L
         active = false
     }
 
@@ -829,6 +921,13 @@ object RideStore {
             } else {
                 rideTripMileageKmpl
             },
+            overspeedMs = rideOverspeedMs,
+            overspeedMaxKmh = rideOverspeedMaxKmh,
+            harshBrakeCount = rideHarshBrakeCount,
+            harshAccelCount = rideHarshAccelCount,
+            ecoModeMs = rideEcoModeMs,
+            powerModeMs = ridePowerModeMs,
+            coldHeavyThrottleMs = rideColdHeavyMs,
         )
         // A ride finalised from saved/imported data can carry a higher top than
         // this session saw live; keep the all-time best in step with the Rides tab.
@@ -980,6 +1079,10 @@ object RideStore {
             r.bandMs[0], r.bandMs[1], r.bandMs[2], r.bandMs[3],
             r.idleMs, r.maxRpm.toLong(), r.mapsEtaMinutes.toLong(),
             r.tripMileageKmpl.toLong(),
+            // Coach counters (fields 14..20 in the 21-field format).
+            r.overspeedMs, r.overspeedMaxKmh.toLong(), r.harshBrakeCount.toLong(),
+            r.harshAccelCount.toLong(), r.ecoModeMs, r.powerModeMs,
+            r.coldHeavyThrottleMs,
         ).joinToString(",")
     }
 
@@ -989,6 +1092,29 @@ object RideStore {
             val f = part.split(",")
             runCatching {
                 when {
+                    // 21-field format: 14-field base + coach counters at 14..20.
+                    // Must precede the legacy >=16 branch, whose indices differ.
+                    f.size >= 21 -> Ride(
+                        startedAt = f[0].toLong(),
+                        endedAt = f[1].toLong(),
+                        distanceKm = f[2].toLong() / 100.0,
+                        avgSpeedKmh = f[3].toLong() / 10.0,
+                        topSpeedKmh = f[4].toInt(),
+                        durationMin = f[5].toLong(),
+                        bandMs = longArrayOf(
+                            f[6].toLong(), f[7].toLong(), f[8].toLong(), f[9].toLong()),
+                        idleMs = f[10].toLong(),
+                        maxRpm = f[11].toInt(),
+                        mapsEtaMinutes = f[12].toInt(),
+                        tripMileageKmpl = f[13].toInt(),
+                        overspeedMs = f[14].toLong(),
+                        overspeedMaxKmh = f[15].toInt(),
+                        harshBrakeCount = f[16].toInt(),
+                        harshAccelCount = f[17].toInt(),
+                        ecoModeMs = f[18].toLong(),
+                        powerModeMs = f[19].toLong(),
+                        coldHeavyThrottleMs = f[20].toLong(),
+                    )
                     // Legacy 16-field format: 11=ISS, 12/13=fuel bars, 14=maxRpm, 15=ETA.
                     f.size >= 16 -> Ride(
                         startedAt = f[0].toLong(),
