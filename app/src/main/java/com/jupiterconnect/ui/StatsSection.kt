@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -122,12 +124,15 @@ fun StatsSection(rides: List<Ride>, fills: List<FuelFill>) {
         StatEnter(1) {
             EcoScoreCard(eco = eco)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatEnter(2, Modifier.weight(1f)) {
+        Row(
+            Modifier.height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            StatEnter(2, Modifier.weight(1f).fillMaxHeight()) {
                 ServiceCard(kmLeft = kmLeft, intervalKm = serviceInterval,
                     modifier = Modifier.fillMaxSize())
             }
-            StatEnter(3, Modifier.weight(1f)) {
+            StatEnter(3, Modifier.weight(1f).fillMaxHeight()) {
                 ChecksCard(flags = flags, modifier = Modifier.fillMaxSize())
             }
         }
@@ -168,12 +173,12 @@ private fun StatCard(
             .clip(RoundedCornerShape(22.dp))
             .background(StatBg)
             .border(0.5.dp, StatBorder, RoundedCornerShape(22.dp))
-            .padding(14.dp),
+            .padding(16.dp),
         content = content,
     )
 }
 
-/** 26dp circle badge carrying a 15dp icon; red-on-dark-red by default. */
+/** 32dp circle badge carrying an 18dp icon; red-on-dark-red by default. */
 @Composable
 fun StatBadge(
     icon: ImageVector,
@@ -183,10 +188,10 @@ fun StatBadge(
     tint: Color = StatRed,
 ) {
     Box(
-        modifier.size(26.dp).clip(CircleShape).background(badgeColor),
+        modifier.size(32.dp).clip(CircleShape).background(badgeColor),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription, Modifier.size(15.dp), tint)
+        Icon(icon, contentDescription, Modifier.size(18.dp), tint)
     }
 }
 
@@ -277,7 +282,7 @@ fun MileageCard(
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
                 if (trend != null) "%.1f".format(trend.ewma) else "--",
-                fontSize = 34.sp, fontWeight = FontWeight.Medium,
+                fontSize = 40.sp, fontWeight = FontWeight.Medium,
                 color = if (trend != null) Color.White else StatGrey,
                 maxLines = 1, softWrap = false,
             )
@@ -344,7 +349,7 @@ private fun EcoRing(score: Int?) {
     }
     Box(
         Modifier
-            .size(92.dp)
+            .size(104.dp)
             .semantics {
                 contentDescription =
                     if (score != null) "Eco score $score of 100" else "Eco score unavailable"
@@ -365,7 +370,7 @@ private fun EcoRing(score: Int?) {
         }
         Text(
             score?.toString() ?: "--",
-            fontSize = 24.sp, fontWeight = FontWeight.Medium,
+            fontSize = 30.sp, fontWeight = FontWeight.Medium,
             color = if (score != null) Color.White else StatGrey,
         )
     }
@@ -378,15 +383,16 @@ private fun EcoChip(icon: ImageVector, label: String, value: String) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(StatChipBg)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, "$label icon", Modifier.size(16.dp), StatRed)
+        Icon(icon, "$label icon", Modifier.size(18.dp), StatRed)
+        Spacer(Modifier.width(10.dp))
+        Text(label, Modifier.weight(1f), fontSize = 13.sp, color = StatGrey,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f)) {
-            Text(label, fontSize = 11.sp, color = StatGrey, maxLines = 1)
-            Text(value, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color.White)
-        }
+        Text(value, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color.White,
+            maxLines = 1, softWrap = false)
     }
 }
 
@@ -398,6 +404,12 @@ fun ServiceCard(kmLeft: Int?, intervalKm: Int, modifier: Modifier = Modifier) {
         kmLeft < 500 -> StatAmber
         else -> Color.White
     }
+    // The bar itself stays red in the normal range (only the number is white).
+    val barAccent = when {
+        kmLeft == null -> StatGrey
+        kmLeft < 500 -> accent
+        else -> StatRed
+    }
     val fraction = if (kmLeft != null && intervalKm > 0) {
         (kmLeft.toFloat() / intervalKm).coerceIn(0f, 1f)
     } else 0f
@@ -407,7 +419,7 @@ fun ServiceCard(kmLeft: Int?, intervalKm: Int, modifier: Modifier = Modifier) {
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
                 kmLeft?.toString() ?: "--",
-                fontSize = 28.sp, fontWeight = FontWeight.Medium, color = accent,
+                fontSize = 32.sp, fontWeight = FontWeight.Medium, color = accent,
                 maxLines = 1, softWrap = false,
             )
             Spacer(Modifier.width(4.dp))
@@ -433,7 +445,7 @@ fun ServiceCard(kmLeft: Int?, intervalKm: Int, modifier: Modifier = Modifier) {
                         .fillMaxWidth(fraction)
                         .height(6.dp)
                         .clip(RoundedCornerShape(3.dp))
-                        .background(accent),
+                        .background(barAccent),
                 )
             }
         }
@@ -449,8 +461,8 @@ fun ChecksCard(flags: List<String>, modifier: Modifier = Modifier) {
                 badgeColor = StatChipBg, tint = Color.White,
             )
             Spacer(Modifier.height(12.dp))
-            Text("All clear", fontSize = 20.sp, fontWeight = FontWeight.Medium,
-                color = Color.White)
+            Text("All clear", fontSize = 24.sp, fontWeight = FontWeight.Medium,
+                color = Color.White, maxLines = 1)
             Spacer(Modifier.height(4.dp))
             Text("No battery or temp flags", fontSize = 12.sp, color = StatGrey)
         } else {
@@ -479,7 +491,7 @@ fun EtaCard(factor: Double, sessions: Int, modifier: Modifier = Modifier) {
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     "%.2fx".format(factor),
-                    fontSize = 30.sp, fontWeight = FontWeight.Medium, color = Color.White,
+                    fontSize = 36.sp, fontWeight = FontWeight.Medium, color = Color.White,
                     maxLines = 1, softWrap = false,
                 )
                 Spacer(Modifier.width(4.dp))
@@ -494,9 +506,9 @@ fun EtaCard(factor: Double, sessions: Int, modifier: Modifier = Modifier) {
                     repeat(5) { i ->
                         Box(
                             Modifier
-                                .size(10.dp)
+                                .size(12.dp)
                                 .clip(CircleShape)
-                                .border(1.5.dp, StatRed, CircleShape)
+                                .border(2.dp, StatRed, CircleShape)
                                 .background(if (i < sessions) StatRed else Color.Transparent)
                                 .semantics {
                                     contentDescription =
