@@ -114,7 +114,9 @@ fun ThisWeekCard(
             Text("km", fontSize = 13.sp, color = WeekGrey,
                 modifier = Modifier.padding(bottom = 5.dp))
         }
-        Spacer(Modifier.weight(1f))
+        // Fixed gap, not weight: the card lives in a scroll column at auto
+        // height (min-height from the caller), where weight spacers crash.
+        Spacer(Modifier.height(12.dp))
         WeekBars(stats)
     }
 }

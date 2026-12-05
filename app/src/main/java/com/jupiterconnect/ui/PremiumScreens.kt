@@ -251,8 +251,6 @@ fun PremiumHomeScreen(
                 "%.1f".format(shownOdo), "km", "Odometer")
             PremiumStat(Modifier.weight(1f), Icons.Rounded.Speed,
                 "$liveTop", "km/h", "Top speed")
-            PremiumStat(Modifier.weight(1f), Icons.Rounded.Bolt,
-                "${telemetry.rpm}", "rpm", "Engine RPM")
         }
         Spacer(Modifier.height(14.dp))
 
@@ -519,8 +517,7 @@ fun PremiumNavigateScreen(
                 modifier = Modifier.weight(1f), accent = true)
             BigReadout("${telemetry.distanceToEmptyKm}", "km", "Range",
                 modifier = Modifier.weight(1f))
-            BigReadout("${telemetry.rpm}", "rpm", "Engine RPM",
-                modifier = Modifier.weight(1f))
+
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

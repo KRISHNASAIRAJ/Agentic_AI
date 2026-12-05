@@ -471,6 +471,7 @@ fun JupiterApp() {
                 onShowAllDevices = { showAllDevices = true },
                 onSync = { ClusterRepository.requestSyncNow() },
                 onTab = selectTab,
+                onRequestPermissions = { launcher.launch(permissions) },
             )
         }
         }

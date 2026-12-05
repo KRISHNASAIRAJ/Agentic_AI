@@ -85,12 +85,6 @@ private val RideChipBg = Color(0xFF1C1C22)
 /** Gauge full-scale; the cluster speedo tops out well below this. */
 const val GAUGE_MAX_KMH = 100
 
-/**
- * RPM bar full-scale. Mirrors the existing hard-RPM config
- * (`ColdStartTracker.HARD_RPM`, whose companion is private to that file).
- */
-private const val GAUGE_MAX_RPM = 6000
-
 @Composable
 fun RideScreenV2(
     telemetry: Telemetry,
@@ -173,7 +167,6 @@ private fun RideScreenBody(
         RideEnter(1) {
             SpeedGauge(
                 speedKmh = telemetry.speedKmh,
-                rpm = telemetry.rpm,
                 live = live,
             )
         }
@@ -453,16 +446,15 @@ private fun NavAppButton(
 private fun formatNavDistance(meters: Int): String =
     if (meters >= 1000) "%.1f km".format(meters / 1000.0) else "$meters m"
 
-/** 270° speed gauge (max [GAUGE_MAX_KMH]) with the RPM bar underneath. */
+/** 270° speed gauge (max [GAUGE_MAX_KMH]). RPM is collected but not shown. */
 @Composable
-fun SpeedGauge(speedKmh: Int, rpm: Int, live: Boolean, modifier: Modifier = Modifier) {
+fun SpeedGauge(speedKmh: Int, live: Boolean, modifier: Modifier = Modifier) {
     val target = if (live) (speedKmh / GAUGE_MAX_KMH.toFloat()).coerceIn(0f, 1f) else 0f
     val fraction by animateFloatAsState(
         targetValue = target,
         animationSpec = tween(300, easing = FastOutSlowInEasing),
         label = "speedGauge",
     )
-    val rpmFraction = if (live) (rpm / GAUGE_MAX_RPM.toFloat()).coerceIn(0f, 1f) else 0f
     RideCard(modifier) {
         Box(
             Modifier
@@ -497,41 +489,6 @@ fun SpeedGauge(speedKmh: Int, rpm: Int, live: Boolean, modifier: Modifier = Modi
                     maxLines = 1, softWrap = false,
                 )
                 Text("km/h", fontSize = 13.sp, color = RideGrey)
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("RPM", fontSize = 11.sp, letterSpacing = 1.sp, color = RideGrey)
-            Spacer(Modifier.weight(1f))
-            Text(
-                if (live) "$rpm" else "0",
-                style = TextStyle(
-                    fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                    fontFeatureSettings = "tnum",
-                ),
-                color = if (live) Color.White else RideGrey,
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(3.dp))
-                .background(RideBorder)
-                .semantics {
-                    contentDescription =
-                        if (live) "Engine speed $rpm rpm" else "Engine speed unavailable"
-                },
-        ) {
-            if (rpmFraction > 0f) {
-                Box(
-                    Modifier
-                        .fillMaxWidth(rpmFraction)
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(if (live) RideRed else RideGrey),
-                )
             }
         }
     }

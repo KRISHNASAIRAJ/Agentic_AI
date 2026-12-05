@@ -1,0 +1,1544 @@
+package com.jupiterconnect.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.BrightnessHigh
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.DoNotDisturbOn
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.Route
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.jupiterconnect.BuildConfig
+import com.jupiterconnect.ui.theme.JupiterColors
+import com.jupiterconnect.protocol.ScannedDevice
+import com.jupiterconnect.session.CloudGarageStore
+import com.jupiterconnect.session.RideStore
+import com.jupiterconnect.session.ServiceIssue
+import com.jupiterconnect.transport.ClusterRepository
+
+private val MoreBg = Color(0xFF121216)
+private val MoreBorder = Color(0xFF2A2A30)
+private val MoreGrey = Color(0xFF8A8A8A)
+private val MoreRed = Color(0xFFE60028)
+private val MoreRedTint = Color(0xFF2A1015)
+private val MoreChipBg = Color(0xFF1C1C22)
+
+private enum class MoreRoute {
+    Main, ClusterDisplay, Notifications, Overspeed, Greeting,
+    ServiceIssues, Permissions, CloudSync,
+}
+
+/**
+ * More tab: a short grouped menu (profile, cluster, quick toggles, settings
+ * rows, log out, version) with slide-in sub-screens. Every control keeps the
+ * state and logic it had in the old single-scroll layout; the existing cards
+ * moved wholesale into the sub-screens.
+ */
+@Composable
+fun MoreScreenV2(
+    devices: List<ScannedDevice>,
+    rememberedAddress: String?,
+    bluetoothOn: Boolean,
+    onEnableBluetooth: () -> Unit,
+    onScan: () -> Unit,
+    onConnect: (String) -> Unit,
+    onForget: () -> Unit,
+    notificationAccess: Boolean,
+    bleReady: Boolean,
+    contactsGranted: Boolean,
+    callLogGranted: Boolean,
+    phoneMirroring: Boolean,
+    onPhoneMirroring: (Boolean) -> Unit,
+    mirroring: Boolean,
+    onMirroring: (Boolean) -> Unit,
+    email: String?,
+    onNotificationAccess: () -> Unit,
+    onSignOut: () -> Unit,
+    onPickPhoto: () -> Unit,
+    onShowAllIssues: () -> Unit,
+    onShowAllDevices: () -> Unit,
+    onSync: () -> Unit,
+    onTab: (Int) -> Unit,
+    onRequestPermissions: () -> Unit = {},
+) {
+    var route by remember { mutableStateOf(MoreRoute.Main) }
+    BackHandler(enabled = route != MoreRoute.Main) { route = MoreRoute.Main }
+    JupiterShell("More", "DEVICES & SETTINGS", 4, onTab, {}) {
+        Spacer(Modifier.height(4.dp))
+        AnimatedContent(
+            targetState = route,
+            transitionSpec = {
+                val dir = if (targetState == MoreRoute.Main) -1 else 1
+                (slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { dir * it / 3 } +
+                    fadeIn(tween(220))) togetherWith
+                    (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -dir * it / 3 } +
+                        fadeOut(tween(220)))
+            },
+            label = "moreNav",
+        ) { current ->
+            when (current) {
+                MoreRoute.Main -> MoreMain(
+                    devices = devices,
+                    rememberedAddress = rememberedAddress,
+                    bluetoothOn = bluetoothOn,
+                    bleReady = bleReady,
+                    onEnableBluetooth = onEnableBluetooth,
+                    onScan = onScan,
+                    onConnect = onConnect,
+                    onForget = onForget,
+                    notificationAccess = notificationAccess,
+                    contactsGranted = contactsGranted,
+                    callLogGranted = callLogGranted,
+                    phoneMirroring = phoneMirroring,
+                    onPhoneMirroring = onPhoneMirroring,
+                    mirroring = mirroring,
+                    onMirroring = onMirroring,
+                    email = email,
+                    onSignOut = onSignOut,
+                    onRoute = { route = it },
+                )
+                MoreRoute.ClusterDisplay -> MoreSubScreen(
+                    "CLUSTER DISPLAY", "Display", { route = MoreRoute.Main }) {
+                    DisplaySubScreen()
+                }
+                MoreRoute.Notifications -> MoreSubScreen(
+                    "NOTIFICATIONS", "Notifications", { route = MoreRoute.Main }) {
+                    NotificationsSubScreen(phoneMirroring, onPhoneMirroring, mirroring, onMirroring)
+                }
+                MoreRoute.Overspeed -> MoreSubScreen(
+                    "OVERSPEED ALERT", "Speed alert", { route = MoreRoute.Main }) {
+                    SpeedAlertSubScreen()
+                }
+                MoreRoute.Greeting -> MoreSubScreen(
+                    "RIDER GREETING", "Rider greeting", { route = MoreRoute.Main }) {
+                    GreetingSubScreen(onPickPhoto)
+                }
+                MoreRoute.ServiceIssues -> MoreSubScreen(
+                    "SERVICE ISSUES", "Service issues", { route = MoreRoute.Main }) {
+                    ServiceIssuesSubScreen()
+                }
+                MoreRoute.Permissions -> MoreSubScreen(
+                    "PERMISSIONS", "Permissions", { route = MoreRoute.Main }) {
+                    PermissionsSubScreen(
+                        notificationAccess, bleReady, contactsGranted, callLogGranted,
+                        onNotificationAccess, onRequestPermissions, onEnableBluetooth,
+                    )
+                }
+                MoreRoute.CloudSync -> MoreSubScreen(
+                    "CLOUD SYNC", "Cloud sync", { route = MoreRoute.Main }) {
+                    CloudSyncSubScreen(onSync, email)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoreSubScreen(
+    kicker: String,
+    title: String,
+    onBack: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Column {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(MoreBg)
+                    .border(0.5.dp, MoreBorder, CircleShape)
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back",
+                    Modifier.size(18.dp), JupiterColors.OnSurface)
+            }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(kicker, fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey,
+                    maxLines = 1)
+                Spacer(Modifier.height(2.dp))
+                Text(title, fontSize = 22.sp, fontWeight = FontWeight.Medium,
+                    color = Color.White, maxLines = 1)
+            }
+            Spacer(Modifier.size(36.dp))
+        }
+        content()
+    }
+}
+
+/** Shared switch for the More screens: red when on, dark grey when off. */
+@Composable
+private fun MoreSwitch(
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+) {
+    androidx.compose.material3.Switch(
+        checked = checked,
+        onCheckedChange = onChange,
+        enabled = enabled,
+        colors = androidx.compose.material3.SwitchDefaults.colors(
+            checkedTrackColor = MoreRed,
+            checkedThumbColor = Color.White,
+            uncheckedTrackColor = MoreBorder,
+            uncheckedThumbColor = MoreGrey,
+            disabledCheckedTrackColor = MoreRed.copy(alpha = 0.38f),
+            disabledUncheckedTrackColor = MoreBorder.copy(alpha = 0.38f),
+        ),
+    )
+}
+
+/** 42dp pill button: filled red, or red outline with red text. */
+@Composable
+private fun MorePillButton(
+    label: String,
+    icon: ImageVector?,
+    filled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val fg = if (filled) Color.White else MoreRed
+    Row(
+        modifier
+            .height(42.dp)
+            .clip(RoundedCornerShape(50.dp))
+            .background(if (filled) MoreRed else Color.Transparent)
+            .then(if (!filled) Modifier.border(1.dp, MoreRed, RoundedCornerShape(50.dp)) else Modifier)
+            .clickable(onClick = onClick),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Icon(icon, "Open $label", Modifier.size(18.dp), fg)
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = fg, maxLines = 1)
+    }
+}
+
+/** Segmented chip: selected gets the red-tint fill with a 1dp red border. */
+@Composable
+private fun SegmentChip(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(50.dp))
+            .background(if (selected) MoreRedTint else MoreChipBg)
+            .border(1.dp, if (selected) MoreRed else MoreBorder, RoundedCornerShape(50.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+            color = if (selected) MoreRed else Color.White, maxLines = 1)
+    }
+}
+
+/** Settings row with a trailing switch (badged icon, title, grey subtitle). */
+@Composable
+private fun SettingsSwitchRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(34.dp).clip(CircleShape)
+                .background(if (enabled) MoreRedTint else MoreChipBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, "$title icon", Modifier.size(17.dp),
+                if (enabled) MoreRed else MoreGrey.copy(alpha = 0.38f))
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f).alpha(if (enabled) 1f else 0.38f)) {
+            Text(title, fontSize = 14.sp, color = Color.White, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            if (subtitle != null) {
+                Text(subtitle, fontSize = 12.sp, color = MoreGrey, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+            }
+        }
+        MoreSwitch(checked, onChange, enabled)
+    }
+}
+
+@Composable
+private fun MoreCard(
+    modifier: Modifier = Modifier,
+    padding: Dp = 14.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(22.dp))
+            .background(MoreBg)
+            .border(0.5.dp, MoreBorder, RoundedCornerShape(22.dp))
+            .padding(padding),
+        content = content,
+    )
+}
+
+@Composable
+private fun MoreMain(
+    devices: List<ScannedDevice>,
+    rememberedAddress: String?,
+    bluetoothOn: Boolean,
+    bleReady: Boolean,
+    onEnableBluetooth: () -> Unit,
+    onScan: () -> Unit,
+    onConnect: (String) -> Unit,
+    onForget: () -> Unit,
+    notificationAccess: Boolean,
+    contactsGranted: Boolean,
+    callLogGranted: Boolean,
+    phoneMirroring: Boolean,
+    onPhoneMirroring: (Boolean) -> Unit,
+    mirroring: Boolean,
+    onMirroring: (Boolean) -> Unit,
+    email: String?,
+    onSignOut: () -> Unit,
+    onRoute: (MoreRoute) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ProfileCard(email, onRoute)
+        ClusterCard(
+            devices, rememberedAddress, bluetoothOn, bleReady,
+            onEnableBluetooth, onScan, onConnect, onForget,
+        )
+        QuickToggles(phoneMirroring, onPhoneMirroring, mirroring, onMirroring)
+        SettingsListCard(
+            bleReady, notificationAccess, contactsGranted, callLogGranted, onRoute,
+        )
+        if (email != null) {
+            LogoutButton(onSignOut)
+        }
+        Text("Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            Modifier.fillMaxWidth().padding(top = 2.dp),
+            fontSize = 11.sp, color = MoreGrey, textAlign = TextAlign.Center,
+            maxLines = 1)
+    }
+}
+
+@Composable
+private fun ProfileCard(email: String?, onRoute: (MoreRoute) -> Unit) {
+    val riderName by ClusterRepository.riderName.collectAsState()
+    val syncLabel by CloudGarageStore.lastSyncLabel.collectAsState()
+    val initial = riderName.trim().firstOrNull()?.uppercase() ?: "R"
+    MoreCard(Modifier.fillMaxWidth().clickable { onRoute(MoreRoute.Greeting) }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).background(MoreRedTint),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(initial, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = MoreRed)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(riderName.ifBlank { "Rider" }, fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium, color = Color.White,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(email ?: "Not signed in", fontSize = 12.sp, color = MoreGrey,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.width(8.dp))
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50.dp))
+                    .background(MoreChipBg)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.CloudDone, "Cloud sync",
+                    Modifier.size(14.dp), MoreGrey)
+                Spacer(Modifier.width(4.dp))
+                Text(syncLabel, Modifier.widthIn(max = 110.dp), fontSize = 11.sp,
+                    color = MoreGrey, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ClusterCard(
+    devices: List<ScannedDevice>,
+    rememberedAddress: String?,
+    bluetoothOn: Boolean,
+    bleReady: Boolean,
+    onEnableBluetooth: () -> Unit,
+    onScan: () -> Unit,
+    onConnect: (String) -> Unit,
+    onForget: () -> Unit,
+) {
+    var connectResult by remember { mutableStateOf("") }
+    var showSheet by remember { mutableStateOf(false) }
+    val driving by ClusterRepository.drivingMode.collectAsState()
+    val visibleDevices = if (bluetoothOn) devices else emptyList()
+    fun connect(address: String?, name: String = "the bike") {
+        connectResult = when {
+            !bleReady -> "Grant Bluetooth permissions first (More → Settings)"
+            !bluetoothOn -> "Turn on Bluetooth first"
+            !driving -> "Turn on Driving mode (bike icon on Home) first"
+            address == null -> "No device remembered"
+            else -> {
+                onConnect(address)
+                "Connecting to $name..."
+            }
+        }
+    }
+    val deviceTitle = devices.firstOrNull { it.address == rememberedAddress }?.name
+        ?: rememberedAddress ?: "No device remembered"
+
+    MoreCard(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(34.dp).clip(CircleShape).background(MoreRedTint),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Bluetooth, "Bluetooth", Modifier.size(17.dp), MoreRed)
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("CLUSTER", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+                Text(deviceTitle, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                    color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Jupiter 125 · SmartXonnect BLE", fontSize = 12.sp, color = MoreGrey,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (!bluetoothOn) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MoreChipBg)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Bluetooth is off", Modifier.weight(1f), fontSize = 13.sp, color = MoreGrey)
+                Text("Turn on", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MoreRed,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50.dp))
+                        .clickable { onEnableBluetooth() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp))
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PrimaryButton("Reconnect", {
+                // Prefer the discovered cluster (TVSHD...) over a stale
+                // remembered TVSBT audio device.
+                val cluster = devices.firstOrNull { it.isCluster }
+                connect(cluster?.address ?: rememberedAddress,
+                    cluster?.name ?: "the bike")
+            }, Modifier.weight(1f))
+            SecondaryButton("Scan", {
+                onScan()
+                showSheet = true
+            }, Modifier.weight(1f))
+        }
+        if (connectResult.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(connectResult, fontSize = 11.sp, color = MoreGrey)
+        }
+        if (rememberedAddress != null) {
+            TextButton(onForget, Modifier.fillMaxWidth()) {
+                Text("Forget device", fontSize = 13.sp, color = MoreRed)
+            }
+        }
+    }
+
+    if (showSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSheet = false },
+            containerColor = MoreBg,
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Nearby devices", Modifier.weight(1f), fontSize = 17.sp,
+                        fontWeight = FontWeight.Medium, color = Color.White)
+                    Text("${visibleDevices.size} found", fontSize = 12.sp, color = MoreGrey)
+                }
+                Spacer(Modifier.height(12.dp))
+                if (visibleDevices.isEmpty()) {
+                    Text(
+                        if (bluetoothOn) "No devices found. Scan again from the Cluster card."
+                        else "Bluetooth is off - turn it on to scan.",
+                        fontSize = 13.sp, color = MoreGrey,
+                    )
+                }
+                visibleDevices.forEach { d ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MoreChipBg)
+                            .clickable {
+                                connect(d.address, d.name)
+                                showSheet = false
+                            }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (d.isCluster && !d.name.contains("JBL", true)) {
+                            ScooterBadge("Device")
+                        } else {
+                            IconCircle(
+                                if (d.name.contains("JBL", true)) Icons.Rounded.Headphones
+                                else Icons.Rounded.Bluetooth,
+                                "Device",
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(d.name, fontSize = 14.sp, color = Color.White,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(d.address, fontSize = 12.sp, color = MoreGrey, maxLines = 1)
+                        }
+                        Text("${d.rssi} dBm", fontSize = 12.sp, color = MoreGrey)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickToggles(
+    phoneMirroring: Boolean,
+    onPhoneMirroring: (Boolean) -> Unit,
+    mirroring: Boolean,
+    onMirroring: (Boolean) -> Unit,
+) {
+    val dnd by ClusterRepository.clusterDnd.collectAsState()
+    val trafficEnabled by ClusterRepository.trafficEnabled.collectAsState()
+    val othersEnabled = !dnd
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            QuickToggleTile(
+                Icons.Rounded.Call, "Calls and messages", phoneMirroring, othersEnabled,
+                onPhoneMirroring, Modifier.weight(1f),
+            )
+            QuickToggleTile(
+                Icons.Rounded.Navigation, "Navigation mirroring", mirroring, othersEnabled,
+                onMirroring, Modifier.weight(1f),
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            QuickToggleTile(
+                Icons.Rounded.Route, "Traffic screens", trafficEnabled, othersEnabled,
+                { ClusterRepository.setTrafficEnabled(it) }, Modifier.weight(1f),
+            )
+            QuickToggleTile(
+                Icons.Rounded.DoNotDisturbOn, "Do not disturb", dnd, true,
+                { ClusterRepository.setClusterDnd(it) }, Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickToggleTile(
+    icon: ImageVector,
+    label: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    MoreCard(modifier, padding = 12.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(if (enabled) MoreRedTint else MoreChipBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, "$label icon", Modifier.size(17.dp),
+                    if (enabled) MoreRed else MoreGrey.copy(alpha = 0.38f))
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(label, Modifier.weight(1f).alpha(if (enabled) 1f else 0.38f),
+                fontSize = 13.sp, color = Color.White, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            MoreSwitch(checked, onChange, enabled)
+        }
+    }
+}
+
+@Composable
+private fun SettingsListCard(
+    bleReady: Boolean,
+    notificationAccess: Boolean,
+    contactsGranted: Boolean,
+    callLogGranted: Boolean,
+    onRoute: (MoreRoute) -> Unit,
+) {
+    val illumination by ClusterRepository.illumination.collectAsState()
+    val rideMode by ClusterRepository.rideMode.collectAsState()
+    val phoneMirroring by ClusterRepository.phoneMirroring.collectAsState()
+    val whatsapp by ClusterRepository.whatsappNotifications.collectAsState()
+    val instagram by ClusterRepository.instagramNotifications.collectAsState()
+    val weather by ClusterRepository.weatherNotifications.collectAsState()
+    val sports by ClusterRepository.sportsNotifications.collectAsState()
+    val overspeedOn by ClusterRepository.highSpeedAlert.collectAsState()
+    val overspeedLimit by ClusterRepository.highSpeedAlertSpeed.collectAsState()
+    val riderName by ClusterRepository.riderName.collectAsState()
+    val riderNameOn by ClusterRepository.riderNameEnabled.collectAsState()
+    val issues by CloudGarageStore.issues.collectAsState()
+    val autoSync by ClusterRepository.autoSyncEnabled.collectAsState()
+    val syncLabel by CloudGarageStore.lastSyncLabel.collectAsState()
+    val rideCount by RideStore.rides.collectAsState()
+
+    val modeLabel = when (rideMode) {
+        6 -> "M6"; 7 -> "M7"; 10 -> "M10"; else -> "Auto"
+    }
+    val enabledApps = buildList {
+        if (phoneMirroring) add("Calls & messages")
+        if (whatsapp) add("WhatsApp")
+        if (instagram) add("Instagram")
+        if (weather) add("Weather")
+        if (sports) add("Sports")
+    }
+    val granted = listOf(bleReady, true, true, notificationAccess, contactsGranted, callLogGranted)
+        .count { it }
+    val cloudSubtitle = listOf(
+        if (autoSync) "Auto on" else "Auto off",
+        "${rideCount.size} rides",
+        syncLabel.takeIf { it.isNotBlank() },
+    ).filterNotNull().joinToString(" · ")
+
+    MoreCard(Modifier.fillMaxWidth(), padding = 0.dp) {
+        SettingsRow(
+            Icons.Rounded.BrightnessHigh, "Cluster display",
+            "Brightness $illumination · Mode $modeLabel · Trips", null,
+        ) { onRoute(MoreRoute.ClusterDisplay) }
+        SettingsDivider()
+        SettingsRow(
+            Icons.Rounded.Notifications, "Notifications",
+            enabledApps.joinToString(", ").ifBlank { "None on" }, null,
+        ) { onRoute(MoreRoute.Notifications) }
+        SettingsDivider()
+        SettingsRow(
+            Icons.Rounded.Speed, "Overspeed alert",
+            if (overspeedOn) "On · $overspeedLimit km/h" else "Off", null,
+        ) { onRoute(MoreRoute.Overspeed) }
+        SettingsDivider()
+        SettingsRow(
+            Icons.Rounded.Person, "Rider greeting",
+            "${riderName.ifBlank { "Rider" }} · ${if (riderNameOn) "On connect" else "Off"}", null,
+        ) { onRoute(MoreRoute.Greeting) }
+        SettingsDivider()
+        SettingsRow(
+            Icons.Rounded.Build, "Service issues",
+            issues.firstOrNull()?.title ?: "No open issues",
+            if (issues.isNotEmpty()) "${issues.size} open" else null,
+        ) { onRoute(MoreRoute.ServiceIssues) }
+        SettingsDivider()
+        SettingsRow(
+            Icons.Rounded.Shield, "Permissions",
+            "$granted of 6 granted",
+            if (granted < 6) "${6 - granted} to fix" else null,
+        ) { onRoute(MoreRoute.Permissions) }
+        SettingsDivider()
+        SettingsRow(
+            Icons.Rounded.CloudSync, "Cloud sync", cloudSubtitle, null,
+        ) { onRoute(MoreRoute.CloudSync) }
+    }
+}
+
+@Composable
+private fun SettingsDivider() {
+    Box(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(1.dp).background(MoreBorder),
+    )
+}
+
+@Composable
+private fun SettingsRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    badge: String?,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(34.dp).clip(CircleShape).background(MoreRedTint),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, "$title icon", Modifier.size(17.dp), MoreRed)
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 14.sp, color = Color.White, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            Text(subtitle, fontSize = 12.sp, color = MoreGrey, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+        }
+        if (badge != null) {
+            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier.clip(RoundedCornerShape(50.dp)).background(MoreRedTint)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(badge, fontSize = 11.sp, color = MoreRed, maxLines = 1)
+            }
+            Spacer(Modifier.width(4.dp))
+        }
+        Icon(Icons.Rounded.ChevronRight, "Open $title", Modifier.size(20.dp), MoreGrey)
+    }
+}
+
+@Composable
+private fun LogoutButton(onSignOut: () -> Unit) {
+    var showDialog by remember { mutableStateOf(false) }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .clip(RoundedCornerShape(50.dp))
+            .border(1.dp, MoreRed, RoundedCornerShape(50.dp))
+            .clickable { showDialog = true },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Logout, "Log out", Modifier.size(18.dp), MoreRed)
+            Spacer(Modifier.width(8.dp))
+            Text("Log out", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MoreRed)
+        }
+    }
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            containerColor = JupiterColors.High,
+            title = { Text("Log out?", color = JupiterColors.OnSurface) },
+            text = {
+                Text("You'll need to sign in again to use Jupiter Connect.",
+                    color = JupiterColors.OnSurfaceVariant)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDialog = false
+                    onSignOut()
+                }) { Text("Log out", color = MoreRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDialog = false }) {
+                    Text("Cancel", color = MoreGrey)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun DisplaySubScreen() {
+    val illumination by ClusterRepository.illumination.collectAsState()
+    val mode by ClusterRepository.rideMode.collectAsState()
+    val status by ClusterRepository.settingsStatus.collectAsState()
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        MoreCard(Modifier.fillMaxWidth()) {
+            Text("BRIGHTNESS", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+            Spacer(Modifier.height(10.dp))
+            BrightnessSegments(illumination)
+            Spacer(Modifier.height(8.dp))
+            Text("Level $illumination of 5", Modifier.fillMaxWidth(), fontSize = 12.sp,
+                color = MoreGrey, textAlign = TextAlign.End)
+        }
+        MoreCard(Modifier.fillMaxWidth()) {
+            Text("RIDE MODE", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Auto" to 0, "M6" to 6, "M7" to 7, "M10" to 10).forEach { (name, code) ->
+                    SegmentChip(name, mode == code, Modifier.weight(1f)) {
+                        ClusterRepository.setRideMode(code)
+                        ClusterRepository.applyClusterSettings()
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Info, "Status", Modifier.size(14.dp), MoreGrey)
+                Spacer(Modifier.width(6.dp))
+                Text(status, fontSize = 12.sp, color = MoreGrey, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+            }
+        }
+        MoreCard(Modifier.fillMaxWidth()) {
+            Text("TRIP METERS", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TripTile("Trip A", Modifier.weight(1f),
+                    onShow = { ClusterRepository.sendTrip(0, false) },
+                    onReset = { ClusterRepository.sendTrip(0, true) })
+                TripTile("Trip B", Modifier.weight(1f),
+                    onShow = { ClusterRepository.sendTrip(1, false) },
+                    onReset = { ClusterRepository.sendTrip(1, true) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun TripTile(
+    title: String,
+    modifier: Modifier = Modifier,
+    onShow: () -> Unit,
+    onReset: () -> Unit,
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(MoreChipBg)
+            .padding(10.dp),
+    ) {
+        Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MorePillButton("Show", null, filled = true, modifier = Modifier.weight(1f)) { onShow() }
+            MorePillButton("Reset", null, filled = false, modifier = Modifier.weight(1f)) { onReset() }
+        }
+    }
+}
+
+@Composable
+private fun NotificationsSubScreen(
+    phoneMirroring: Boolean,
+    onPhoneMirroring: (Boolean) -> Unit,
+    mirroring: Boolean,
+    onMirroring: (Boolean) -> Unit,
+) {
+    val dnd by ClusterRepository.clusterDnd.collectAsState()
+    val whatsapp by ClusterRepository.whatsappNotifications.collectAsState()
+    val instagram by ClusterRepository.instagramNotifications.collectAsState()
+    val weather by ClusterRepository.weatherNotifications.collectAsState()
+    val sports by ClusterRepository.sportsNotifications.collectAsState()
+    val trafficEnabled by ClusterRepository.trafficEnabled.collectAsState()
+    val othersEnabled = !dnd
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("CLUSTER", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+        MoreCard(Modifier.fillMaxWidth()) {
+            SettingsSwitchRow(Icons.Rounded.Call, "Calls and messages", null,
+                phoneMirroring, othersEnabled, onPhoneMirroring)
+            SettingsDivider()
+            SettingsSwitchRow(Icons.Rounded.Navigation, "Navigation mirroring", null,
+                mirroring, othersEnabled, onMirroring)
+            SettingsDivider()
+            SettingsSwitchRow(Icons.Rounded.Route, "Traffic screens", null,
+                trafficEnabled, othersEnabled) { ClusterRepository.setTrafficEnabled(it) }
+            SettingsDivider()
+            SettingsSwitchRow(Icons.Rounded.DoNotDisturbOn, "Do not disturb",
+                "Hide cluster notification cards", dnd) {
+                ClusterRepository.setClusterDnd(it)
+            }
+        }
+        Text("SOCIAL", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+        MoreCard(Modifier.fillMaxWidth()) {
+            SettingsSwitchRow(Icons.Rounded.ChatBubble, "WhatsApp", null,
+                whatsapp, othersEnabled) { ClusterRepository.setWhatsappNotifications(it) }
+            SettingsDivider()
+            SettingsSwitchRow(Icons.Rounded.CameraAlt, "Instagram", null,
+                instagram, othersEnabled) { ClusterRepository.setInstagramNotifications(it) }
+        }
+        Text("OTHERS", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+        MoreCard(Modifier.fillMaxWidth()) {
+            SettingsSwitchRow(Icons.Rounded.WbSunny, "Weather", null,
+                weather, othersEnabled) { ClusterRepository.setWeatherNotifications(it) }
+            SettingsDivider()
+            SettingsSwitchRow(Icons.Rounded.EmojiEvents, "Sports", null,
+                sports, othersEnabled) { ClusterRepository.setSportsNotifications(it) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SpeedAlertSubScreen() {
+    val alert by ClusterRepository.highSpeedAlert.collectAsState()
+    val limit by ClusterRepository.highSpeedAlertSpeed.collectAsState()
+    val link by ClusterRepository.telemetry.collectAsState()
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        MoreCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("ALERT AT", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text("$limit", fontSize = 48.sp, fontWeight = FontWeight.Medium,
+                        color = Color.White, maxLines = 1, softWrap = false,
+                        style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"))
+                    Spacer(Modifier.width(4.dp))
+                    Text("km/h", fontSize = 14.sp, color = MoreGrey,
+                        modifier = Modifier.padding(bottom = 8.dp))
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("Shown on the cluster dash only", fontSize = 12.sp, color = MoreGrey)
+            }
+            Spacer(Modifier.height(14.dp))
+            Slider(
+                value = limit.toFloat(),
+                onValueChange = {
+                    ClusterRepository.setHighSpeedAlertSpeed(kotlin.math.round(it).toInt())
+                },
+                valueRange = 40f..80f,
+                steps = 39, // every km/h from 40 to 80
+                thumb = {
+                    Box(
+                        Modifier.size(24.dp).clip(CircleShape).background(Color.White)
+                            .border(3.dp, MoreRed, CircleShape),
+                    )
+                },
+                colors = SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = MoreRed,
+                    inactiveTrackColor = MoreBorder,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("40", fontSize = 11.sp, color = MoreGrey)
+                Text("60", fontSize = 11.sp, color = MoreGrey)
+                Text("80", fontSize = 11.sp, color = MoreGrey)
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(40, 50, 60, 70, 80).forEach { v ->
+                    SegmentChip("$v", limit == v, Modifier.weight(1f)) {
+                        ClusterRepository.setHighSpeedAlertSpeed(v)
+                    }
+                }
+            }
+        }
+        MoreCard(Modifier.fillMaxWidth(), padding = 0.dp) {
+            Box(Modifier.padding(horizontal = 14.dp)) {
+                SettingsSwitchRow(Icons.Rounded.Speed, "Enable speed alerts", null, alert) {
+                    ClusterRepository.setHighSpeedAlert(it)
+                }
+            }
+        }
+        if (!link.connected) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MoreChipBg)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Info, null, Modifier.size(16.dp), MoreGrey)
+                Spacer(Modifier.width(8.dp))
+                Text("Applies when the cluster connects", fontSize = 12.sp, color = MoreGrey)
+            }
+        }
+    }
+}
+
+@Composable
+private fun GreetingSubScreen(onPickPhoto: () -> Unit) {
+    val name by ClusterRepository.riderName.collectAsState()
+    val showName by ClusterRepository.riderNameEnabled.collectAsState()
+    val photoReady by ClusterRepository.riderPhotoReady.collectAsState()
+    val photoVersion by ClusterRepository.riderPhotoVersion.collectAsState()
+    val context = LocalContext.current
+    val photo = remember(photoVersion, photoReady) {
+        val file = java.io.File(context.filesDir, "rider_profile.jpg")
+        if (photoReady && file.exists()) {
+            android.graphics.BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+        } else null
+    }
+    val initial = name.trim().firstOrNull()?.uppercase() ?: "R"
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        MoreCard(Modifier.fillMaxWidth()) {
+            Box(
+                Modifier.size(88.dp).align(Alignment.CenterHorizontally)
+                    .clip(CircleShape).background(MoreRedTint),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (photo != null) {
+                    Image(photo, "Rider photo", Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop)
+                } else {
+                    Text(initial, fontSize = 32.sp, fontWeight = FontWeight.Medium, color = MoreRed)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            MorePillButton(
+                if (photoReady) "Change rider photo" else "Add rider photo",
+                Icons.Rounded.PhotoCamera, filled = false,
+                modifier = Modifier.fillMaxWidth(),
+            ) { onPickPhoto() }
+        }
+        MoreCard(Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { ClusterRepository.setRiderName(it) },
+                label = { Text("Name shown on the cluster") },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+            SettingsSwitchRow(Icons.Rounded.Person, "Send greeting on connect", null, showName) {
+                ClusterRepository.setRiderNameEnabled(it)
+            }
+        }
+        MoreCard(Modifier.fillMaxWidth()) {
+            Text("PREVIEW", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black)
+                    .border(0.5.dp, MoreBorder, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(44.dp).clip(CircleShape).background(MoreRedTint),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (photo != null) {
+                        Image(photo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    } else {
+                        Text(initial, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = MoreRed)
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text("Hello,", fontSize = 12.sp, color = MoreGrey)
+                    Text(name.ifBlank { "Rider" }, fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium, color = Color.White,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text("This is how the greeting appears on the dash.", fontSize = 11.sp, color = MoreGrey)
+        }
+    }
+}
+
+@Composable
+private fun ServiceIssuesSubScreen() {
+    val issues by CloudGarageStore.issues.collectAsState()
+    var selected by remember { mutableStateOf<ServiceIssue?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Box(
+                Modifier.clip(RoundedCornerShape(50.dp))
+                    .background(if (issues.isEmpty()) MoreChipBg else MoreRedTint)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    if (issues.isEmpty()) "All clear" else "${issues.size} open",
+                    fontSize = 11.sp,
+                    color = if (issues.isEmpty()) MoreGrey else MoreRed,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (issues.isEmpty()) {
+            MoreCard(Modifier.fillMaxWidth()) {
+                Text("No issues reported yet.", fontSize = 13.sp, color = MoreGrey)
+            }
+        } else {
+            issues.forEach { issue ->
+                MoreCard(Modifier.fillMaxWidth(), padding = 12.dp) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { selected = issue },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(34.dp).clip(CircleShape).background(MoreRedTint),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Warning, "Service issue",
+                                Modifier.size(17.dp), MoreRed)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(issue.title, fontSize = 14.sp, color = Color.White,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${issue.status} · ${issue.atLabel}", fontSize = 12.sp,
+                                color = MoreGrey, maxLines = 1)
+                        }
+                        Box(
+                            Modifier.clip(RoundedCornerShape(50.dp)).background(MoreChipBg)
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text(issue.severity.uppercase(), fontSize = 11.sp, color = MoreGrey,
+                                maxLines = 1)
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Rounded.ChevronRight, "Issue options",
+                            Modifier.size(20.dp), MoreGrey)
+                    }
+                }
+            }
+        }
+        MoreCard(Modifier.fillMaxWidth()) {
+            Text("ADD ISSUE", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+            Spacer(Modifier.height(10.dp))
+            IssueForm()
+        }
+    }
+    selected?.let { issue ->
+        IssueOptionsDialog(issue, onDismiss = { selected = null })
+    }
+}
+
+@Composable
+private fun PermissionsSubScreen(
+    notificationAccess: Boolean,
+    bleReady: Boolean,
+    contactsGranted: Boolean,
+    callLogGranted: Boolean,
+    onNotificationAccess: () -> Unit,
+    onRequestPermissions: () -> Unit,
+    onEnableBluetooth: () -> Unit,
+) {
+    data class PermItem(
+        val icon: ImageVector, val title: String, val reason: String,
+        val ok: Boolean, val fix: () -> Unit,
+    )
+    val items = listOf(
+        PermItem(Icons.Rounded.Bluetooth, "Bluetooth connect and scan",
+            if (bleReady) "Ready to find and talk to the cluster" else "Needed to talk to the cluster",
+            bleReady, onEnableBluetooth),
+        PermItem(Icons.Rounded.LocationOn, "Location",
+            "GPS for parking spot and weather", true, onRequestPermissions),
+        PermItem(Icons.Rounded.Notifications, "Notifications",
+            "Show cluster alerts on the phone", true, onRequestPermissions),
+        PermItem(Icons.Rounded.NotificationsActive, "Notification access",
+            if (notificationAccess) "Can read Maps and message notifications"
+            else "Needed for navigation and call alerts",
+            notificationAccess, onNotificationAccess),
+        PermItem(Icons.Rounded.Person, "Contacts (caller names)",
+            if (contactsGranted) "Caller names shown on the cluster" else "Show who's calling by name",
+            contactsGranted, onRequestPermissions),
+        PermItem(Icons.Rounded.Call, "Call log (missed calls)",
+            if (callLogGranted) "Missed-call count on the cluster" else "Show missed calls on the dash",
+            callLogGranted, onRequestPermissions),
+    )
+    val granted = items.count { it.ok }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        MoreCard(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(64.dp).semantics {
+                        contentDescription = "$granted of 6 permissions granted"
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val stroke = 6.dp.toPx()
+                        val inset = stroke / 2
+                        val arc = Size(size.width - inset * 2, size.height - inset * 2)
+                        val topLeft = Offset(inset, inset)
+                        drawArc(MoreBorder, 0f, 360f, false, topLeft, arc,
+                            style = Stroke(stroke, cap = StrokeCap.Round))
+                        if (granted > 0) {
+                            drawArc(MoreRed, -90f, 360f * granted / 6f, false, topLeft, arc,
+                                style = Stroke(stroke, cap = StrokeCap.Round))
+                        }
+                    }
+                    Text("$granted/6", fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                        color = Color.White, maxLines = 1)
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (granted == 6) "All granted" else "${6 - granted} needs attention",
+                        fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color.White,
+                        maxLines = 1,
+                    )
+                    Text("Permissions let Jupiter Connect reach the cluster, read calls and mirror navigation.",
+                        fontSize = 12.sp, color = MoreGrey)
+                }
+            }
+        }
+        MoreCard(Modifier.fillMaxWidth()) {
+            items.forEachIndexed { index, item ->
+                if (index > 0) {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(MoreBorder))
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape).background(MoreRedTint),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(item.icon, "${item.title} icon", Modifier.size(17.dp), MoreRed)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(item.title, fontSize = 14.sp, color = Color.White, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                        Text(item.reason, fontSize = 12.sp, color = MoreGrey, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                    }
+                    if (item.ok) {
+                        Icon(Icons.Rounded.Check, "Granted", Modifier.size(20.dp), MoreRed)
+                    } else {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(50.dp))
+                                .border(1.dp, MoreRed, RoundedCornerShape(50.dp))
+                                .clickable { item.fix() }
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("Fix", fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                                color = MoreRed, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudSyncSubScreen(
+    onSync: () -> Unit,
+    email: String?,
+    forceErrorForPreview: Boolean = false,
+) {
+    val syncLabel by CloudGarageStore.lastSyncLabel.collectAsState()
+    val appSync by ClusterRepository.syncStatus.collectAsState()
+    val autoSync by ClusterRepository.autoSyncEnabled.collectAsState()
+    val restoreStatus by RideStore.restoreStatus.collectAsState()
+    val rideCount by RideStore.rides.collectAsState()
+    var showDetails by remember { mutableStateOf(false) }
+    val hasError = forceErrorForPreview ||
+        syncLabel.startsWith("Sync error") ||
+        appSync.contains("error", ignoreCase = true) ||
+        appSync.contains("fail", ignoreCase = true) ||
+        restoreStatus.contains("error", ignoreCase = true) ||
+        restoreStatus.contains("fail", ignoreCase = true)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        MoreCard(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape).background(MoreRedTint),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.CloudDone, "Cloud sync", Modifier.size(17.dp), MoreRed)
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(if (hasError) "Sync failed" else "Up to date",
+                        fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color.White,
+                        maxLines = 1)
+                    Text("${rideCount.size} rides · $syncLabel", fontSize = 12.sp,
+                        color = MoreGrey, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            MorePillButton("Sync now", null, filled = true,
+                modifier = Modifier.fillMaxWidth()) { onSync() }
+        }
+        MoreCard(Modifier.fillMaxWidth(), padding = 0.dp) {
+            Box(Modifier.padding(horizontal = 14.dp)) {
+                SettingsSwitchRow(Icons.Rounded.CloudSync, "Auto sync",
+                    email ?: "Not signed in", autoSync) {
+                    ClusterRepository.setAutoSync(it)
+                }
+            }
+        }
+        if (hasError) {
+            var expanded by remember { mutableStateOf(false) }
+            val details = listOf(appSync, syncLabel, restoreStatus)
+                .filter { it.isNotBlank() }.distinct()
+                .ifEmpty { listOf("Unknown sync error") }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(MoreRedTint)
+                    .border(1.dp, MoreRed, RoundedCornerShape(22.dp))
+                    .padding(14.dp),
+            ) {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Warning, "Sync failed", Modifier.size(20.dp), MoreRed)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Sync failed", fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                                color = Color.White)
+                            Text("Check your connection and try Sync now again.",
+                                fontSize = 12.sp, color = MoreGrey)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.clickable { expanded = !expanded },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Details", fontSize = 13.sp, color = MoreRed)
+                        Icon(
+                            Icons.Rounded.ExpandMore,
+                            if (expanded) "Hide details" else "Show details",
+                            Modifier.size(18.dp).graphicsLayer { rotationZ = if (expanded) 180f else 0f },
+                            MoreRed,
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = expanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        Column {
+                            Spacer(Modifier.height(6.dp))
+                            details.forEach { line ->
+                                Text(line, fontSize = 11.sp, color = MoreGrey,
+                                    modifier = Modifier.padding(vertical = 2.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+@Preview(name = "More — Bluetooth off, no device", showBackground = true, widthDp = 400, heightDp = 1100)
+@Composable
+private fun MorePreviewBluetoothOff() {
+    Box(Modifier.background(Color.Black)) {
+        MoreScreenV2(
+            devices = emptyList(), rememberedAddress = null, bluetoothOn = false,
+            onEnableBluetooth = {}, onScan = {}, onConnect = {}, onForget = {},
+            notificationAccess = false, bleReady = false, contactsGranted = false,
+            callLogGranted = false, phoneMirroring = true, onPhoneMirroring = {},
+            mirroring = true, onMirroring = {}, email = "rider@example.com",
+            onNotificationAccess = {}, onSignOut = {}, onPickPhoto = {},
+            onShowAllIssues = {}, onShowAllDevices = {}, onSync = {}, onTab = {},
+        )
+    }
+}
+
+@Preview(name = "More — device remembered and connected", showBackground = true, widthDp = 400, heightDp = 1100)
+@Composable
+private fun MorePreviewConnected() {
+    Box(Modifier.background(Color.Black)) {
+        MoreScreenV2(
+            devices = listOf(
+                ScannedDevice("AA:BB:CC:DD:EE:FF", "TVSHD-4821", -52, true),
+                ScannedDevice("11:22:33:44:55:66", "JBL Go", -70, false),
+            ),
+            rememberedAddress = "AA:BB:CC:DD:EE:FF", bluetoothOn = true,
+            onEnableBluetooth = {}, onScan = {}, onConnect = {}, onForget = {},
+            notificationAccess = true, bleReady = true, contactsGranted = true,
+            callLogGranted = true, phoneMirroring = true, onPhoneMirroring = {},
+            mirroring = true, onMirroring = {}, email = "rider@example.com",
+            onNotificationAccess = {}, onSignOut = {}, onPickPhoto = {},
+            onShowAllIssues = {}, onShowAllDevices = {}, onSync = {}, onTab = {},
+        )
+    }
+}
+
+@Preview(name = "More — permissions missing", showBackground = true, widthDp = 400, heightDp = 1100)
+@Composable
+private fun MorePreviewPermissionsMissing() {
+    Box(Modifier.background(Color.Black)) {
+        MoreScreenV2(
+            devices = emptyList(), rememberedAddress = "AA:BB:CC:DD:EE:FF",
+            bluetoothOn = true,
+            onEnableBluetooth = {}, onScan = {}, onConnect = {}, onForget = {},
+            notificationAccess = false, bleReady = false, contactsGranted = false,
+            callLogGranted = false, phoneMirroring = false, onPhoneMirroring = {},
+            mirroring = false, onMirroring = {}, email = null,
+            onNotificationAccess = {}, onSignOut = {}, onPickPhoto = {},
+            onShowAllIssues = {}, onShowAllDevices = {}, onSync = {}, onTab = {},
+        )
+    }
+}
+
+
+@Preview(name = "More inner — Display", showBackground = true, widthDp = 400, heightDp = 760)
+@Composable
+private fun MorePreviewDisplay() {
+    Box(Modifier.background(Color.Black).padding(10.dp)) { DisplaySubScreen() }
+}
+
+@Preview(name = "More inner — Notifications", showBackground = true, widthDp = 400, heightDp = 760)
+@Composable
+private fun MorePreviewNotifications() {
+    Box(Modifier.background(Color.Black).padding(10.dp)) {
+        NotificationsSubScreen(true, {}, true, {})
+    }
+}
+
+@Preview(name = "More inner — Speed alert", showBackground = true, widthDp = 400, heightDp = 760)
+@Composable
+private fun MorePreviewSpeedAlert() {
+    Box(Modifier.background(Color.Black).padding(10.dp)) { SpeedAlertSubScreen() }
+}
+
+@Preview(name = "More inner — Rider greeting", showBackground = true, widthDp = 400, heightDp = 900)
+@Composable
+private fun MorePreviewGreeting() {
+    Box(Modifier.background(Color.Black).padding(10.dp)) { GreetingSubScreen {} }
+}
+
+@Preview(name = "More inner — Service issues", showBackground = true, widthDp = 400, heightDp = 900)
+@Composable
+private fun MorePreviewServiceIssues() {
+    Box(Modifier.background(Color.Black).padding(10.dp)) { ServiceIssuesSubScreen() }
+}
+
+@Preview(name = "More inner — Permissions", showBackground = true, widthDp = 400, heightDp = 760)
+@Composable
+private fun MorePreviewPermissions() {
+    Box(Modifier.background(Color.Black).padding(10.dp)) {
+        PermissionsSubScreen(false, true, false, true, {}, {}, {})
+    }
+}
+
+@Preview(name = "More inner — Permissions granted", showBackground = true, widthDp = 400, heightDp = 760)
+@Composable
+private fun MorePreviewPermissionsGranted() {
+    Box(Modifier.background(Color.Black).padding(10.dp)) {
+        PermissionsSubScreen(true, true, true, true, {}, {}, {})
+    }
+}
+
+@Preview(name = "More inner — Cloud sync", showBackground = true, widthDp = 400, heightDp = 500)
+@Composable
+private fun MorePreviewCloudSync() {
+    Box(Modifier.background(Color.Black).padding(10.dp)) {
+        CloudSyncSubScreen({}, "rider@example.com")
+    }
+}
+
+@Preview(name = "More inner — Cloud sync error", showBackground = true, widthDp = 400, heightDp = 650)
+@Composable
+private fun MorePreviewCloudError() {
+    Box(Modifier.background(Color.Black).padding(10.dp)) {
+        CloudSyncSubScreen({}, "rider@example.com", forceErrorForPreview = true)
+    }
+}

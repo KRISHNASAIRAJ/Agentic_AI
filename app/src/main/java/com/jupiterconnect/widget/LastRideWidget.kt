@@ -108,7 +108,7 @@ private fun LastRideContent() {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Image(
-                    provider = AndroidResourceImageProvider(R.drawable.ic_widget_motorbike),
+                    provider = AndroidResourceImageProvider(R.drawable.ic_scooter),
                     contentDescription = "Last ride",
                     modifier = GlanceModifier.size(20.dp),
                 )

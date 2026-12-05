@@ -29,10 +29,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -241,7 +243,21 @@ internal fun IconCircle(icon: ImageVector, label: String) = Box(
     contentAlignment = Alignment.Center,
 ) { Icon(icon, label, modifier = Modifier.size(20.dp), tint = JupiterColors.Accent) }
 
-/** Compact stat row: fixed-width figures cannot collide with their label. */
+/** Same 40dp badge as [IconCircle], with the shared scooter vector asset. */
+@Composable
+internal fun ScooterBadge(label: String) = Box(
+    Modifier.size(40.dp).clip(CircleShape).background(JupiterColors.RedTint),
+    contentAlignment = Alignment.Center,
+) {
+    Icon(painterResource(R.drawable.ic_scooter), label,
+        modifier = Modifier.size(20.dp), tint = JupiterColors.Accent)
+}
+
+/**
+ * Compact stat row for half-width cards: 28dp red-tint badge, grey label
+ * taking the slack (weight), value hugging the right edge — no overlap at
+ * large font scales.
+ */
 @Composable
 private fun IconStatRow(icon: ImageVector, label: String, value: String) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -249,17 +265,18 @@ private fun IconStatRow(icon: ImageVector, label: String, value: String) {
             contentAlignment = Alignment.Center) {
             Icon(icon, label, modifier = Modifier.size(16.dp), tint = JupiterColors.Accent)
         }
-        Spacer(Modifier.width(10.dp))
-        Text(label, Modifier.weight(1f), fontSize = 11.sp,
+        Spacer(Modifier.width(8.dp))
+        Text(label, Modifier.weight(1f), fontSize = 12.sp,
             color = JupiterColors.OnSurfaceVariant, maxLines = 1, softWrap = false)
-        Text(value, style = NumberStyle, fontSize = 14.sp,
-            color = JupiterColors.Accent, maxLines = 1, softWrap = false)
+        Text(value, Modifier.wrapContentWidth(), style = NumberStyle,
+            fontSize = 13.sp, fontWeight = FontWeight.Medium,
+            color = JupiterColors.OnSurface, maxLines = 1, softWrap = false)
     }
 }
 
 /** Every switch in the app: one look, 48dp touch target. */
 @Composable
-private fun JSwitch(
+internal fun JSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
@@ -450,8 +467,8 @@ fun HomeScreenV2(
     JupiterShell("Jupiter 125", kicker, activeTab, onTab, onSettings) {
         Spacer(Modifier.height(4.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            // FUEL - tall left card
-            Box(Modifier.weight(170f).height(332.dp)
+            // FUEL - tall left card (auto height, 332dp = two right cards + gap)
+            Box(Modifier.weight(170f).heightIn(min = 332.dp)
                 .clip(RoundedCornerShape(JupiterMetrics.Card)).background(JupiterColors.Low)
                 .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Card))) {
                 Column(Modifier.padding(18.dp).fillMaxSize()) {
@@ -470,9 +487,9 @@ fun HomeScreenV2(
                             }.format(java.util.Date(lastSeenMs))
                         } else null
                     }
-                    Box(Modifier.size(120.dp).align(Alignment.CenterHorizontally),
+                    Box(Modifier.size(104.dp).align(Alignment.CenterHorizontally),
                         contentAlignment = Alignment.Center) {
-                        Canvas(Modifier.size(120.dp)) {
+                        Canvas(Modifier.size(104.dp)) {
                             val stroke = 9.dp.toPx()
                             val inset = stroke / 2 + 3.dp.toPx()
                             val arc = Size(size.width - inset * 2, size.height - inset * 2)
@@ -483,69 +500,52 @@ fun HomeScreenV2(
                                 style = Stroke(stroke, cap = StrokeCap.Round))
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("$pct%", fontSize = 26.sp, fontWeight = FontWeight.Medium,
+                            Text("${fuel.coerceIn(0, 6)}/6", fontSize = 26.sp,
+                                fontWeight = FontWeight.Medium,
                                 color = if (telemetry.connected) JupiterColors.OnSurface
-                                    else JupiterColors.OnSurfaceVariant)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                if (!telemetry.connected && lastSeenLabel != null)
-                                    "Last seen $lastSeenLabel" else "Capacity 5.1 L",
-                                fontSize = 11.sp,
-                                color = JupiterColors.OnSurfaceVariant)
+                                    else JupiterColors.OnSurfaceVariant,
+                                maxLines = 1, softWrap = false)
+                            if (!telemetry.connected && lastSeenLabel != null) {
+                                Spacer(Modifier.height(4.dp))
+                                Text("last seen $lastSeenLabel", fontSize = 11.sp,
+                                    color = JupiterColors.OnSurfaceVariant, maxLines = 1)
+                            }
                         }
                     }
-                    // Driving-mode toggle, icon only. Bright while BLE scanning
-                    // is active, dim when the bike is free for other devices.
+                    // Driving-mode toggle, icon only: tap the scooter to switch
+                    // BLE driving mode. Red while connected, grey when not.
                     val driving by ClusterRepository.drivingMode.collectAsState()
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(10.dp))
                     Box(
                         Modifier.size(44.dp)
                             .align(Alignment.CenterHorizontally)
                             .clip(CircleShape)
-                            .background(if (driving) JupiterColors.RedTint else JupiterColors.High)
-                            .border(1.dp,
-                                if (driving) JupiterColors.Accent.copy(alpha = 0.5f)
-                                else JupiterColors.Outline, CircleShape)
+                            .background(Color(0xFF1C1C22))
+                            .border(1.dp, JupiterColors.Outline, CircleShape)
                             .clickable { ClusterRepository.setDrivingMode(!driving) },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            Icons.Rounded.TwoWheeler,
+                            painterResource(R.drawable.ic_scooter),
                             contentDescription = if (driving) "Driving mode on - tap to turn off"
                                 else "Driving mode off - tap to turn on",
-                            modifier = Modifier.size(22.dp),
-                            tint = if (driving) JupiterColors.Red else JupiterColors.OnSurfaceVariant,
+                            modifier = Modifier.size(24.dp),
+                            tint = if (telemetry.connected) JupiterColors.Accent
+                                else JupiterColors.OnSurfaceVariant,
                         )
                     }
-                    val lowFuel by RideStore.lowFuel.collectAsState()
-                    if (lowFuel) {
-                        Spacer(Modifier.height(8.dp))
-                        val blink by rememberInfiniteTransition().animateFloat(
-                            initialValue = 1f, targetValue = 0.25f,
-                            animationSpec = infiniteRepeatable(
-                                tween(500), RepeatMode.Reverse,
-                            ),
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier.size(8.dp).clip(CircleShape)
-                                    .background(JupiterColors.Error.copy(alpha = blink)),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("LOW FUEL · ~1.2 L", fontSize = 11.sp,
-                                color = JupiterColors.Error)
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.height(6.dp))
+                    Text("Capacity 5.1 L", Modifier.align(Alignment.CenterHorizontally),
+                        fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant,
+                        maxLines = 1)
+                    Spacer(Modifier.height(14.dp))
                     val engineTempV = if (telemetry.engineTempC != 0) "${telemetry.engineTempC}°" else "--"
                     val batteryV = if (telemetry.batteryVoltage > 0)
                         "%.1f V".format(telemetry.batteryVoltage) else "--"
-                    val rpmV = if (telemetry.rpm > 0) "${telemetry.rpm}" else "--"
                     Column(Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         IconStatRow(Icons.Rounded.DeviceThermostat, "TEMP", engineTempV)
                         IconStatRow(Icons.Rounded.BatteryChargingFull, "BATT", batteryV)
-                        IconStatRow(Icons.Rounded.Speed, "RPM", rpmV)
                     }
                 }
             }
@@ -556,13 +556,13 @@ fun HomeScreenV2(
                 val weeklyStats by RideStore.weeklyStats.collectAsState()
                 ThisWeekCard(
                     stats = weeklyStats,
-                    modifier = Modifier.height(161.dp),
+                    modifier = Modifier.heightIn(min = 161.dp),
                     onClick = { onTab(2) },
                 )
-                Box(Modifier.height(161.dp).clip(RoundedCornerShape(JupiterMetrics.Card))
+                Box(Modifier.heightIn(min = 161.dp).clip(RoundedCornerShape(JupiterMetrics.Card))
                     .background(JupiterColors.Low)
                     .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Card))) {
-                    Column(Modifier.padding(18.dp).fillMaxSize()) {
+                    Column(Modifier.padding(18.dp)) {
                         Label("ODOMETER")
                         val cloudOdo by CloudGarageStore.odometerKm.collectAsState()
                         val odo = maxOf(telemetry.odometerKm, lastReading.odometerKm, cloudOdo)
@@ -603,11 +603,10 @@ fun HomeScreenV2(
                 onFindCluster, Modifier.fillMaxWidth())
         }
         Spacer(Modifier.height(10.dp))
-        // One vitals card with hairline dividers instead of four near-identical
-        // cards — the figures are the content, not the containers.
+        // Vitals card: Range and Avg Economy only (Temp/Batt live on the
+        // Fuel card; RPM is not shown anywhere). Both fall back to the last
+        // connected reading, headed by when that was seen.
         RedCard {
-            val volt = if (telemetry.batteryVoltage > 0) telemetry.batteryVoltage
-                else lastReading.batteryVoltage
             // The cluster's distance-to-empty uses the bike's real fuel level
             // and economy, so the app matches the dash. Fall back to the last
             // known reading; never fabricate a tank-size estimate.
@@ -617,24 +616,17 @@ fun HomeScreenV2(
             else 0
             val econ = if (telemetry.averageFuelEconomy > 0) telemetry.averageFuelEconomy
                 else lastReading.averageFuelEconomy
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Label("ENGINE TEMP")
-                    Spacer(Modifier.height(6.dp))
-                    BigValue(if (telemetry.engineTempC != 0) "${telemetry.engineTempC}" else "--",
-                        "°C", 34)
+            val vitalsLastSeenMs by RideStore.lastSeenMs.collectAsState()
+            if (!telemetry.connected && vitalsLastSeenMs > 0) {
+                val seenLabel = remember(vitalsLastSeenMs) {
+                    java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply {
+                        timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+                    }.format(java.util.Date(vitalsLastSeenMs))
                 }
-                Box(Modifier.width(1.dp).height(56.dp).background(JupiterColors.Outline))
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Label("BATTERY")
-                    Spacer(Modifier.height(6.dp))
-                    BigValue(if (volt > 0) "%.1f".format(volt) else "--", "V", 34)
-                }
+                Text("LAST KNOWN $seenLabel", fontSize = 11.sp, letterSpacing = 1.sp,
+                    color = JupiterColors.OnSurfaceVariant, maxLines = 1)
+                Spacer(Modifier.height(12.dp))
             }
-            Spacer(Modifier.height(16.dp))
-            Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
-            Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Label("RANGE")
@@ -900,7 +892,7 @@ fun RidesScreenV2(
                 expandedId = if (expanded) null else r.startedAt
             }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconCircle(Icons.Rounded.TwoWheeler, "Ride")
+                    ScooterBadge("Ride")
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(r.dateLabel, fontSize = 15.sp, color = JupiterColors.OnSurface)
@@ -972,7 +964,7 @@ fun RidesScreenV2(
 private fun RideCard(r: Ride, expanded: Boolean, onToggle: () -> Unit) {
     RedCard(modifier = Modifier.clickable { onToggle() }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconCircle(Icons.Rounded.TwoWheeler, "Ride")
+            ScooterBadge("Ride")
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(r.dateLabel, fontSize = 15.sp, color = JupiterColors.OnSurface)
@@ -1081,133 +1073,6 @@ fun AllRidesScreen(rides: List<Ride>, onBack: () -> Unit) {
 
 // ------------------------------------------------------------------- MORE
 
-@Composable
-private fun DevicesContent(
-    devices: List<ScannedDevice>,
-    rememberedAddress: String?,
-    bluetoothOn: Boolean,
-    bleReady: Boolean,
-    onEnableBluetooth: () -> Unit,
-    onScan: () -> Unit,
-    onConnect: (String) -> Unit,
-    onForget: () -> Unit,
-    onShowAllDevices: () -> Unit,
-) {
-    var connectResult by remember { mutableStateOf("") }
-    val driving by ClusterRepository.drivingMode.collectAsState()
-    val link by ClusterRepository.telemetry.collectAsState()
-    // A phone with Bluetooth off has no nearby devices: stale results from a
-    // previous scan must not linger in the list.
-    val visibleDevices = if (bluetoothOn) devices else emptyList()
-    fun connect(address: String?, name: String = "the bike") {
-        connectResult = when {
-            !bleReady -> "Grant Bluetooth permissions first (More → Settings)"
-            !bluetoothOn -> "Turn on Bluetooth first"
-            !driving -> "Turn on Driving mode (bike icon on Home) first"
-            address == null -> "No device remembered"
-            else -> {
-                onConnect(address)
-                "Connecting to $name..."
-            }
-        }
-    }
-    RedCard(bar = true) {
-        Label("LAST CONNECTED")
-        Spacer(Modifier.height(8.dp))
-        Text(rememberedAddress ?: "No device remembered", fontSize = 18.sp,
-            fontWeight = FontWeight.Medium, color = JupiterColors.OnSurface)
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PrimaryButton("Reconnect", {
-                // Prefer the discovered cluster (TVSHD...) over a stale
-                // remembered TVSBT audio device.
-                val cluster = devices.firstOrNull { it.isCluster }
-                connect(cluster?.address ?: rememberedAddress,
-                    cluster?.name ?: "the bike")
-            }, Modifier.weight(1f))
-            SecondaryButton("Forget", onForget, Modifier.weight(1f))
-        }
-    }
-    Spacer(Modifier.height(18.dp))
-    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-        Label("NEARBY")
-        Text("${visibleDevices.size} FOUND", fontSize = 11.sp, color = JupiterColors.Accent,
-            letterSpacing = 2.sp)
-    }
-    Spacer(Modifier.height(10.dp))
-    RedCard {
-        if (visibleDevices.isEmpty()) {
-            Text(if (bluetoothOn) "No devices found. Tap Scan."
-                 else "Bluetooth is off - turn it on to see nearby devices",
-                fontSize = 13.sp, color = JupiterColors.OnSurfaceVariant)
-        }
-        visibleDevices.take(3).forEachIndexed { i, d ->
-            if (i > 0) Spacer(Modifier.height(10.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(JupiterColors.High)
-                    .clickable { connect(d.address, d.name) }
-                    .padding(10.dp),
-            ) {
-                IconCircle(
-                    if (d.name.contains("JBL", true)) Icons.Rounded.Headphones
-                    else if (d.isCluster) Icons.Rounded.TwoWheeler
-                    else Icons.Rounded.Bluetooth,
-                    "Device",
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(d.name, fontSize = 14.sp, color = JupiterColors.OnSurface)
-                    Text(d.address, fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
-                }
-                Text("${d.rssi} dBm", fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
-            }
-        }
-        // Only three nearby results belong in More; the rest live on their own
-        // screen so this tab stays short.
-        if (visibleDevices.size > 3) {
-            Spacer(Modifier.height(10.dp))
-            SecondaryButton("Show more (${visibleDevices.size - 3})", onShowAllDevices,
-                Modifier.fillMaxWidth())
-        }
-        if (connectResult.isNotBlank()) {
-            Spacer(Modifier.height(10.dp))
-            Text(connectResult, fontSize = 11.sp, color = JupiterColors.Accent)
-        }
-        val err = link.error
-        if (!err.isNullOrBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text("Link: $err", fontSize = 11.sp, color = JupiterColors.Error)
-        }
-    }
-    Spacer(Modifier.height(10.dp))
-    // Reflect the real adapter state, refreshed whenever the user taps Scan or
-    // Find my cluster. When it is off, tapping the row offers to turn it on.
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = if (bluetoothOn) Modifier else Modifier.clickable { onEnableBluetooth() },
-    ) {
-        IconCircle(Icons.Rounded.Bluetooth, "Bluetooth status")
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(if (bluetoothOn) "Bluetooth is on" else "Bluetooth is off",
-                fontSize = 14.sp, color = JupiterColors.OnSurface)
-            if (!bluetoothOn) Text("Tap to turn it on", fontSize = 11.sp,
-                color = JupiterColors.Error)
-        }
-        Icon(
-            if (bluetoothOn) Icons.Rounded.Check else Icons.Rounded.ChevronRight,
-            "Bluetooth status",
-            modifier = Modifier.size(20.dp),
-            tint = if (bluetoothOn) JupiterColors.Accent else JupiterColors.Error,
-        )
-    }
-    Spacer(Modifier.height(10.dp))
-    PrimaryButton("Scan for devices", onScan, Modifier.fillMaxWidth())
-}
 
 /** Full nearby list reached from "Show more" in More. */
 @Composable
@@ -1251,12 +1116,15 @@ fun AllDevicesScreen(
                                 .clickable { onConnect(d.address) }
                                 .padding(10.dp),
                         ) {
-                            IconCircle(
-                                if (d.name.contains("JBL", true)) Icons.Rounded.Headphones
-                                else if (d.isCluster) Icons.Rounded.TwoWheeler
-                                else Icons.Rounded.Bluetooth,
-                                "Device",
-                            )
+                            if (d.isCluster && !d.name.contains("JBL", true)) {
+                                ScooterBadge("Device")
+                            } else {
+                                IconCircle(
+                                    if (d.name.contains("JBL", true)) Icons.Rounded.Headphones
+                                    else Icons.Rounded.Bluetooth,
+                                    "Device",
+                                )
+                            }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(d.name, fontSize = 14.sp, color = JupiterColors.OnSurface)
@@ -1275,148 +1143,15 @@ fun AllDevicesScreen(
 }
 
 /** Daily-use controls: rider greeting and overspeed alert. */
-@Composable
-private fun DailyControlsContent(
-    onPickPhoto: () -> Unit,
-) {
-    RedCard(bar = true) {
-        Label("RIDER GREETING")
-        Spacer(Modifier.height(8.dp))
-        val name by ClusterRepository.riderName.collectAsState()
-        val showName by ClusterRepository.riderNameEnabled.collectAsState()
-        val photoReady by ClusterRepository.riderPhotoReady.collectAsState()
-        val photoVersion by ClusterRepository.riderPhotoVersion.collectAsState()
-        val riderPhotoContext = LocalContext.current
-        val riderPhoto = remember(photoVersion, photoReady) {
-            val file = File(riderPhotoContext.filesDir, "rider_profile.jpg")
-            if (photoReady && file.exists()) BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() else null
-        }
-        OutlinedTextField(
-            value = name,
-            onValueChange = { ClusterRepository.setRiderName(it) },
-            label = { Text("Name shown on the dash") },
-            singleLine = true,
-            shape = RoundedCornerShape(JupiterMetrics.Button),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(8.dp))
-        SecondaryButton(
-            if (photoReady) "Change rider photo" else "Add rider photo",
-            onPickPhoto, Modifier.fillMaxWidth())
-        riderPhoto?.let { photo ->
-            Spacer(Modifier.height(8.dp))
-            Image(
-                bitmap = photo,
-                contentDescription = "Rider photo",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(80.dp).clip(CircleShape),
-            )
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Send greeting on connect", Modifier.weight(1f), fontSize = 13.sp,
-                color = JupiterColors.OnSurface)
-            JSwitch(
-                checked = showName,
-                onCheckedChange = { ClusterRepository.setRiderNameEnabled(it) },
-            )
-        }
-    }
-    Spacer(Modifier.height(10.dp))
-    RedCard {
-        Label("OVERSPEED ALERT")
-        Spacer(Modifier.height(8.dp))
-        val alert by ClusterRepository.highSpeedAlert.collectAsState()
-        val limit by ClusterRepository.highSpeedAlertSpeed.collectAsState()
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Enable Speed Alerts", Modifier.weight(1f), fontSize = 13.sp,
-                color = JupiterColors.OnSurface)
-            JSwitch(
-                checked = alert,
-                onCheckedChange = { ClusterRepository.setHighSpeedAlert(it) },
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        Text("Alert set at $limit km/h", fontSize = 13.sp, color = JupiterColors.OnSurface)
-        Slider(
-            value = limit.toFloat(),
-            onValueChange = { ClusterRepository.setHighSpeedAlertSpeed(kotlin.math.round(it).toInt()) },
-            valueRange = 40f..80f,
-            steps = 40, // every km/h from 40 to 80
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("40", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
-            Text("60", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
-            Text("80", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
-        }
-    }
-}
+
 
 /** Static device/cloud information, after the cluster controls. */
-@Composable
-private fun SettingsCard(email: String?, notificationAccess: Boolean) {
-    RedCard {
-        Label("CLUSTER")
-        Spacer(Modifier.height(10.dp))
-        listOf("Model" to "Jupiter 125", "Protocol" to "SmartXonnect BLE",
-            "Link" to if (notificationAccess) "Ready" else "Needs access").forEach { (k, v) ->
-            Row(Modifier.padding(vertical = 4.dp)) {
-                Text(k, Modifier.weight(1f), fontSize = 13.sp,
-                    color = JupiterColors.OnSurfaceVariant)
-                Text(v, fontSize = 13.sp,
-                    color = if (k == "Link") JupiterColors.Accent else JupiterColors.OnSurface)
-            }
-        }
-    }
-    Spacer(Modifier.height(10.dp))
-    RedCard(bar = true) {
-        Label("CLOUD SYNC")
-        Spacer(Modifier.height(8.dp))
-        Text(email ?: "Not signed in", fontSize = 15.sp, color = JupiterColors.OnSurface)
-    }
-}
 
 /** Permissions stay above the Log out button at the very bottom. */
-@Composable
-private fun PermissionsCard(
-    notificationAccess: Boolean,
-    bleReady: Boolean,
-    contactsGranted: Boolean,
-    callLogGranted: Boolean,
-    onNotificationAccess: () -> Unit,
-) {
-    RedCard {
-        Label("PERMISSIONS")
-        Spacer(Modifier.height(12.dp))
-        listOf(
-            Triple(Icons.Rounded.Bluetooth, "Bluetooth connect and scan", bleReady),
-            Triple(Icons.Rounded.LocationOn, "Location", true),
-            Triple(Icons.Rounded.Notifications, "Notifications", true),
-            Triple(Icons.Rounded.NotificationsActive, "Notification access", notificationAccess),
-            Triple(Icons.Rounded.Person, "Contacts (caller names)", contactsGranted),
-            Triple(Icons.Rounded.Call, "Call log (missed calls)", callLogGranted),
-        ).forEach { (icon, name, ok) ->
-            Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconCircle(icon, name)
-                Spacer(Modifier.width(12.dp))
-                Text(name, Modifier.weight(1f), fontSize = 14.sp,
-                    color = JupiterColors.OnSurface)
-                if (ok) Icon(Icons.Rounded.Check, "Granted",
-                    modifier = Modifier.size(20.dp), tint = JupiterColors.Accent)
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Text("Notification access", fontSize = 13.sp, color = JupiterColors.Accent,
-            modifier = Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(JupiterMetrics.Chip))
-                .clickable { onNotificationAccess() }
-                .padding(vertical = 12.dp))
-    }
-}
 
 /** One shared add form, used by the More card and the full-screen list. */
 @Composable
-private fun IssueForm() {
+internal fun IssueForm() {
     var title by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var severity by remember { mutableStateOf("medium") }
@@ -1478,7 +1213,7 @@ private fun IssueForm() {
 }
 
 @Composable
-private fun IssueRow(issue: ServiceIssue, onClick: () -> Unit) {
+internal fun IssueRow(issue: ServiceIssue, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick),
         verticalAlignment = Alignment.Top,
@@ -1504,7 +1239,7 @@ private fun IssueRow(issue: ServiceIssue, onClick: () -> Unit) {
  * open with the reason so a tap can never silently lose track of an issue.
  */
 @Composable
-private fun IssueOptionsDialog(issue: ServiceIssue, onDismiss: () -> Unit) {
+internal fun IssueOptionsDialog(issue: ServiceIssue, onDismiss: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
@@ -1568,36 +1303,6 @@ private fun IssueOptionsDialog(issue: ServiceIssue, onDismiss: () -> Unit) {
 }
 
 /** Quick-add in More: at most two rows, with a Show more for the rest. */
-@Composable
-private fun ServiceIssuesCard(onShowAll: () -> Unit) {
-    val issues by CloudGarageStore.issues.collectAsState()
-    var selected by remember { mutableStateOf<ServiceIssue?>(null) }
-    RedCard {
-        Label("SERVICE ISSUES TO REPORT")
-        Spacer(Modifier.height(12.dp))
-        IssueForm()
-        Spacer(Modifier.height(14.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
-        Spacer(Modifier.height(14.dp))
-        if (issues.isEmpty()) {
-            Text("No issues reported yet.", fontSize = 13.sp,
-                color = JupiterColors.OnSurfaceVariant)
-        } else {
-            issues.take(2).forEachIndexed { i, issue ->
-                if (i > 0) Spacer(Modifier.height(12.dp))
-                IssueRow(issue) { selected = issue }
-            }
-            if (issues.size > 2) {
-                Spacer(Modifier.height(12.dp))
-                SecondaryButton("Show more (${issues.size - 2} more)", onShowAll,
-                    Modifier.fillMaxWidth())
-            }
-        }
-    }
-    selected?.let { issue ->
-        IssueOptionsDialog(issue, onDismiss = { selected = null })
-    }
-}
 
 /** Full-screen list reached from Show more; adding here writes to the cloud. */
 @Composable
@@ -1681,14 +1386,14 @@ private fun ChoiceChip(
 
 /** Five slanted segments like TVS Connect's speedometer brightness control. */
 @Composable
-private fun BrightnessSegments(level: Int) {
+internal fun BrightnessSegments(level: Int) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Rounded.WbSunny, "Dim", Modifier.size(16.dp),
             tint = JupiterColors.OnSurfaceVariant)
         Spacer(Modifier.width(6.dp))
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             (1..5).forEach { step ->
-                Box(Modifier.weight(1f).height(15.dp)
+                Box(Modifier.weight(1f).height(12.dp)
                     .clickable {
                         ClusterRepository.setIllumination(step)
                         // Write only when the rider changes the slider. The
@@ -1723,222 +1428,8 @@ private fun BrightnessSegments(level: Int) {
  * A chip tap applies immediately and is persisted, so reconnecting does not
  * keep re-writing frames or flipping the dash screen.
  */
-@Composable
-private fun ClusterControlsCard() {
-    val illumination by ClusterRepository.illumination.collectAsState()
-    val mode by ClusterRepository.rideMode.collectAsState()
-    val status by ClusterRepository.settingsStatus.collectAsState()
-    var roadName by remember { mutableStateOf("") }
 
-    RedCard {
-        Label("CLUSTER SETTINGS")
-        Spacer(Modifier.height(8.dp))
-
-        Text("Speedometer brightness", fontSize = 12.sp,
-            color = JupiterColors.OnSurfaceVariant)
-        Spacer(Modifier.height(4.dp))
-        BrightnessSegments(illumination)
-        Spacer(Modifier.height(8.dp))
-        Text("Ride mode", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            // Real bike modes: Auto, M6, M7 and M10. M7/M10 were confirmed
-            // working on this cluster before the chips were briefly changed.
-            listOf("Auto" to 0, "M6" to 6, "M7" to 7, "M10" to 10).forEach { (name, code) ->
-                ChoiceChip(name, mode == code,
-                    {
-                        ClusterRepository.setRideMode(code)
-                        ClusterRepository.applyClusterSettings()
-                    }, Modifier.weight(1f))
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Text(status, fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SecondaryButton("Trip A", { ClusterRepository.sendTrip(0, false) }, Modifier.weight(1f))
-            SecondaryButton("Trip B", { ClusterRepository.sendTrip(1, false) }, Modifier.weight(1f))
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SecondaryButton("Reset A", { ClusterRepository.sendTrip(0, true) }, Modifier.weight(1f))
-            SecondaryButton("Reset B", { ClusterRepository.sendTrip(1, true) }, Modifier.weight(1f))
-        }
-    }
-
-}
-
-@Composable
-private fun NotificationToggle(
-    label: String,
-    checked: Boolean,
-    hint: String? = null,
-    enabled: Boolean = true,
-    onChange: (Boolean) -> Unit,
-) {
-    val labelAlpha = if (enabled) 1f else 0.38f
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(label, fontSize = 13.sp, color = JupiterColors.OnSurface,
-                modifier = Modifier.alpha(labelAlpha))
-            if (hint != null) Text(hint, fontSize = 10.sp,
-                color = JupiterColors.OnSurfaceVariant,
-                modifier = Modifier.alpha(labelAlpha))
-        }
-        JSwitch(checked = checked, onCheckedChange = onChange, enabled = enabled)
-    }
-    Spacer(Modifier.height(6.dp))
-}
 
 /** Mirrors TVS Connect's Cluster Notifications screen (no Facebook option). */
-@Composable
-private fun ClusterNotificationsCard(
-    phoneMirroring: Boolean,
-    onPhoneMirroring: (Boolean) -> Unit,
-    mirroring: Boolean,
-    onMirroring: (Boolean) -> Unit,
-) {
-    val dnd by ClusterRepository.clusterDnd.collectAsState()
-    val whatsapp by ClusterRepository.whatsappNotifications.collectAsState()
-    val instagram by ClusterRepository.instagramNotifications.collectAsState()
-    val weather by ClusterRepository.weatherNotifications.collectAsState()
-    val sports by ClusterRepository.sportsNotifications.collectAsState()
-    val trafficEnabled by ClusterRepository.trafficEnabled.collectAsState()
-    RedCard {
-        Label("CLUSTER NOTIFICATIONS")
-        Spacer(Modifier.height(8.dp))
-        // DND is the card's master switch: while it is on, every other toggle
-        // here is inactive (dimmed and unchangeable, stored values kept), and
-        // turning DND off makes them active again with those values intact.
-        val othersEnabled = !dnd
-        // Call/message, navigation and traffic all surface on the cluster's
-        // notification cards, so their toggles live together here.
-        NotificationToggle("Call & Message on Cluster", phoneMirroring,
-            enabled = othersEnabled, onChange = onPhoneMirroring)
-        NotificationToggle("Navigation Mirroring", mirroring,
-            enabled = othersEnabled, onChange = onMirroring)
-        NotificationToggle("Traffic Screens", trafficEnabled,
-            enabled = othersEnabled,
-            onChange = { ClusterRepository.setTrafficEnabled(it) })
-        Spacer(Modifier.height(6.dp))
-        NotificationToggle("Do Not Disturb (DND)", dnd,
-            "Hide cluster notification cards") { ClusterRepository.setClusterDnd(it) }
-        Spacer(Modifier.height(6.dp))
-        Label("SOCIAL MEDIA NOTIFICATIONS")
-        Spacer(Modifier.height(6.dp))
-        // WhatsApp display is unchanged from the existing build; this toggle is
-        // stored for the cluster settings surface only. Facebook is not offered.
-        NotificationToggle("WhatsApp", whatsapp, enabled = othersEnabled) {
-            ClusterRepository.setWhatsappNotifications(it)
-        }
-        NotificationToggle("Instagram", instagram, enabled = othersEnabled) {
-            ClusterRepository.setInstagramNotifications(it)
-        }
-        Spacer(Modifier.height(6.dp))
-        Label("NOTIFICATIONS")
-        Spacer(Modifier.height(6.dp))
-        NotificationToggle("Weather", weather, enabled = othersEnabled) {
-            ClusterRepository.setWeatherNotifications(it)
-        }
-        NotificationToggle("Sports", sports, enabled = othersEnabled) {
-            ClusterRepository.setSportsNotifications(it)
-        }
-    }
-}
 
 /** Devices at the top, all settings below, in one scrollable "More" tab. */
-@Composable
-fun MoreScreenV2(
-    devices: List<ScannedDevice>,
-    rememberedAddress: String?,
-    bluetoothOn: Boolean,
-    onEnableBluetooth: () -> Unit,
-    onScan: () -> Unit,
-    onConnect: (String) -> Unit,
-    onForget: () -> Unit,
-    notificationAccess: Boolean,
-    bleReady: Boolean,
-    contactsGranted: Boolean,
-    callLogGranted: Boolean,
-    phoneMirroring: Boolean,
-    onPhoneMirroring: (Boolean) -> Unit,
-    mirroring: Boolean,
-    onMirroring: (Boolean) -> Unit,
-    email: String?,
-    onNotificationAccess: () -> Unit,
-    onSignOut: () -> Unit,
-    onPickPhoto: () -> Unit,
-    onShowAllIssues: () -> Unit,
-    onShowAllDevices: () -> Unit,
-    onSync: () -> Unit,
-    onTab: (Int) -> Unit,
-) {
-    JupiterShell("More", "DEVICES & SETTINGS", 4, onTab, {}) {
-        Spacer(Modifier.height(4.dp))
-        // Requested order: Last connected, Nearby, rider greeting, high-speed
-        // alert, cluster notification cards, cluster settings, Settings,
-        // Permissions, then Log out.
-        DevicesContent(devices, rememberedAddress, bluetoothOn, bleReady, onEnableBluetooth,
-            onScan, onConnect, onForget, onShowAllDevices)
-        Spacer(Modifier.height(22.dp))
-        Label("SETTINGS")
-        Spacer(Modifier.height(10.dp))
-        DailyControlsContent(onPickPhoto)
-        Spacer(Modifier.height(18.dp))
-        ClusterNotificationsCard(phoneMirroring, onPhoneMirroring,
-            mirroring, onMirroring)
-        Spacer(Modifier.height(18.dp))
-        ClusterControlsCard()
-        Spacer(Modifier.height(18.dp))
-        ServiceIssuesCard(onShowAllIssues)
-        Spacer(Modifier.height(18.dp))
-        SettingsCard(email, notificationAccess)
-        Spacer(Modifier.height(18.dp))
-        PermissionsCard(notificationAccess, bleReady, contactsGranted,
-            callLogGranted, onNotificationAccess)
-        if (email != null) {
-            Spacer(Modifier.height(18.dp))
-            SecondaryButton("Log out", onSignOut, Modifier.fillMaxWidth())
-        }
-        // Cloud sync status moved here from the Rides header: it belongs with
-        // the account controls, not above the ride metrics.
-        val syncLabel by CloudGarageStore.lastSyncLabel.collectAsState()
-        val appSync by ClusterRepository.syncStatus.collectAsState()
-        val autoSync by ClusterRepository.autoSyncEnabled.collectAsState()
-        val restoreStatus by RideStore.restoreStatus.collectAsState()
-        Spacer(Modifier.height(18.dp))
-        Label("CLOUD SYNC")
-        Spacer(Modifier.height(10.dp))
-        RedCard {
-            Text(if (autoSync) "Auto sync: ON" else "Auto sync: OFF",
-                fontSize = 13.sp, color = JupiterColors.OnSurface)
-            Spacer(Modifier.height(4.dp))
-            Text("Syncs automatically and whenever the app is opened.",
-                fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
-            Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                SecondaryButton("Sync now", onSync, Modifier.weight(1f))
-                Spacer(Modifier.width(8.dp))
-                SecondaryButton(if (autoSync) "Disable auto" else "Enable auto",
-                    { ClusterRepository.setAutoSync(!autoSync) }, Modifier.weight(1f))
-            }
-            Spacer(Modifier.height(10.dp))
-            // Sync status is shown by default (not hidden when blank).
-            Text(appSync, fontSize = 12.sp, color = JupiterColors.Accent,
-                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
-            Spacer(Modifier.height(4.dp))
-            Text(syncLabel, fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant,
-                modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
-            if (restoreStatus.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
-                Text(restoreStatus, fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        // Visible build marker: makes it obvious which APK is actually running.
-        Spacer(Modifier.height(6.dp))
-        Text("Jupiter Connect v${BuildConfig.VERSION_NAME} · GPS park build",
-            fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant,
-            modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
-    }
-}
