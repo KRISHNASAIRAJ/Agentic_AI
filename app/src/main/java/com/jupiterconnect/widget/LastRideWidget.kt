@@ -10,12 +10,12 @@ import androidx.glance.AndroidResourceImageProvider
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
-import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.background
 import androidx.glance.appwidget.action.actionStartActivity
+import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
@@ -40,8 +40,9 @@ import com.jupiterconnect.session.RideRepository
 /**
  * 2x2 dark "Last ride" widget, always dark regardless of system theme.
  *
- * Card: #121216 fill, #2A2A30 0.5dp border, 24dp corners (one shape drawable,
- * so every launcher renders the same card). Layout, top to bottom with space
+ * Card: #121216 fill, #2A2A30 0.5dp border, 24dp corners (layered Glance
+ * boxes with cornerRadius — never a shape-drawable ImageProvider background,
+ * see the note at the card Box). Layout, top to bottom with space
  * between: red motorbike + "LAST RIDE" label, distance + unit over the
  * Avg/Top line, and the ride's total travel time at the bottom.
  */
@@ -95,17 +96,31 @@ private fun LastRideContent() {
     val tall = LocalSize.current.height >= 160.dp
     val gapAfterLabel = if (tall) 24.dp else 10.dp
     val gapBeforeTime = if (tall) 28.dp else 8.dp
+    // Layered boxes (border color outside, card color inside) with Glance's
+    // own cornerRadius — the pattern from the original working widget. Do
+    // NOT go back to background(ImageProvider(shapeDrawable)): Glance
+    // rasterizes background images to bitmaps for RemoteViews and a <shape>
+    // drawable has no intrinsic size, which fails the whole widget load
+    // ("An error occurred while loading widget" on the launcher).
     Box(
         modifier = GlanceModifier
             .fillMaxSize()
-            .background(ImageProvider(R.drawable.last_ride_widget_preview_bg))
-            .clickable(actionStartActivity(intent))
-            .padding(12.dp),
+            .background(widgetColor(0xFF2A2A30))
+            .cornerRadius(24.dp)
+            .padding(0.5.dp)
+            .clickable(actionStartActivity(intent)),
     ) {
-        Column(
-            GlanceModifier.fillMaxSize(),
-            verticalAlignment = Alignment.CenterVertically,
+        Box(
+            modifier = GlanceModifier
+                .fillMaxSize()
+                .background(widgetColor(0xFF121216))
+                .cornerRadius(24.dp)
+                .padding(12.dp),
         ) {
+            Column(
+                GlanceModifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Image(
                     provider = AndroidResourceImageProvider(R.drawable.ic_scooter),
@@ -139,6 +154,7 @@ private fun LastRideContent() {
             Text(stats, style = TextStyle(fontSize = 12.sp, color = white))
             Spacer(GlanceModifier.height(gapBeforeTime))
             Text(duration, style = TextStyle(fontSize = 11.sp, color = grey))
+            }
         }
     }
 }
