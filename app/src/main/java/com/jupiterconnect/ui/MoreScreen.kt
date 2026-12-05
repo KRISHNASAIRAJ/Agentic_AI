@@ -37,6 +37,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.BluetoothDisabled
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Call
@@ -54,13 +55,18 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Route
+import androidx.compose.material.icons.rounded.SentimentSatisfied
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Traffic
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.AlertDialog
@@ -93,8 +99,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -269,26 +282,43 @@ private fun MoreSubScreen(
     }
 }
 
-/** Shared switch for the More screens: red when on, dark grey when off. */
+/**
+ * Shared switch for the More screens: compact 44x26 pill, red when on,
+ * dark grey when off, white thumb sliding between the edges.
+ */
 @Composable
 private fun MoreSwitch(
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     enabled: Boolean = true,
 ) {
-    androidx.compose.material3.Switch(
-        checked = checked,
-        onCheckedChange = onChange,
-        enabled = enabled,
-        colors = androidx.compose.material3.SwitchDefaults.colors(
-            checkedTrackColor = MoreRed,
-            checkedThumbColor = Color.White,
-            uncheckedTrackColor = MoreBorder,
-            uncheckedThumbColor = MoreGrey,
-            disabledCheckedTrackColor = MoreRed.copy(alpha = 0.38f),
-            disabledUncheckedTrackColor = MoreBorder.copy(alpha = 0.38f),
-        ),
+    val thumbX by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (checked) 21f else 3f,
+        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        label = "moreSwitch",
     )
+    Box(
+        Modifier
+            .width(44.dp)
+            .height(26.dp)
+            .clip(RoundedCornerShape(50.dp))
+            .background(if (checked) MoreRed else MoreBorder)
+            .alpha(if (enabled) 1f else 0.38f)
+            .clickable(role = Role.Switch, enabled = enabled) { onChange(!checked) }
+            .semantics {
+                role = Role.Switch
+                stateDescription = if (checked) "On" else "Off"
+            },
+    ) {
+        Box(
+            Modifier
+                .offset { IntOffset(thumbX.dp.roundToPx(), 0) }
+                .size(20.dp)
+                .align(Alignment.CenterStart)
+                .clip(CircleShape)
+                .background(Color.White),
+        )
+    }
 }
 
 /** 42dp pill button: filled red, or red outline with red text. */
@@ -509,10 +539,15 @@ private fun ClusterCard(
     MoreCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(34.dp).clip(CircleShape).background(MoreRedTint),
+                Modifier.size(34.dp).clip(CircleShape)
+                    .background(if (bluetoothOn) MoreRedTint else MoreChipBg),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Bluetooth, "Bluetooth", Modifier.size(17.dp), MoreRed)
+                Icon(
+                    if (bluetoothOn) Icons.Rounded.Bluetooth else Icons.Rounded.BluetoothDisabled,
+                    "Bluetooth", Modifier.size(17.dp),
+                    if (bluetoothOn) MoreRed else MoreGrey,
+                )
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -533,7 +568,9 @@ private fun ClusterCard(
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Bluetooth is off", Modifier.weight(1f), fontSize = 13.sp, color = MoreGrey)
+                Icon(Icons.Rounded.Bluetooth, "Bluetooth off", Modifier.size(16.dp), MoreRed)
+                Spacer(Modifier.width(8.dp))
+                Text("Bluetooth is off", Modifier.weight(1f), fontSize = 13.sp, color = Color.White)
                 Text("Turn on", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MoreRed,
                     modifier = Modifier
                         .clip(RoundedCornerShape(50.dp))
@@ -543,17 +580,19 @@ private fun ClusterCard(
         }
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PrimaryButton("Reconnect", {
+            MorePillButton("Reconnect", Icons.Rounded.Refresh, filled = true,
+                modifier = Modifier.weight(1f)) {
                 // Prefer the discovered cluster (TVSHD...) over a stale
                 // remembered TVSBT audio device.
                 val cluster = devices.firstOrNull { it.isCluster }
                 connect(cluster?.address ?: rememberedAddress,
                     cluster?.name ?: "the bike")
-            }, Modifier.weight(1f))
-            SecondaryButton("Scan", {
+            }
+            MorePillButton("Scan", Icons.Rounded.Radar, filled = false,
+                modifier = Modifier.weight(1f)) {
                 onScan()
                 showSheet = true
-            }, Modifier.weight(1f))
+            }
         }
         if (connectResult.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
@@ -639,24 +678,30 @@ private fun QuickToggles(
     val trafficEnabled by ClusterRepository.trafficEnabled.collectAsState()
     val othersEnabled = !dnd
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            Modifier.height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             QuickToggleTile(
                 Icons.Rounded.Call, "Calls and messages", phoneMirroring, othersEnabled,
-                onPhoneMirroring, Modifier.weight(1f),
+                onPhoneMirroring, Modifier.weight(1f).fillMaxHeight(),
             )
             QuickToggleTile(
                 Icons.Rounded.Navigation, "Navigation mirroring", mirroring, othersEnabled,
-                onMirroring, Modifier.weight(1f),
+                onMirroring, Modifier.weight(1f).fillMaxHeight(),
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            Modifier.height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             QuickToggleTile(
-                Icons.Rounded.Route, "Traffic screens", trafficEnabled, othersEnabled,
-                { ClusterRepository.setTrafficEnabled(it) }, Modifier.weight(1f),
+                Icons.Rounded.Traffic, "Traffic screens", trafficEnabled, othersEnabled,
+                { ClusterRepository.setTrafficEnabled(it) }, Modifier.weight(1f).fillMaxHeight(),
             )
             QuickToggleTile(
-                Icons.Rounded.DoNotDisturbOn, "Do not disturb", dnd, true,
-                { ClusterRepository.setClusterDnd(it) }, Modifier.weight(1f),
+                Icons.Rounded.NightsStay, "Do not disturb", dnd, true,
+                { ClusterRepository.setClusterDnd(it) }, Modifier.weight(1f).fillMaxHeight(),
             )
         }
     }
@@ -672,22 +717,26 @@ private fun QuickToggleTile(
     modifier: Modifier = Modifier,
 ) {
     MoreCard(modifier, padding = 12.dp) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(if (enabled) MoreRedTint else MoreChipBg),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(icon, "$label icon", Modifier.size(17.dp),
-                    if (enabled) MoreRed else MoreGrey.copy(alpha = 0.38f))
+        Column(Modifier.fillMaxHeight()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(if (enabled) MoreRedTint else MoreChipBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, "$label icon", Modifier.size(17.dp),
+                        if (enabled) MoreRed else MoreGrey.copy(alpha = 0.38f))
+                }
+                Spacer(Modifier.weight(1f))
+                MoreSwitch(checked, onChange, enabled)
             }
-            Spacer(Modifier.width(8.dp))
-            Text(label, Modifier.weight(1f).alpha(if (enabled) 1f else 0.38f),
-                fontSize = 13.sp, color = Color.White, maxLines = 1,
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(10.dp))
+            Text(label, Modifier.alpha(if (enabled) 1f else 0.38f),
+                fontSize = 13.sp, color = Color.White, maxLines = 2,
                 overflow = TextOverflow.Ellipsis)
-            MoreSwitch(checked, onChange, enabled)
         }
     }
 }
@@ -755,7 +804,7 @@ private fun SettingsListCard(
         ) { onRoute(MoreRoute.Overspeed) }
         SettingsDivider()
         SettingsRow(
-            Icons.Rounded.Person, "Rider greeting",
+            Icons.Rounded.SentimentSatisfied, "Rider greeting",
             "${riderName.ifBlank { "Rider" }} · ${if (riderNameOn) "On connect" else "Off"}", null,
         ) { onRoute(MoreRoute.Greeting) }
         SettingsDivider()
@@ -959,10 +1008,10 @@ private fun NotificationsSubScreen(
             SettingsSwitchRow(Icons.Rounded.Navigation, "Navigation mirroring", null,
                 mirroring, othersEnabled, onMirroring)
             SettingsDivider()
-            SettingsSwitchRow(Icons.Rounded.Route, "Traffic screens", null,
+            SettingsSwitchRow(Icons.Rounded.Traffic, "Traffic screens", null,
                 trafficEnabled, othersEnabled) { ClusterRepository.setTrafficEnabled(it) }
             SettingsDivider()
-            SettingsSwitchRow(Icons.Rounded.DoNotDisturbOn, "Do not disturb",
+            SettingsSwitchRow(Icons.Rounded.NightsStay, "Do not disturb",
                 "Hide cluster notification cards", dnd) {
                 ClusterRepository.setClusterDnd(it)
             }
