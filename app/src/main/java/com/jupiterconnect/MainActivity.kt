@@ -443,6 +443,8 @@ fun JupiterApp() {
                 onForget = { forgetDevice() },
                 notificationAccess = notificationAccess,
                 bleReady = permStatus.bluetooth,
+                locationGranted = permStatus.location,
+                notificationsGranted = permStatus.notifications,
                 contactsGranted = permStatus.contacts,
                 callLogGranted = permStatus.callLog,
                 phoneMirroring = phoneMirroring,

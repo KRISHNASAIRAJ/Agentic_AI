@@ -139,6 +139,8 @@ fun MoreScreenV2(
     onForget: () -> Unit,
     notificationAccess: Boolean,
     bleReady: Boolean,
+    locationGranted: Boolean,
+    notificationsGranted: Boolean,
     contactsGranted: Boolean,
     callLogGranted: Boolean,
     phoneMirroring: Boolean,
@@ -181,6 +183,8 @@ fun MoreScreenV2(
                     onConnect = onConnect,
                     onForget = onForget,
                     notificationAccess = notificationAccess,
+                    locationGranted = locationGranted,
+                    notificationsGranted = notificationsGranted,
                     contactsGranted = contactsGranted,
                     callLogGranted = callLogGranted,
                     phoneMirroring = phoneMirroring,
@@ -214,7 +218,8 @@ fun MoreScreenV2(
                 MoreRoute.Permissions -> MoreSubScreen(
                     "PERMISSIONS", "Permissions", { route = MoreRoute.Main }) {
                     PermissionsSubScreen(
-                        notificationAccess, bleReady, contactsGranted, callLogGranted,
+                        notificationAccess, bleReady, locationGranted, notificationsGranted,
+                        contactsGranted, callLogGranted,
                         onNotificationAccess, onRequestPermissions, onEnableBluetooth,
                     )
                 }
@@ -398,6 +403,8 @@ private fun MoreMain(
     onConnect: (String) -> Unit,
     onForget: () -> Unit,
     notificationAccess: Boolean,
+    locationGranted: Boolean,
+    notificationsGranted: Boolean,
     contactsGranted: Boolean,
     callLogGranted: Boolean,
     phoneMirroring: Boolean,
@@ -416,7 +423,8 @@ private fun MoreMain(
         )
         QuickToggles(phoneMirroring, onPhoneMirroring, mirroring, onMirroring)
         SettingsListCard(
-            bleReady, notificationAccess, contactsGranted, callLogGranted, onRoute,
+            bleReady, locationGranted, notificationsGranted,
+            notificationAccess, contactsGranted, callLogGranted, onRoute,
         )
         if (email != null) {
             LogoutButton(onSignOut)
@@ -687,6 +695,8 @@ private fun QuickToggleTile(
 @Composable
 private fun SettingsListCard(
     bleReady: Boolean,
+    locationGranted: Boolean,
+    notificationsGranted: Boolean,
     notificationAccess: Boolean,
     contactsGranted: Boolean,
     callLogGranted: Boolean,
@@ -718,8 +728,10 @@ private fun SettingsListCard(
         if (weather) add("Weather")
         if (sports) add("Sports")
     }
-    val granted = listOf(bleReady, true, true, notificationAccess, contactsGranted, callLogGranted)
-        .count { it }
+    val granted = listOf(
+        bleReady, locationGranted, notificationsGranted,
+        notificationAccess, contactsGranted, callLogGranted,
+    ).count { it }
     val cloudSubtitle = listOf(
         if (autoSync) "Auto on" else "Auto off",
         "${rideCount.size} rides",
@@ -1211,6 +1223,8 @@ private fun ServiceIssuesSubScreen() {
 private fun PermissionsSubScreen(
     notificationAccess: Boolean,
     bleReady: Boolean,
+    locationGranted: Boolean,
+    notificationsGranted: Boolean,
     contactsGranted: Boolean,
     callLogGranted: Boolean,
     onNotificationAccess: () -> Unit,
@@ -1226,9 +1240,13 @@ private fun PermissionsSubScreen(
             if (bleReady) "Ready to find and talk to the cluster" else "Needed to talk to the cluster",
             bleReady, onEnableBluetooth),
         PermItem(Icons.Rounded.LocationOn, "Location",
-            "GPS for parking spot and weather", true, onRequestPermissions),
+            if (locationGranted) "GPS for parking spot and weather"
+            else "Needed for the parked spot and weather",
+            locationGranted, onRequestPermissions),
         PermItem(Icons.Rounded.Notifications, "Notifications",
-            "Show cluster alerts on the phone", true, onRequestPermissions),
+            if (notificationsGranted) "Show cluster alerts on the phone"
+            else "Needed for call and message alerts",
+            notificationsGranted, onRequestPermissions),
         PermItem(Icons.Rounded.NotificationsActive, "Notification access",
             if (notificationAccess) "Can read Maps and message notifications"
             else "Needed for navigation and call alerts",
@@ -1432,7 +1450,8 @@ private fun MorePreviewBluetoothOff() {
         MoreScreenV2(
             devices = emptyList(), rememberedAddress = null, bluetoothOn = false,
             onEnableBluetooth = {}, onScan = {}, onConnect = {}, onForget = {},
-            notificationAccess = false, bleReady = false, contactsGranted = false,
+            notificationAccess = false, bleReady = false, locationGranted = false,
+            notificationsGranted = false, contactsGranted = false,
             callLogGranted = false, phoneMirroring = true, onPhoneMirroring = {},
             mirroring = true, onMirroring = {}, email = "rider@example.com",
             onNotificationAccess = {}, onSignOut = {}, onPickPhoto = {},
@@ -1452,7 +1471,8 @@ private fun MorePreviewConnected() {
             ),
             rememberedAddress = "AA:BB:CC:DD:EE:FF", bluetoothOn = true,
             onEnableBluetooth = {}, onScan = {}, onConnect = {}, onForget = {},
-            notificationAccess = true, bleReady = true, contactsGranted = true,
+            notificationAccess = true, bleReady = true, locationGranted = true,
+            notificationsGranted = true, contactsGranted = true,
             callLogGranted = true, phoneMirroring = true, onPhoneMirroring = {},
             mirroring = true, onMirroring = {}, email = "rider@example.com",
             onNotificationAccess = {}, onSignOut = {}, onPickPhoto = {},
@@ -1469,7 +1489,8 @@ private fun MorePreviewPermissionsMissing() {
             devices = emptyList(), rememberedAddress = "AA:BB:CC:DD:EE:FF",
             bluetoothOn = true,
             onEnableBluetooth = {}, onScan = {}, onConnect = {}, onForget = {},
-            notificationAccess = false, bleReady = false, contactsGranted = false,
+            notificationAccess = false, bleReady = false, locationGranted = false,
+            notificationsGranted = false, contactsGranted = false,
             callLogGranted = false, phoneMirroring = false, onPhoneMirroring = {},
             mirroring = false, onMirroring = {}, email = null,
             onNotificationAccess = {}, onSignOut = {}, onPickPhoto = {},
@@ -1515,7 +1536,7 @@ private fun MorePreviewServiceIssues() {
 @Composable
 private fun MorePreviewPermissions() {
     Box(Modifier.background(Color.Black).padding(10.dp)) {
-        PermissionsSubScreen(false, true, false, true, {}, {}, {})
+        PermissionsSubScreen(false, true, true, false, false, true, {}, {}, {})
     }
 }
 
@@ -1523,7 +1544,7 @@ private fun MorePreviewPermissions() {
 @Composable
 private fun MorePreviewPermissionsGranted() {
     Box(Modifier.background(Color.Black).padding(10.dp)) {
-        PermissionsSubScreen(true, true, true, true, {}, {}, {})
+        PermissionsSubScreen(true, true, true, true, true, true, {}, {}, {})
     }
 }
 
