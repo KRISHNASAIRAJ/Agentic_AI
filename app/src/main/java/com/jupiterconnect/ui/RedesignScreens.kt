@@ -47,11 +47,14 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
+import androidx.compose.material.icons.rounded.BluetoothDisabled
+import androidx.compose.material.icons.rounded.Eco
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LocalGasStation
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LocationOn
@@ -60,6 +63,8 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Place
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TwoWheeler
@@ -254,9 +259,9 @@ internal fun ScooterBadge(label: String) = Box(
 }
 
 /**
- * Compact stat row for half-width cards: 28dp red-tint badge, grey label
- * taking the slack (weight), value hugging the right edge — no overlap at
- * large font scales.
+ * Compact stat row for half-width cards: 28dp red-tint badge, then the
+ * label and value grouped inline ("Temp 78 °C") so nothing can collide
+ * with the card edge at large font scales.
  */
 @Composable
 private fun IconStatRow(icon: ImageVector, label: String, value: String) {
@@ -266,11 +271,42 @@ private fun IconStatRow(icon: ImageVector, label: String, value: String) {
             Icon(icon, label, modifier = Modifier.size(16.dp), tint = JupiterColors.Accent)
         }
         Spacer(Modifier.width(8.dp))
-        Text(label, Modifier.weight(1f), fontSize = 12.sp,
+        Text(label, fontSize = 12.sp,
             color = JupiterColors.OnSurfaceVariant, maxLines = 1, softWrap = false)
+        Spacer(Modifier.width(6.dp))
         Text(value, Modifier.wrapContentWidth(), style = NumberStyle,
             fontSize = 13.sp, fontWeight = FontWeight.Medium,
             color = JupiterColors.OnSurface, maxLines = 1, softWrap = false)
+    }
+}
+
+/** Last-known vitals stat: red-tint badge with label over the value. */
+@Composable
+private fun VitalsStat(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    unit: String,
+    modifier: Modifier = Modifier,
+) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(34.dp).clip(CircleShape).background(JupiterColors.RedTint),
+            contentAlignment = Alignment.Center) {
+            Icon(icon, label, modifier = Modifier.size(17.dp), tint = JupiterColors.Accent)
+        }
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(label, fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(value, style = NumberStyle, fontSize = 20.sp,
+                    fontWeight = FontWeight.Medium, color = JupiterColors.OnSurface,
+                    maxLines = 1, softWrap = false)
+                Spacer(Modifier.width(3.dp))
+                Text(unit, fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 2.dp))
+            }
+        }
     }
 }
 
@@ -327,14 +363,14 @@ private fun ColdStartCardV2() {
     }
     RedCard(bar = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(92.dp), contentAlignment = Alignment.Center) {
-                Canvas(Modifier.size(92.dp)) {
+            Box(Modifier.size(76.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.size(76.dp)) {
                     drawCircle(
                         brush = androidx.compose.ui.graphics.Brush.radialGradient(
                             listOf(glow.copy(alpha = 0.35f), Color.Transparent)),
                         radius = size.minDimension * 0.5f,
                     )
-                    val stroke = 7.dp.toPx()
+                    val stroke = 6.dp.toPx()
                     val inset = stroke / 2 + 3.dp.toPx()
                     val arc = Size(size.width - inset * 2, size.height - inset * 2)
                     val top = Offset(inset, inset)
@@ -343,15 +379,12 @@ private fun ColdStartCardV2() {
                     drawArc(glow, -90f, 360f * state.progress / 100f, false, top, arc,
                         style = Stroke(stroke, cap = StrokeCap.Round))
                 }
-                Text("${state.progress}%", fontSize = 20.sp, fontWeight = FontWeight.Medium,
-                    color = JupiterColors.OnSurface)
+                Text("${state.progress}%", fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                    color = JupiterColors.OnSurface, maxLines = 1)
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(phaseIcon, phaseSymbol,
-                        modifier = Modifier.size(18.dp), tint = JupiterColors.Accent)
-                    Spacer(Modifier.width(8.dp))
                     Box(
                         Modifier.clip(RoundedCornerShape(999.dp))
                             .background(JupiterColors.RedTint)
@@ -369,7 +402,8 @@ private fun ColdStartCardV2() {
                         noData -> "No engine data"
                         else -> state.message
                     },
-                    fontSize = 15.sp, color = JupiterColors.OnSurface,
+                    fontSize = 17.sp, fontWeight = FontWeight.Medium,
+                    color = JupiterColors.OnSurface,
                     maxLines = 2,
                 )
                 Spacer(Modifier.height(4.dp))
@@ -377,10 +411,10 @@ private fun ColdStartCardV2() {
                 // the cluster sends temperature bytes, only show the spec and
                 // the fact that no engine data is available.
                 Text(
-                    if (engineOff || noData) "Air Cooled · No Engine Data"
+                    if (engineOff || noData) "Air cooled · No engine data"
                     else "target ${state.targetC}°C · start ${state.startTemp}°C · " +
                         "ambient ${state.ambientC}°C",
-                    fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant,
+                    fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant,
                     maxLines = 2,
                 )
             }
@@ -468,11 +502,21 @@ fun HomeScreenV2(
         Spacer(Modifier.height(4.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // FUEL - tall left card (auto height, 332dp = two right cards + gap)
-            Box(Modifier.weight(170f).heightIn(min = 332.dp)
+            Box(Modifier.weight(170f).heightIn(min = 374.dp)
                 .clip(RoundedCornerShape(JupiterMetrics.Card)).background(JupiterColors.Low)
                 .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Card))) {
                 Column(Modifier.padding(18.dp).fillMaxSize()) {
-                    Label("FUEL")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Label("FUEL")
+                        Spacer(Modifier.weight(1f))
+                        Box(Modifier.size(34.dp).clip(CircleShape)
+                            .background(JupiterColors.RedTint),
+                            contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.LocalGasStation, "Fuel",
+                                modifier = Modifier.size(17.dp), tint = JupiterColors.Accent)
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
                     val fuel = if (telemetry.connected) telemetry.fuelBars else lastReading.fuelBars
                     val pct = (fuel.coerceIn(0, 6) * 100 / 6)
                     // Disconnected: the last known fuel shows grey with the
@@ -502,8 +546,7 @@ fun HomeScreenV2(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("${fuel.coerceIn(0, 6)}/6", fontSize = 26.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = if (telemetry.connected) JupiterColors.OnSurface
-                                    else JupiterColors.OnSurfaceVariant,
+                                color = JupiterColors.OnSurface,
                                 maxLines = 1, softWrap = false)
                             if (!telemetry.connected && lastSeenLabel != null) {
                                 Spacer(Modifier.height(4.dp))
@@ -521,7 +564,9 @@ fun HomeScreenV2(
                             .align(Alignment.CenterHorizontally)
                             .clip(CircleShape)
                             .background(Color(0xFF1C1C22))
-                            .border(1.dp, JupiterColors.Outline, CircleShape)
+                            .border(1.dp,
+                                if (driving) JupiterColors.Accent.copy(alpha = 0.55f)
+                                else JupiterColors.Outline, CircleShape)
                             .clickable { ClusterRepository.setDrivingMode(!driving) },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -530,7 +575,7 @@ fun HomeScreenV2(
                             contentDescription = if (driving) "Driving mode on - tap to turn off"
                                 else "Driving mode off - tap to turn on",
                             modifier = Modifier.size(24.dp),
-                            tint = if (telemetry.connected) JupiterColors.Accent
+                            tint = if (driving) JupiterColors.Accent
                                 else JupiterColors.OnSurfaceVariant,
                         )
                     }
@@ -556,14 +601,25 @@ fun HomeScreenV2(
                 val weeklyStats by RideStore.weeklyStats.collectAsState()
                 ThisWeekCard(
                     stats = weeklyStats,
-                    modifier = Modifier.heightIn(min = 161.dp),
+                    modifier = Modifier.heightIn(min = 182.dp),
                     onClick = { onTab(2) },
                 )
-                Box(Modifier.heightIn(min = 161.dp).clip(RoundedCornerShape(JupiterMetrics.Card))
+                Box(Modifier.heightIn(min = 182.dp).clip(RoundedCornerShape(JupiterMetrics.Card))
                     .background(JupiterColors.Low)
                     .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Card))) {
                     Column(Modifier.padding(18.dp)) {
-                        Label("ODOMETER")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("ODOMETER", Modifier.weight(1f), fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp,
+                                color = JupiterColors.OnSurfaceVariant, maxLines = 1)
+                            Box(Modifier.size(34.dp).clip(CircleShape)
+                                .background(JupiterColors.RedTint),
+                                contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Speed, "Odometer",
+                                    modifier = Modifier.size(17.dp), tint = JupiterColors.Accent)
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
                         val cloudOdo by CloudGarageStore.odometerKm.collectAsState()
                         val odo = maxOf(telemetry.odometerKm, lastReading.odometerKm, cloudOdo)
                         BigValue("%.1f".format(odo), "km", 30)
@@ -574,33 +630,75 @@ fun HomeScreenV2(
                         val rideTop = RideStore.liveTopSpeed.collectAsState().value
                         Text("Best $bestTop km/h", fontSize = 13.sp,
                             fontWeight = FontWeight.Medium, color = JupiterColors.Accent)
-                        Text(
-                            if (telemetry.tripMileageKmpl > 0)
-                                "This ride $rideTop km/h · ${telemetry.tripMileageKmpl} km/L"
-                            else "This ride $rideTop km/h", fontSize = 11.sp,
-                            color = JupiterColors.OnSurfaceVariant)
                     }
                 }
             }
         }
         Spacer(Modifier.height(10.dp))
         RedCard(bar = true) {
-            Label("CLUSTER LINK")
-            Spacer(Modifier.height(8.dp))
-            Text(if (telemetry.connected) "Connected" else "Disconnected",
-                fontSize = 18.sp, color = JupiterColors.OnSurface)
-            if (telemetry.connected && telemetry.address.isNotBlank()) {
-                Text(telemetry.address, fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+            val linkLastSeenMs by RideStore.lastSeenMs.collectAsState()
+            val linkSeenText = remember(linkLastSeenMs) {
+                if (linkLastSeenMs <= 0) null else {
+                    val tz = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+                    val dayFmt = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
+                        .apply { timeZone = tz }
+                    val whenDate = java.util.Date(linkLastSeenMs)
+                    val time = java.text.SimpleDateFormat("h:mm", java.util.Locale.US)
+                        .apply { timeZone = tz }.format(whenDate)
+                    if (dayFmt.format(whenDate) == dayFmt.format(java.util.Date()))
+                        "Last seen today · $time"
+                    else "Last seen ${java.text.SimpleDateFormat("d MMM", java.util.Locale.US)
+                        .apply { timeZone = tz }.format(whenDate)} · $time"
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF1C1C22)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (telemetry.connected) Icons.Rounded.Bluetooth
+                        else Icons.Rounded.BluetoothDisabled,
+                        "Cluster link",
+                        modifier = Modifier.size(22.dp),
+                        tint = if (telemetry.connected) JupiterColors.Accent
+                            else JupiterColors.OnSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("CLUSTER LINK", fontSize = 11.sp, letterSpacing = 1.sp,
+                        color = JupiterColors.OnSurfaceVariant, maxLines = 1)
+                    Text(if (telemetry.connected) "Connected" else "Disconnected",
+                        fontSize = 20.sp, fontWeight = FontWeight.Medium,
+                        color = JupiterColors.OnSurface, maxLines = 1)
+                    Text(
+                        if (telemetry.connected) telemetry.address.ifBlank { "Cluster linked" }
+                        else linkSeenText ?: "Waiting for cluster",
+                        fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             val err = telemetry.error
             if (!err.isNullOrBlank()) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(err, fontSize = 13.sp, color = JupiterColors.Error)
             }
             Spacer(Modifier.height(12.dp))
-            PrimaryButton(
-                if (telemetry.connected) "Find my cluster" else "Reconnect",
-                onFindCluster, Modifier.fillMaxWidth())
+            Box(
+                Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(50.dp))
+                    .background(JupiterColors.Accent)
+                    .clickable { onFindCluster() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Refresh, "Reconnect",
+                        modifier = Modifier.size(18.dp), tint = Color.White)
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (telemetry.connected) "Find my cluster" else "Reconnect",
+                        fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                }
+            }
         }
         Spacer(Modifier.height(10.dp))
         // Vitals card: Range and Avg Economy only (Temp/Batt live on the
@@ -619,27 +717,30 @@ fun HomeScreenV2(
             val vitalsLastSeenMs by RideStore.lastSeenMs.collectAsState()
             if (!telemetry.connected && vitalsLastSeenMs > 0) {
                 val seenLabel = remember(vitalsLastSeenMs) {
-                    java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply {
+                    java.text.SimpleDateFormat("h:mm", java.util.Locale.US).apply {
                         timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
                     }.format(java.util.Date(vitalsLastSeenMs))
                 }
-                Text("LAST KNOWN $seenLabel", fontSize = 11.sp, letterSpacing = 1.sp,
-                    color = JupiterColors.OnSurfaceVariant, maxLines = 1)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("LAST KNOWN", Modifier.weight(1f), fontSize = 11.sp,
+                        letterSpacing = 1.sp, color = JupiterColors.OnSurfaceVariant,
+                        maxLines = 1)
+                    Box(
+                        Modifier.clip(RoundedCornerShape(50.dp))
+                            .background(Color(0xFF1C1C22))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(seenLabel, fontSize = 11.sp,
+                            color = JupiterColors.OnSurfaceVariant, maxLines = 1)
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Label("RANGE")
-                    Spacer(Modifier.height(6.dp))
-                    BigValue(if (dte > 0) "$dte" else "--", "km", 34)
-                }
-                Box(Modifier.width(1.dp).height(56.dp).background(JupiterColors.Outline))
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Label("AVG ECONOMY")
-                    Spacer(Modifier.height(6.dp))
-                    BigValue(if (econ > 0) "$econ" else "--", "km/L", 34)
-                }
+                VitalsStat(Icons.Rounded.Route, "Range",
+                    if (dte > 0) "$dte" else "--", "km", Modifier.weight(1f))
+                VitalsStat(Icons.Rounded.Eco, "Avg economy",
+                    if (econ > 0) "$econ" else "--", "km/L", Modifier.weight(1f))
             }
         }
         Spacer(Modifier.height(10.dp))

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -33,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -124,38 +126,36 @@ fun ThisWeekCard(
 @Composable
 private fun WeekBars(stats: WeeklyStats) {
     val maxKm = stats.dailyKm.maxOrNull() ?: 0f
-    val chartHeight = 44.dp
-    Row(
-        Modifier.height(62.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        stats.dailyKm.forEachIndexed { index, km ->
-            val isFuture = stats.todayIndex >= 0 && index > stats.todayIndex
-            val isToday = index == stats.todayIndex
-            val hasRide = km > 0f && !isFuture
-            // Bars grow from 0 on first appearance, staggered per day.
-            val grow = remember { Animatable(0f) }
-            LaunchedEffect(index) {
-                grow.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(
-                        durationMillis = 400,
-                        delayMillis = index * 40,
-                        easing = FastOutSlowInEasing,
-                    ),
-                )
-            }
-            val barHeight = if (hasRide && maxKm > 0f) {
-                (chartHeight.value * (km / maxKm)).coerceAtLeast(4f).dp * grow.value
-            } else {
-                2.dp
-            }
-            Column(
-                Modifier.width(12.dp).fillMaxSize(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Bottom,
-            ) {
+    val chartHeight = 48.dp
+    Column {
+        // Bars get their own fixed-height row; labels sit in a separate row
+        // below, so tall bars can never overlap or displace the day letters.
+        Row(
+            Modifier.fillMaxWidth().height(chartHeight),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            stats.dailyKm.forEachIndexed { index, km ->
+                val isFuture = stats.todayIndex >= 0 && index > stats.todayIndex
+                val isToday = index == stats.todayIndex
+                val hasRide = km > 0f && !isFuture
+                // Bars grow from 0 on first appearance, staggered per day.
+                val grow = remember { Animatable(0f) }
+                LaunchedEffect(index) {
+                    grow.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = 400,
+                            delayMillis = index * 40,
+                            easing = FastOutSlowInEasing,
+                        ),
+                    )
+                }
+                val barHeight = if (hasRide && maxKm > 0f) {
+                    (chartHeight.value * (km / maxKm)).coerceAtLeast(4f).dp * grow.value
+                } else {
+                    2.dp
+                }
                 Box(
                     Modifier
                         .width(12.dp)
@@ -176,8 +176,22 @@ private fun WeekBars(stats: WeeklyStats) {
                                 "${WeekDayNames[index]} ${"%.1f".format(km)} kilometres"
                         },
                 )
-                Spacer(Modifier.height(3.dp))
-                Text(WeekDayLabels[index], fontSize = 11.sp, color = WeekGrey)
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            WeekDayLabels.forEach { label ->
+                Text(
+                    label,
+                    Modifier.width(12.dp),
+                    fontSize = 11.sp,
+                    color = WeekGrey,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                )
             }
         }
     }
