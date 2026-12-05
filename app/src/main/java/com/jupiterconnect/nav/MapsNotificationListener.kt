@@ -341,6 +341,13 @@ class MapsNotificationListener : NotificationListenerService() {
         if (n.packageName == packageName) return // never echo our own notification
         val notification = n.notification ?: return
         val extras = notification.extras ?: return
+        // Group summaries ("2 messages from 2 chats") must never replace the
+        // per-chat cards: WhatsApp posts the summary after the real messages,
+        // and mirroring it overwrites the newest sender with generic text.
+        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 ||
+            extras.getBoolean("android.groupSummary", false)) {
+            return
+        }
         val category = notification.category
         val isVoipApp = n.packageName in VOIP_CALL_PACKAGES
         @Suppress("DEPRECATION")
@@ -413,6 +420,12 @@ class MapsNotificationListener : NotificationListenerService() {
             PhoneEventFormat.message(sender, body)
         }
         if (text.isBlank()) return
+        // Belt-and-braces for OEMs that post summaries without the group flag:
+        // "N messages from M chats" is never a real sender/body pair.
+        if (!isCall && Regex("""\d+ messages? from \d+ chats?""").containsMatchIn(text)) {
+            FrameLog.note("MSG summary skipped: '$text'")
+            return
+        }
         // Link still coming up: hold the call and deliver it on the next post
         // once connected (see flush at the top of handlePhoneEvent) instead
         // of dropping a ringing call that dialers post only once.
