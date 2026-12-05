@@ -325,6 +325,7 @@ class MapsNotificationListener : NotificationListenerService() {
             pendingCallKey = null
             if (ageMs <= 45_000L) {
                 activeCallKey = pendingKey
+                activeCallKeyAtMs = System.currentTimeMillis()
                 lastPhoneKey = pendingKey
                 lastPhoneText = pendingCallText
                 lastPhoneSignature = "call:$pendingCallText"
@@ -376,8 +377,21 @@ class MapsNotificationListener : NotificationListenerService() {
             }
         } else if (activeCallKey != null) {
             // Caller cards own the phone display until the call ends. A chat
-            // message must not cancel the ongoing 0x43 write loop.
-            return
+            // message must not cancel the ongoing 0x43 write loop — but a
+            // stale gate (removal callback missed while the OEM froze the
+            // listener) must never block messages forever: release it when
+            // the call notification is no longer live, or after 90s.
+            val callKey = activeCallKey!!
+            val stillRinging = runCatching {
+                activeNotifications?.any { it.key == callKey } == true
+            }.getOrDefault(false)
+            val fresh = System.currentTimeMillis() - activeCallKeyAtMs <= 90_000L
+            if (stillRinging && fresh) {
+                FrameLog.note("MSG suppressed: call card active")
+                return
+            }
+            FrameLog.note("MSG stale call gate cleared ($callKey)")
+            activeCallKey = null
         }
 
         @Suppress("DEPRECATION")
@@ -441,6 +455,10 @@ class MapsNotificationListener : NotificationListenerService() {
         // message, so include the message timestamp - that must still display.
         val signature = if (isCall) "call:$text"
             else "msg:${chat.maxOfOrNull { it.atMs } ?: 0L}:$text"
+        // A ringing repost refreshes the call gate even when deduped below.
+        if (isCall && n.key == activeCallKey) {
+            activeCallKeyAtMs = System.currentTimeMillis()
+        }
         if (n.key == lastPhoneKey && signature == lastPhoneSignature) return
         lastPhoneKey = n.key
         lastPhoneText = text
@@ -448,7 +466,10 @@ class MapsNotificationListener : NotificationListenerService() {
         // Use the cluster's dedicated call/message cards so the turn-by-turn
         // direction row is never overwritten. Calls stay until their
         // notification is removed; messages clear after a short hold.
-        if (isCall) activeCallKey = n.key
+        if (isCall) {
+            activeCallKey = n.key
+            activeCallKeyAtMs = System.currentTimeMillis()
+        }
         FrameLog.note("PHONE ${if (isCall) "CALL" else "MSG"} from ${n.packageName}: '$text'")
         ClusterRepository.showPhoneEvent(
             isCall, text, PHONE_HOLD_MS, n.packageName, untilDismissed = isCall)
@@ -527,6 +548,7 @@ class MapsNotificationListener : NotificationListenerService() {
     private var lastPhoneSignature = ""
     // Key of the call whose 0x43 card is held until the notification is removed.
     private var activeCallKey: String? = null
+    private var activeCallKeyAtMs = 0L
     // Call that arrived while the BLE link was down; delivered on the next
     // post once linked (or dropped when its notification goes away).
     private var pendingCallKey: String? = null

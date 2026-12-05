@@ -2712,7 +2712,12 @@ class ClusterService : Service() {
     private fun startKeepalive() {
         if (keepaliveJob?.isActive == true) return
         keepaliveJob = scope.launch {
+            var rebindTicks = 0
             while (isActive) {
+                // Periodic listener rebind: OxygenOS silently unbinds the
+                // notification listener after updates/kills, which stops
+                // calls, messages AND navigation with no visible error.
+                if (++rebindTicks % 30 == 0) rebindNotificationListener()
                 // Silent link death (link frozen by the OEM while the screen
                 // was off, cluster powered down without a GATT callback):
                 // no frames for 30s while "connected" means force a redial
