@@ -387,7 +387,7 @@ private fun MiniCell(modifier: Modifier, label: String, value: String, unit: Str
 
 /** Live speed trace drawn from the speeds actually received from the cluster. */
 @Composable
-private fun SpeedGraph(values: List<Int>, active: Boolean) {
+internal fun SpeedGraph(values: List<Int>, active: Boolean) {
     val accent = if (active) JupiterColors.Accent else JupiterColors.OnSurfaceVariant
     val grid = JupiterColors.Hairline.copy(alpha = 0.35f)
     Canvas(Modifier.fillMaxSize()) {

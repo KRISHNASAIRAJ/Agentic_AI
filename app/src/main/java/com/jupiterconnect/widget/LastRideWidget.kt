@@ -10,15 +10,17 @@ import androidx.glance.AndroidResourceImageProvider
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.Image
+import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
-import androidx.glance.appwidget.action.actionStartActivity
-import androidx.glance.appwidget.cornerRadius
-import androidx.glance.appwidget.provideContent
 import androidx.glance.background
+import androidx.glance.appwidget.action.actionStartActivity
+import androidx.glance.appwidget.provideContent
+import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
+import androidx.glance.LocalSize
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
@@ -35,16 +37,23 @@ import com.jupiterconnect.R
 import com.jupiterconnect.session.RideDurationFormatter
 import com.jupiterconnect.session.RideRepository
 
-/** 2x2 dark "Last ride" widget. Always dark; follows no system theme. */
+/**
+ * 2x2 dark "Last ride" widget, always dark regardless of system theme.
+ *
+ * Card: #121216 fill, #2A2A30 0.5dp border, 24dp corners (one shape drawable,
+ * so every launcher renders the same card). Layout, top to bottom with space
+ * between: red motorbike + "LAST RIDE" label, distance + unit over the
+ * Avg/Top line, and the ride's total travel time at the bottom.
+ */
 class LastRideWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         provideContent { LastRideContent() }
     }
 }
 
-// Glance 1.1 marks its own color/resource-image factories @RestrictedApi even
-// though app widgets are their intended consumer; the fixed dark palette here
-// needs exact hex values, so suppression is scoped to this file only.
+// Glance 1.1 marks its own color factory @RestrictedApi even though app
+// widgets are their intended consumer; the fixed dark palette here needs
+// exact hex values, so suppression is scoped to this file only.
 @SuppressLint("RestrictedApi")
 private fun widgetColor(hex: Long) = ColorProvider(hex.toInt())
 
@@ -52,18 +61,16 @@ private fun widgetColor(hex: Long) = ColorProvider(hex.toInt())
 @Composable
 private fun LastRideContent() {
     val context = LocalContext.current
-    val ride = RideRepository.getLatestRide(context)
+    // A data-layer failure must degrade to the empty state, never propagate
+    // into Glance's "error occurred while loading widget" placeholder.
+    val ride = runCatching { RideRepository.getLatestRide(context) }.getOrNull()
     val distance = if (ride != null) "%.1f".format(ride.distanceKm) else "--"
     val stats = if (ride != null) {
-        if (ride.tripMileageKmpl > 0) {
-            "Avg %d · Top %d · %d km/L".format(
-                ride.avgSpeedKmh.toInt(), ride.topSpeedKmh, ride.tripMileageKmpl)
-        } else {
-            "Avg %d · Top %d".format(ride.avgSpeedKmh.toInt(), ride.topSpeedKmh)
-        }
+        "Avg %d · Top %d".format(ride.avgSpeedKmh.toInt(), ride.topSpeedKmh)
     } else {
         "No rides yet"
     }
+    // Bottom line is the ride's total travel time, not its start date/time.
     val duration = if (ride != null) {
         RideDurationFormatter.format(
             startMs = ride.startedAt,
@@ -81,66 +88,57 @@ private fun LastRideContent() {
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
     }
 
-    // Outer layer is the 0.5 dp #2A2A30 border, inner layer the #121216 card.
+    val grey = widgetColor(0xFF8A8A8A)
+    val white = widgetColor(0xFFFFFFFF)
+    // Glance 1.1 has no weight/spacing arrangement; widen the gaps on taller
+    // placements and center the group, so larger sizes keep the same content.
+    val tall = LocalSize.current.height >= 160.dp
+    val gapAfterLabel = if (tall) 24.dp else 10.dp
+    val gapBeforeTime = if (tall) 28.dp else 8.dp
     Box(
         modifier = GlanceModifier
             .fillMaxSize()
-            .background(widgetColor(0xFF2A2A30))
-            .cornerRadius(24.dp)
-            .padding(0.5.dp)
+            .background(ImageProvider(R.drawable.last_ride_widget_preview_bg))
             .clickable(actionStartActivity(intent))
+            .padding(12.dp),
     ) {
-        Box(
-            modifier = GlanceModifier
-                .fillMaxSize()
-                .background(widgetColor(0xFF121216))
-                .cornerRadius(24.dp)
-                .padding(12.dp)
+        Column(
+            GlanceModifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(GlanceModifier.fillMaxSize()) {
-                Row {
-                    Image(
-                        provider = AndroidResourceImageProvider(R.drawable.ic_widget_motorbike),
-                        contentDescription = "Last ride",
-                        modifier = GlanceModifier.size(16.dp),
-                    )
-                    Spacer(GlanceModifier.width(6.dp))
-                    Text(
-                        "LAST RIDE",
-                        style = TextStyle(fontSize = 11.sp, color = widgetColor(0xFF8A8A8A)),
-                    )
-                }
-                Spacer(GlanceModifier.height(10.dp))
-                Row {
-                    Text(
-                        distance,
-                        style = TextStyle(
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = widgetColor(0xFFFFFFFF),
-                        ),
-                    )
-                    Spacer(GlanceModifier.width(4.dp))
-                    Text(
-                        "km",
-                        style = TextStyle(fontSize = 13.sp, color = widgetColor(0xFF8A8A8A)),
-                    )
-                }
-                Text(stats, style = TextStyle(fontSize = 12.sp, color = widgetColor(0xFFFFFFFF)))
-                Spacer(GlanceModifier.height(8.dp))
-                Row {
-                    Image(
-                        provider = AndroidResourceImageProvider(R.drawable.ic_widget_clock),
-                        contentDescription = "Travel time",
-                        modifier = GlanceModifier.size(14.dp),
-                    )
-                    Spacer(GlanceModifier.width(6.dp))
-                    Text(
-                        duration,
-                        style = TextStyle(fontSize = 12.sp, color = widgetColor(0xFFFFFFFF)),
-                    )
-                }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Image(
+                    provider = AndroidResourceImageProvider(R.drawable.ic_widget_motorbike),
+                    contentDescription = "Last ride",
+                    modifier = GlanceModifier.size(20.dp),
+                )
+                Spacer(GlanceModifier.width(8.dp))
+                // Glance 1.1 TextStyle has no letterSpacing; manual spacing
+                // reproduces the tracked-out label in the design.
+                Text(
+                    "L A S T   R I D E",
+                    style = TextStyle(fontSize = 11.sp, color = grey),
+                )
             }
+            Spacer(GlanceModifier.height(gapAfterLabel))
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    distance,
+                    style = TextStyle(
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = white,
+                    ),
+                )
+                Spacer(GlanceModifier.width(4.dp))
+                Text(
+                    "km",
+                    style = TextStyle(fontSize = 13.sp, color = grey),
+                )
+            }
+            Text(stats, style = TextStyle(fontSize = 12.sp, color = white))
+            Spacer(GlanceModifier.height(gapBeforeTime))
+            Text(duration, style = TextStyle(fontSize = 11.sp, color = grey))
         }
     }
 }

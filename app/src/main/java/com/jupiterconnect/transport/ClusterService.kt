@@ -1575,6 +1575,10 @@ class ClusterService : Service() {
         if (!t.ignitionOn && RideStore.activeRideStartMs() != 0L) {
             // Do not wait for a separate BLE disconnect. Fold this ignition-off
             // frame into the ride, persist the complete snapshot, then upload.
+            // Remember Range/Avg Economy from this last riding moment first:
+            // the off frame itself carries economy 0.
+            RideStore.rememberLastConnected(
+                ClusterRepository.telemetry.value.copy(frameCount = maxOf(t.frameCount, 1L)))
             RideStore.onDisconnected()
             RideStore.discardResumableRide()
             scope.launch { uploadPendingRides() }
@@ -2053,6 +2057,13 @@ class ClusterService : Service() {
             CloudGarageStore.adoptOdometer(stateOdo)
             RideStore.adoptCloudOdometer(stateOdo)
         }
+        // Range/Avg Economy ride along in app-state (range_km/economy_kmpl):
+        // adopt them only where the local last reading is missing, so Home
+        // shows the last connected figures after an update/reinstall too.
+        RideStore.adoptCloudLastValues(
+            distanceToEmptyKm = state.optInt("range_km", 0),
+            averageFuelEconomy = state.optInt("economy_kmpl", 0),
+        )
     }
 
     /** Cloud pull result: total rows in `jc_rides`, and rows newly restored. */
@@ -2362,6 +2373,10 @@ class ClusterService : Service() {
             saveParkedLocation(force = true, reportStatus = true)
         }
         stopGpsSpeed()
+        // Remember Range/Avg Economy and back the odometer up right now, not
+        // at the next sync pass, so Home keeps the last connected figures.
+        RideStore.rememberLastConnected(ClusterRepository.telemetry.value)
+        scheduleOdometerBackup()
         // A manual disconnect after a ride must still finalise that ride.
         RideStore.onDisconnected()
         // Back it up immediately: waiting for the slow loop used to lose the
@@ -2466,6 +2481,11 @@ class ClusterService : Service() {
                         // the live fix and its accuracy, which stopGpsSpeed clears.
                         saveParkedLocation(force = true, reportStatus = true)
                         stopGpsSpeed()
+                        // Remember Range/Avg Economy and back the odometer up
+                        // the moment the link drops, before the telemetry
+                        // snapshot is marked disconnected.
+                        RideStore.rememberLastConnected(ClusterRepository.telemetry.value)
+                        scheduleOdometerBackup()
                         RideStore.onDisconnected()
                         // Upload the ride the moment the link drops. Without
                         // this only the manual Disconnect path backed up rides,

@@ -165,6 +165,7 @@ object RideStore {
     private const val KEY_LAST_FUEL = "last_fuel"
     private const val KEY_LAST_DTE = "last_dte"
     private const val KEY_LAST_ECON = "last_econ"
+    private const val KEY_LAST_SEEN = "last_seen_ms"
     private const val KEY_LAST_BATTERY = "last_battery"
     private const val KEY_LAST_TEMP = "last_temp"
     private const val KEY_LAST_HAS = "last_has"
@@ -191,6 +192,10 @@ object RideStore {
     private val _lastReading = MutableStateFlow(LastReading())
     val lastReading: StateFlow<LastReading> = _lastReading.asStateFlow()
 
+    /** When the cluster was last connected; drives "last seen" on Home. */
+    private val _lastSeenMs = MutableStateFlow(0L)
+    val lastSeenMs: StateFlow<Long> = _lastSeenMs.asStateFlow()
+
     /**
      * Odometer at the end of the last finalised ride. The current month's bar
      * takes its live odometer tail from this value, never from fuel-fill odo.
@@ -205,6 +210,17 @@ object RideStore {
 
     private val _rides = MutableStateFlow<List<Ride>>(emptyList())
     val rides: StateFlow<List<Ride>> = _rides.asStateFlow()
+
+    /** Current-week distance per weekday for the Home THIS WEEK card. */
+    private val _weeklyStats = MutableStateFlow(
+        WeeklyStats(List(7) { 0f }, 0f, -1))
+    val weeklyStats: StateFlow<WeeklyStats> = _weeklyStats.asStateFlow()
+
+    /** Recompute the week view; called whenever the saved-ride list changes. */
+    private fun refreshWeeklyStats() {
+        _weeklyStats.value = computeWeeklyStats(
+            _rides.value, System.currentTimeMillis())
+    }
 
     /** Visible result of the last attempt to pull rides from `jc_rides`. */
     private val _restoreStatus = MutableStateFlow("")
@@ -392,6 +408,7 @@ object RideStore {
             engineTempC = p.getInt(KEY_LAST_TEMP, 0),
             hasData = p.getBoolean(KEY_LAST_HAS, false),
         )
+        _lastSeenMs.value = p.getLong(KEY_LAST_SEEN, 0L)
         // After an update/reinstall the local last reading may be empty while
         // the cloud cache already holds the real odometer: seed from it so
         // Home never shows 0 km until the cluster reconnects.
@@ -412,6 +429,7 @@ object RideStore {
                 throttleSamples = parts[1].parseSamples(),
             ) else r
         }
+        refreshWeeklyStats()
         // Saved rides are authoritative for "Best": a cleared/older preference
         // must not show 58 when a saved ride records 67 km/h. Seed the all-time
         // best from the rides and persist it once.
@@ -448,6 +466,68 @@ object RideStore {
         prefs?.edit()
             ?.putFloat(KEY_LAST_ODO, km.toFloat())
             ?.putBoolean(KEY_LAST_HAS, true)
+            ?.apply()
+    }
+
+    /**
+     * Snapshot the last connected telemetry at disconnect and persist it
+     * synchronously (commit), so Range and Avg Economy still show on Home
+     * while disconnected — even if the process is killed right afterwards.
+     * Zero fields in [t] never erase a known value (the ignition-off frame
+     * carries economy 0 by design, and early frames carry no 0x19 yet).
+     */
+    fun rememberLastConnected(t: Telemetry) {
+        if (t.frameCount <= 0L) return
+        val p = prefs ?: return
+        val prev = _lastReading.value
+        val reading = prev.copy(
+            odometerKm = if (t.odometerKm > 0) t.odometerKm else prev.odometerKm,
+            fuelBars = t.fuelBars,
+            distanceToEmptyKm = if (t.distanceToEmptyKm > 0) t.distanceToEmptyKm
+                else prev.distanceToEmptyKm,
+            averageFuelEconomy = if (t.averageFuelEconomy > 0) t.averageFuelEconomy
+                else prev.averageFuelEconomy,
+            batteryVoltage = if (t.batteryVoltage > 0) t.batteryVoltage
+                else prev.batteryVoltage,
+            engineTempC = if (t.engineTempC != 0) t.engineTempC else prev.engineTempC,
+            hasData = true,
+        )
+        _lastReading.value = reading
+        val now = System.currentTimeMillis()
+        _lastSeenMs.value = now
+        p.edit()
+            .putFloat(KEY_LAST_ODO, reading.odometerKm.toFloat())
+            .putInt(KEY_LAST_FUEL, reading.fuelBars)
+            .putInt(KEY_LAST_DTE, reading.distanceToEmptyKm)
+            .putInt(KEY_LAST_ECON, reading.averageFuelEconomy)
+            .putLong(KEY_LAST_BATTERY, java.lang.Double.doubleToRawLongBits(reading.batteryVoltage))
+            .putInt(KEY_LAST_TEMP, reading.engineTempC)
+            .putBoolean(KEY_LAST_HAS, true)
+            .putLong(KEY_LAST_SEEN, now)
+            .commit()
+    }
+
+    /**
+     * Fill missing local Range/Avg-Economy from the cloud app-state (uploaded
+     * as range_km/economy_kmpl). Unlike the odometer these are not monotonic,
+     * so a value already known locally always wins — the cloud copy only
+     * rescues an update/reinstall that wiped the local last reading.
+     */
+    fun adoptCloudLastValues(distanceToEmptyKm: Int, averageFuelEconomy: Int) {
+        val prev = _lastReading.value
+        val reading = prev.copy(
+            distanceToEmptyKm = if (prev.distanceToEmptyKm > 0) prev.distanceToEmptyKm
+                else distanceToEmptyKm.coerceAtLeast(0),
+            averageFuelEconomy = if (prev.averageFuelEconomy > 0) prev.averageFuelEconomy
+                else averageFuelEconomy.coerceAtLeast(0),
+            hasData = prev.hasData || distanceToEmptyKm > 0 || averageFuelEconomy > 0,
+        )
+        if (reading == prev) return
+        _lastReading.value = reading
+        prefs?.edit()
+            ?.putInt(KEY_LAST_DTE, reading.distanceToEmptyKm)
+            ?.putInt(KEY_LAST_ECON, reading.averageFuelEconomy)
+            ?.putBoolean(KEY_LAST_HAS, reading.hasData)
             ?.apply()
     }
 
@@ -515,7 +595,11 @@ object RideStore {
             val reading = _lastReading.value.copy(
                 odometerKm = t.odometerKm,
                 fuelBars = t.fuelBars,
-                distanceToEmptyKm = t.distanceToEmptyKm,
+                // Preserve-if-zero like economy/battery below: right after a
+                // connect the 0x10 frames arrive before the first 0x19, and
+                // overwriting with 0 erased the remembered range ("-- km").
+                distanceToEmptyKm = if (t.distanceToEmptyKm > 0) t.distanceToEmptyKm
+                    else _lastReading.value.distanceToEmptyKm,
                 averageFuelEconomy = if (t.averageFuelEconomy > 0) t.averageFuelEconomy
                     else _lastReading.value.averageFuelEconomy,
                 batteryVoltage = if (t.batteryVoltage > 0) t.batteryVoltage
@@ -724,6 +808,7 @@ object RideStore {
         }
         val updated = listOf(ride) + _rides.value.filter { it.startedAt != ride.startedAt }
         _rides.value = updated
+        refreshWeeklyStats()
         // commit(), not apply(): installing an update or a system kill right
         // after a ride must not discard a queued write. This is a rare, tiny
         // write, so the synchronous durability is worth it.
@@ -776,6 +861,7 @@ object RideStore {
         }
         val merged = byStart.values.sortedByDescending { it.startedAt }.take(MAX_RIDES)
         _rides.value = merged
+        refreshWeeklyStats()
         val editor = prefs?.edit()
         editor?.putString(KEY_RIDES, serialiseRides(merged))
         merged.forEach { r ->

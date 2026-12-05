@@ -390,55 +390,20 @@ private fun StatLine(label: String, value: String, accent: Boolean = false) {
     }
 }
 
-@Composable
-private fun VehicleDetailsRows(
-    telemetry: Telemetry,
-    lastReading: com.jupiterconnect.session.LastReading,
-) {
-    StatLine("Speed", "${telemetry.speedKmh} km/h")
-    StatLine("RPM", "${telemetry.rpm}")
-    val cloudOdo by CloudGarageStore.odometerKm.collectAsState()
-    StatLine("Odometer", "%.1f km".format(
-        maxOf(telemetry.odometerKm, lastReading.odometerKm, cloudOdo)))
-    StatLine("Trip (app)", "%.2f km".format(RideStore.liveTripKm.collectAsState().value))
-    // Cluster trip meter (0x10) with its mileage (0x19 average economy):
-    // 0 whenever disconnected or ignition is off, never a stale last-ride value.
-    StatLine("Trip meter", "%.1f km".format(telemetry.tripMeterKm))
-    StatLine("Trip mileage", "${telemetry.tripMileageKmpl} km/L")
-    val lowFuel by RideStore.lowFuel.collectAsState()
-    if (lowFuel) {
-        StatLine("Trip F", "%.2f km".format(RideStore.tripFKm.collectAsState().value))
-    }
-    StatLine("Top speed", "${RideStore.liveTopSpeed.collectAsState().value} km/h")
-    StatLine("Fuel", "${if (telemetry.connected) telemetry.fuelBars else lastReading.fuelBars} / 6 bars")
-    StatLine("Intake temp", "${telemetry.intakeTempC} °C")
-    StatLine("Engine load", "${telemetry.engineLoad} %")
-    StatLine("Throttle", "${telemetry.throttlePosition} %")
-    StatLine("Mode", if (telemetry.powerMode) "POWER" else "ECO")
-    StatLine("Ignition", if (telemetry.ignitionOn) "ON" else "OFF")
-    StatLine("ISS / start", when {
-        telemetry.issMode and 0x80 != 0 -> "START (no clutch)"
-        telemetry.issMode and 0x7F == 0 -> "IDLE"
-        else -> "ISS ${telemetry.issMode and 0x7F}"
-    })
-    StatLine("Switch action", when (telemetry.switchAction) {
-        0 -> "none"
-        1 -> "answer call"
-        2 -> "reject call"
-        3 -> "reject + SMS"
-        4 -> "voice button"
-        else -> "0x%02X".format(telemetry.switchAction)
-    })
-    StatLine("Cluster addr", telemetry.clusterBleAddress.ifEmpty { "--" })
-    StatLine("Media key", if (telemetry.mediaKey != 0) "0x%02X".format(telemetry.mediaKey) else "--")
-    StatLine("Service due", if (telemetry.serviceDue) "YES" else "NO")
-}
-
 /** The one readout style: tabular figures, unit pinned to the baseline. */
 @Composable
 private fun BigValue(value: String, unit: String, size: Int = 40) {
+    // Long values (e.g. a 4-5 digit odometer at 30sp) shrink so the unit is
+    // never pushed off the card edge and clipped ("6211.0 km" -> "kn").
+    val fittedSize = when {
+        value.length >= 8 -> (size * 0.66f).toInt()
+        value.length == 7 -> (size * 0.74f).toInt()
+        value.length == 6 -> (size * 0.82f).toInt()
+        value.length == 5 -> (size * 0.92f).toInt()
+        else -> size
+    }.coerceAtLeast(14)
     Row(verticalAlignment = Alignment.Bottom) {
-        Text(value, style = NumberStyle, fontSize = size.sp, fontWeight = FontWeight.Medium,
+        Text(value, style = NumberStyle, fontSize = fittedSize.sp, fontWeight = FontWeight.Medium,
             color = JupiterColors.OnSurface, maxLines = 1, softWrap = false)
         Spacer(Modifier.width(4.dp))
         Text(unit, fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant,
@@ -493,7 +458,18 @@ fun HomeScreenV2(
                     Label("FUEL")
                     val fuel = if (telemetry.connected) telemetry.fuelBars else lastReading.fuelBars
                     val pct = (fuel.coerceIn(0, 6) * 100 / 6)
-                    val ringColor = JupiterColors.Red
+                    // Disconnected: the last known fuel shows grey with the
+                    // time it was seen, instead of a fresh-looking red 0%.
+                    val ringColor = if (telemetry.connected) JupiterColors.Red
+                        else JupiterColors.OnSurfaceVariant
+                    val lastSeenMs by RideStore.lastSeenMs.collectAsState()
+                    val lastSeenLabel = remember(lastSeenMs) {
+                        if (lastSeenMs > 0) {
+                            java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply {
+                                timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+                            }.format(java.util.Date(lastSeenMs))
+                        } else null
+                    }
                     Box(Modifier.size(120.dp).align(Alignment.CenterHorizontally),
                         contentAlignment = Alignment.Center) {
                         Canvas(Modifier.size(120.dp)) {
@@ -508,9 +484,13 @@ fun HomeScreenV2(
                         }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("$pct%", fontSize = 26.sp, fontWeight = FontWeight.Medium,
-                                color = JupiterColors.OnSurface)
+                                color = if (telemetry.connected) JupiterColors.OnSurface
+                                    else JupiterColors.OnSurfaceVariant)
                             Spacer(Modifier.height(4.dp))
-                            Text("Capacity 5.1 L", fontSize = 11.sp,
+                            Text(
+                                if (!telemetry.connected && lastSeenLabel != null)
+                                    "Last seen $lastSeenLabel" else "Capacity 5.1 L",
+                                fontSize = 11.sp,
                                 color = JupiterColors.OnSurfaceVariant)
                         }
                     }
@@ -571,45 +551,14 @@ fun HomeScreenV2(
             }
             // Right column
             Column(Modifier.weight(178f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    Modifier
-                        .height(161.dp)
-                        .clip(RoundedCornerShape(JupiterMetrics.Card))
-                        .background(JupiterColors.Low)
-                        .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Card))
-                        .clickable { onOpenLiveGraph() },
-                ) {
-                    Column(Modifier.padding(18.dp).fillMaxSize()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Label("LIVE SPEED")
-                            Spacer(Modifier.weight(1f))
-                            // Small graph marker: tap the whole card to open
-                            // the full-screen chart.
-                            Box(
-                                Modifier.size(22.dp).clip(CircleShape)
-                                    .background(JupiterColors.RedTint),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Rounded.Speed, "Open graph",
-                                    modifier = Modifier.size(13.dp),
-                                    tint = JupiterColors.Accent)
-                            }
-                        }
-                        val speed = if (telemetry.connected && telemetry.speedKmh > 0)
-                            "${telemetry.speedKmh}" else "--"
-                        BigValue(speed, "km/h", 36)
-                        Spacer(Modifier.weight(1f))
-                        // Decorative graph artwork only — NOT the saved ride's
-                        // exact plot. Real Speed/Throttle charts live in the
-                        // full-screen LiveGraphScreen and in the Rides cards.
-                        Image(
-                            painterResource(R.drawable.ic_speed_graph),
-                            contentDescription = "Speed graph",
-                            modifier = Modifier.fillMaxWidth().height(56.dp),
-                            contentScale = ContentScale.FillBounds,
-                        )
-                    }
-                }
+                // THIS WEEK replaces the old LIVE SPEED card (same 161dp slot);
+                // the full live graph now lives on the Ride screen.
+                val weeklyStats by RideStore.weeklyStats.collectAsState()
+                ThisWeekCard(
+                    stats = weeklyStats,
+                    modifier = Modifier.height(161.dp),
+                    onClick = { onTab(2) },
+                )
                 Box(Modifier.height(161.dp).clip(RoundedCornerShape(JupiterMetrics.Card))
                     .background(JupiterColors.Low)
                     .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Card))) {
@@ -649,7 +598,9 @@ fun HomeScreenV2(
                 Text(err, fontSize = 13.sp, color = JupiterColors.Error)
             }
             Spacer(Modifier.height(12.dp))
-            PrimaryButton("Find my cluster", onFindCluster, Modifier.fillMaxWidth())
+            PrimaryButton(
+                if (telemetry.connected) "Find my cluster" else "Reconnect",
+                onFindCluster, Modifier.fillMaxWidth())
         }
         Spacer(Modifier.height(10.dp))
         // One vitals card with hairline dividers instead of four near-identical
@@ -806,84 +757,8 @@ private fun LineGraphCard(
 
 // ------------------------------------------------------------------- RIDE
 
-@Composable
-fun RideScreenV2(
-    telemetry: Telemetry,
-    lastReading: com.jupiterconnect.session.LastReading,
-    instruction: NavInstruction?,
-    activeTab: Int?,
-    onTab: (Int) -> Unit,
-    onSettings: () -> Unit,
-) {
-    JupiterShell("Ride", "CURRENT TRIP", activeTab, onTab, onSettings) {
-        Spacer(Modifier.height(4.dp))
-        RedCard(bar = true) {
-            Label(if (instruction == null) "NO ACTIVE ROUTE" else "NAVIGATION")
-            Spacer(Modifier.height(8.dp))
-            Text(if (instruction == null)
-                "Start navigation in Google Maps or Mappls"
-                else instruction.displayLine,
-                fontSize = 15.sp, color = JupiterColors.OnSurfaceVariant)
-            Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                Column {
-                    Label("DISTANCE")
-                    BigValue(if (instruction != null && instruction.distanceMeters >= 0)
-                        "${instruction.distanceMeters}" else "--", "m", 30)
-                }
-                Column {
-                    Label("EST. TIME")
-                    BigValue(if (instruction != null && instruction.etaMinutes > 0)
-                        "${instruction.etaMinutes}" else "--", "min", 30)
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        val tiles = listOf(
-            "SPEED" to "${telemetry.speedKmh} km/h",
-            "RPM" to "${telemetry.rpm}",
-            "RANGE" to "${telemetry.distanceToEmptyKm} km",
-            "FUEL" to "${telemetry.fuelBars}/6",
-            "TRIP MILEAGE" to "${telemetry.tripMileageKmpl} km/L",
-            "ENG TEMP" to "${telemetry.engineTempC} °C",
-        )
-        // One card, hairline dividers — six figures read as one instrument
-        // panel instead of six competing containers.
-        RedCard {
-            tiles.chunked(3).forEachIndexed { rowIndex, row ->
-                if (rowIndex > 0) {
-                    Spacer(Modifier.height(14.dp))
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
-                    Spacer(Modifier.height(14.dp))
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    row.forEachIndexed { colIndex, (label, value) ->
-                        if (colIndex > 0) {
-                            Box(Modifier.width(1.dp).height(40.dp).background(JupiterColors.Outline))
-                            Spacer(Modifier.width(10.dp))
-                        }
-                        Column(Modifier.weight(1f)) {
-                            TileLabel(label)
-                            Spacer(Modifier.height(6.dp))
-                            Text(value, style = NumberStyle, fontSize = 17.sp,
-                                maxLines = 1, softWrap = false,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                color = JupiterColors.OnSurface)
-                        }
-                        if (colIndex < row.lastIndex) Spacer(Modifier.width(10.dp))
-                    }
-                }
-            }
-        }
-        // Traffic/cluster-info screens moved to future development (PLAN.md).
-        Spacer(Modifier.height(18.dp))
-        Label("STATS")
-        Spacer(Modifier.height(10.dp))
-        RedCard { VehicleDetailsRows(telemetry, lastReading) }
-        // Navigation mirroring is a setting, not trip data: it lives in More
-        // with the other toggles so this tab stays about the current ride.
-    }
-}
+// The Ride screen lives in RideScreen.kt (RideScreenV2, SpeedGauge,
+// MetricTile, TripStrip, LoadBars, DiagnosticsSection).
 
 // ------------------------------------------------------------------ RIDES
 
@@ -1088,7 +963,7 @@ fun RidesScreenV2(
             SecondaryButton("View all ${rides.size} rides", onViewAll, Modifier.fillMaxWidth())
         }
         Spacer(Modifier.height(18.dp))
-        AnalyticsCards(rides, fills)
+        StatsSection(rides, fills)
     }
 }
 
@@ -1156,86 +1031,6 @@ private fun RideCard(r: Ride, expanded: Boolean, onToggle: () -> Unit) {
                 Text("No graph data recorded for this ride", fontSize = 12.sp,
                     color = JupiterColors.OnSurfaceVariant)
             }
-        }
-    }
-}
-
-/** All the personal analytics live together here, with trend-only caveats. */
-@Composable
-private fun AnalyticsCards(rides: List<Ride>, fills: List<com.jupiterconnect.session.FuelFill>) {
-    val etaSessions = RideStore.navEtaSamples().size
-    val factor = RideAnalytics.personalEtaFactor(RideStore.navEtaSamples(), rides)
-    val etaRides = rides.count { it.mapsEtaMinutes > 0 }
-    val trend = remember(fills) { RideAnalytics.mileageTrend(fills) }
-    val latest = rides.firstOrNull()
-    val eco = remember(rides) { latest?.let { RideAnalytics.ecoScore(it) } }
-    val lastReading by RideStore.lastReading.collectAsState()
-    val advice = remember(rides, lastReading.odometerKm) {
-        RideAnalytics.serviceAdvice(rides, lastReading.odometerKm)
-    }
-    val cloudMaintenance by CloudGarageStore.maintenance.collectAsState()
-    val cloudOdometer by CloudGarageStore.odometerKm.collectAsState()
-    val nextService = remember(cloudMaintenance, cloudOdometer) {
-        nextServiceFromRecords(cloudMaintenance, cloudOdometer)
-    }
-    val anomalies by ClusterRepository.anomalyNotes.collectAsState()
-
-    Label("PERSONAL ETA")
-    Spacer(Modifier.height(8.dp))
-    RedCard {
-        BigValue("%.2f".format(factor), "× Maps", 26)
-        Text(if (etaSessions >= 5)
-                "From $etaSessions completed navigation sessions · applied to cluster arrival"
-             else "From $etaSessions sessions · $etaRides older rides · need 5 sessions",
-            fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
-    }
-    Spacer(Modifier.height(10.dp))
-    Label("MILEAGE TREND")
-    Spacer(Modifier.height(8.dp))
-    RedCard {
-        if (trend == null) {
-            Text("Need 8+ filled km/L readings for a trend",
-                fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
-        } else {
-            BigValue("%.1f".format(trend.ewma), "km/L", 26)
-            Text("Band %.1f–%.1f km/L · ${trend.samples} real fills (~6 months)".format(
-                trend.low, trend.high), fontSize = 11.sp,
-                color = JupiterColors.OnSurfaceVariant)
-            if (trend.drop) {
-                Spacer(Modifier.height(6.dp))
-                Text("Latest fill dropped below the band — check tyre pressure or air filter",
-                    fontSize = 11.sp, color = JupiterColors.Error)
-            }
-        }
-    }
-    Spacer(Modifier.height(10.dp))
-    Label("ECO SCORE")
-    Spacer(Modifier.height(8.dp))
-    RedCard {
-        BigValue(if (eco != null) "${eco!!.score}" else "--", "/100", 26)
-        if (eco != null) {
-            Text("Hard launches ${eco!!.hardLaunches} · heavy throttle %.0f%% · idle %.0f%%".format(
-                eco!!.heavyThrottleShare * 100, eco!!.idleShare * 100),
-                fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
-        }
-        Text("Latest ride", fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
-    }
-    Spacer(Modifier.height(10.dp))
-    Label("SERVICE TIMING")
-    Spacer(Modifier.height(8.dp))
-    RedCard {
-        val kmLeft = nextService.kmLeft ?: advice.suggestedKm
-        BigValue("$kmLeft", "km left", 26)
-    }
-    Spacer(Modifier.height(10.dp))
-    Label("CHECKS")
-    Spacer(Modifier.height(8.dp))
-    RedCard {
-        if (anomalies.isBlank()) {
-            Text("No battery or temperature flags", fontSize = 12.sp,
-                color = JupiterColors.OnSurfaceVariant)
-        } else {
-            Text(anomalies, fontSize = 12.sp, color = JupiterColors.Error)
         }
     }
 }
