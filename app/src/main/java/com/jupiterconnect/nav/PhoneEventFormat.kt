@@ -34,12 +34,11 @@ internal object PhoneEventFormat {
 
     /**
      * Split a long message into frames the 17-byte cluster text card can show.
-     * Capped so every page still gets enough time on screen during the message
-     * hold instead of flashing past.
+     * No page cap: every character of the notification reaches the cluster.
      */
     fun pages(text: String): List<String> {
         if (text.length <= MAX) return listOf(text)
-        return text.chunked(MAX).take(8)
+        return text.chunked(MAX)
     }
 
     /**

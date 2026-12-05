@@ -105,4 +105,15 @@ data class Telemetry(
     val lastFrame: String = "-",
     val address: String = "",
     val error: String? = null,
-)
+) {
+    /**
+     * Trip mileage exactly as the cluster displays it for the current trip:
+     * the [averageFuelEconomy] byte from the 0x19 ECONOMY frame (one byte,
+     * km/L), paired with [tripMeterKm] from the 0x10 frame. The cluster only
+     * starts reporting a non-zero value some time after the ride begins and
+     * shows 0 again once ignition is off, so this resolves to 0 whenever the
+     * link is down or ignition is off - never a stale last-ride figure.
+     */
+    val tripMileageKmpl: Int
+        get() = if (connected && ignitionOn) averageFuelEconomy else 0
+}

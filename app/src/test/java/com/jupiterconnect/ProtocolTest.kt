@@ -183,7 +183,8 @@ class ProtocolTest {
         val decoded = decodeFrame(speed, Telemetry())!!
         assertEquals(42, decoded.speedKmh)
         assertEquals(5498.4, decoded.odometerKm, 0.01)
-        assertEquals(4, decoded.fuelBars)
+        // Fuel level nibble 4 -> 3 displayed segments (TVS mapping).
+        assertEquals(3, decoded.fuelBars)
         assertEquals(3578, decoded.rpm) // 0x0DFA
         assertEquals(1534.4, decoded.tripMeterKm, 0.01) // 0x003BF0 / 10
         assertEquals(true, decoded.ignitionOn) // 0x80 = vehicle OFF, not on
@@ -208,7 +209,7 @@ class ProtocolTest {
             Telemetry())!!
         assertEquals(42, speed.speedKmh)
         assertEquals(5498.4, speed.odometerKm, 0.01)
-        assertEquals(4, speed.fuelBars)
+        assertEquals(3, speed.fuelBars) // fuel level 4 -> 3 segments
         assertEquals(3578, speed.rpm)
         assertEquals(12, speed.averageSpeedKmh)
         assertEquals(true, speed.powerMode)
@@ -486,7 +487,7 @@ class ProtocolTest {
         now += 70_000L
         val ready = tracker.update(base.copy(engineTempC = 60))
         assertEquals(WarmupPhase.READY, ready.phase)
-        assertEquals(60, ready.targetC)
+        assertEquals(57, ready.targetC) // fixed warm-up target
     }
 
     @Test
@@ -525,14 +526,14 @@ class ProtocolTest {
     @Test
     fun hot_engine_already_at_target_is_ready() {
         val tracker = ColdStartTracker { 1_000_000L }
-        // Ambient 25 -> target 60. An engine already at/above the target is
+        // Fixed target 57. An engine already at/above the target is
         // genuinely hot, so it can skip straight to READY.
         val hot = com.jupiterconnect.protocol.Telemetry(
             rpm = 1200, speedKmh = 0, intakeTempC = 25, engineTempC = 62,
         )
         val state = tracker.update(hot)
         assertEquals(WarmupPhase.READY, state.phase)
-        assertEquals(60, state.targetC)
+        assertEquals(57, state.targetC)
         assertEquals(62, state.engineTempC)
     }
 
@@ -558,6 +559,30 @@ class ProtocolTest {
         val ready = tracker.update(base.copy(engineTempC = 57))
         assertEquals(WarmupPhase.READY, ready.phase)
         assertEquals(57, ready.targetC)
+    }
+
+    @Test
+    fun completed_cold_start_is_not_repeated_same_day() {
+        var now = 1_000_000L
+        val first = ColdStartTracker { now }
+        val base = com.jupiterconnect.protocol.Telemetry(
+            rpm = 1200, speedKmh = 0, intakeTempC = 22, engineTempC = 35,
+        )
+        first.update(base)
+        now += 120_000L
+        val done = first.update(base.copy(engineTempC = 57))
+        assertEquals(WarmupPhase.READY, done.phase)
+        assertTrue(done.completedDay.isNotBlank())
+
+        // Simulated restart later the same day (update/reinstall): the
+        // restored completion day suppresses a fresh cold-start sequence
+        // even though the engine has cooled below target again.
+        val restarted = ColdStartTracker { now }
+        restarted.setCompletedDay(done.completedDay)
+        now += 3_600_000L
+        val later = restarted.update(base.copy(engineTempC = 40))
+        assertEquals(WarmupPhase.READY, later.phase)
+        assertEquals(done.completedDay, later.completedDay)
     }
 
     @Test

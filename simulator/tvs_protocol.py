@@ -141,7 +141,8 @@ def decode_inbound(frame, current: Optional[Telemetry] = None) -> Optional[Telem
     if ident == ID_SPEEDOMETER:
         t.speed_kmh = u8(frame, 2)
         t.odometer_km = u24(frame, 3) / 10.0
-        t.fuel_bars = u8(frame, 6) & 0x0F
+        # Fuel level nibble 0..6 -> displayed segments (TVS mapping: 6 -> 5).
+        t.fuel_bars = {0: 0, 1: 1, 2: 1, 3: 2, 4: 3, 5: 4}.get(u8(frame, 6) & 0x0F, 5)
         t.rpm = u16(frame, 17)
         t.avg_speed_kmh = u8(frame, 7)
         t.power_mode = u8(frame, 8) == 1
@@ -372,7 +373,7 @@ GOLDEN_VECTORS = [
                                          avg_speed=12, power=True, top=68,
                                          throttle=18, backlight=2, ignition=True,
                                          zero60=55, trip_km=1534.4, rpm=3578)),
-        "expect": {"speed_kmh": 42, "odometer_km": 5498.4, "fuel_bars": 4,
+        "expect": {"speed_kmh": 42, "odometer_km": 5498.4, "fuel_bars": 3,
                    "rpm": 3578, "avg_speed_kmh": 12, "power_mode": True,
                    "cluster_top_kmh": 68, "trip_km": 1534.4, "ignition_on": True},
     },

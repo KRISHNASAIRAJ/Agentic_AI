@@ -9,8 +9,11 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- READY TO GO and high-speed alerts vibrate the phone. -->
+    <!-- READY TO GO vibrates the phone; high-speed alerts stay on the cluster. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Prevent OEM battery optimisation from freezing BLE reconnects with the
+         screen off. The app asks once when driving mode is enabled. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Saved contact names for callers/message senders shown on the cluster. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <!-- Unread missed calls are mirrored into 0x4A byte 10, as TVS Connect does. -->
@@ -26,6 +29,9 @@
     <!-- Needed so the mic can listen from the service when the bike's voice
          button is pressed while the app is in the background (Android 14+). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Lets the driving foreground service keep receiving GPS with the screen
+         off (parked-spot capture, weather, GPS speed) on Android 14+. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
 
@@ -61,7 +67,8 @@
         <service
             android:name=".transport.ClusterService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice|microphone" />
+            android:stopWithTask="false"
+            android:foregroundServiceType="connectedDevice|microphone|location" />
 
         <receiver
             android:name=".transport.BootReceiver"
@@ -100,5 +107,12 @@
             </intent-filter>
         </service>
     </application>
+
+    <!-- Package visibility (Android 11+): without this, getLaunchIntentForPackage
+         returns null for the nav apps and their Ride-screen buttons stay hidden. -->
+    <queries>
+        <package android:name="com.google.android.apps.maps" />
+        <package android:name="com.mmi.maps" />
+    </queries>
 
 </manifest>

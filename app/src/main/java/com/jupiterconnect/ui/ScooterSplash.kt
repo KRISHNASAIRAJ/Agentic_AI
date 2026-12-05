@@ -13,7 +13,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import kotlin.math.sin
 
 private val White = Color(0xFFFFFFFF)
-private val Red = Color(0xFFE60028)
+private val Red = Color(0xFFEB0028)
 private val Reflection = Color(0xFF8A8A8A)
 
 /**

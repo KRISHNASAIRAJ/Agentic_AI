@@ -65,7 +65,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 
 private val Background = Color(0xFF000000)
 private val Card = Color(0xFF121216)
-private val Brand = Color(0xFFE60028)
+private val Brand = Color(0xFFEB0028)
 private val White = Color(0xFFFFFFFF)
 private val Grey = Color(0xFF8A8A8A)
 private val Border = Color(0xFF3A3A3A)

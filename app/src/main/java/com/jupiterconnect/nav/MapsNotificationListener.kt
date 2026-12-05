@@ -45,7 +45,9 @@ class MapsNotificationListener : NotificationListenerService() {
         // call, message, or any other ongoing notification that happens to
         // carry a title and text.
         if (n.packageName !in MAP_PACKAGES) return
-        if (!n.isOngoing) return
+        // Promoted/live-update navigation posts may not carry the ongoing
+        // flag; a navigation-category post from a known maps app still counts.
+        if (!n.isOngoing && n.notification.category != Notification.CATEGORY_NAVIGATION) return
 
         // Maps remove + re-post their ongoing notification on every update.
         // ANY post from a maps app proves the route is still alive - cancel a
@@ -189,9 +191,18 @@ class MapsNotificationListener : NotificationListenerService() {
             provider = n.packageName,
             remainingMeters = effectiveRemaining,
         )
+        val navLogLine = "$maneuver|$effectiveDistance|$effectiveEta"
+        if (navLogLine != lastLoggedNavLine) {
+            lastLoggedNavLine = navLogLine
+            FrameLog.note("NAV ${n.packageName} '$maneuver' dist=$effectiveDistance eta=$effectiveEta")
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        if (sbn != null && sbn.key == pendingCallKey) {
+            pendingCallKey = null
+            pendingCallText = ""
+        }
         // A caller card is held until THIS notification goes away. Dialers and
         // WhatsApp remove it when the call is answered, rejected or missed.
         if (sbn != null && sbn.key == activeCallKey) {
@@ -302,21 +313,61 @@ class MapsNotificationListener : NotificationListenerService() {
                 activeCallKey = null
                 ClusterRepository.clearPhoneEvent()
             }
+            pendingCallKey = null
+            pendingCallText = ""
             return
         }
+        // A call that arrived while the link was down (or still connecting)
+        // is delivered now that we're linked, before handling this post.
+        val pendingKey = pendingCallKey
+        if (pendingKey != null && ClusterRepository.telemetry.value.connected) {
+            val ageMs = System.currentTimeMillis() - pendingCallAtMs
+            pendingCallKey = null
+            if (ageMs <= 45_000L) {
+                activeCallKey = pendingKey
+                activeCallKeyAtMs = System.currentTimeMillis()
+                lastPhoneKey = pendingKey
+                lastPhoneText = pendingCallText
+                lastPhoneSignature = "call:$pendingCallText"
+                ClusterRepository.showPhoneEvent(
+                    true, pendingCallText, PHONE_HOLD_MS, "pending-call",
+                    untilDismissed = true,
+                )
+                FrameLog.note("CALL pending delivered after ${ageMs / 1000}s")
+            } else {
+                FrameLog.note("CALL pending expired after ${ageMs / 1000}s")
+            }
+            pendingCallText = ""
+        }
         if (n.packageName == packageName) return // never echo our own notification
-        if (!ClusterRepository.telemetry.value.connected) return
         val notification = n.notification ?: return
         val extras = notification.extras ?: return
+        // Group summaries ("2 messages from 2 chats") must never replace the
+        // per-chat cards: WhatsApp posts the summary after the real messages,
+        // and mirroring it overwrites the newest sender with generic text.
+        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 ||
+            extras.getBoolean("android.groupSummary", false)) {
+            return
+        }
         val category = notification.category
         val isVoipApp = n.packageName in VOIP_CALL_PACKAGES
-        val isCall = category == Notification.CATEGORY_CALL ||
-            n.packageName in DIALER_PACKAGES ||
-            (isVoipApp && isVoipCall(notification, extras))
         @Suppress("DEPRECATION")
         val messages = runCatching { extras.getParcelableArray(Notification.EXTRA_MESSAGES) }.getOrNull()
         val chat = readChatMessages(extras)
-        val isMessage = messages != null || category == Notification.CATEGORY_MESSAGE
+        // A chat-bundled notification (EXTRA_MESSAGES / MessagingStyle) is a
+        // message even from a calling app: WhatsApp message bodies routinely
+        // contain the word "call", which must never turn them into
+        // incoming-call cards on the dash.
+        val hasChatMessages = messages != null || chat.isNotEmpty()
+        val isCall = !hasChatMessages &&
+            (category == Notification.CATEGORY_CALL ||
+                n.packageName in DIALER_PACKAGES ||
+                (isVoipApp && isVoipCall(notification, extras)))
+        // WhatsApp does not consistently set CATEGORY_MESSAGE or EXTRA_MESSAGES;
+        // a regular WhatsApp notification is still a chat message for the cluster.
+        val isWhatsApp = n.packageName.startsWith("com.whatsapp")
+        val isMessage = !isCall &&
+            (hasChatMessages || category == Notification.CATEGORY_MESSAGE || isWhatsApp)
         if (!isCall && !isMessage) return
         if (isCall) {
             // A second incoming call replaces the first card.
@@ -326,8 +377,21 @@ class MapsNotificationListener : NotificationListenerService() {
             }
         } else if (activeCallKey != null) {
             // Caller cards own the phone display until the call ends. A chat
-            // message must not cancel the ongoing 0x43 write loop.
-            return
+            // message must not cancel the ongoing 0x43 write loop — but a
+            // stale gate (removal callback missed while the OEM froze the
+            // listener) must never block messages forever: release it when
+            // the call notification is no longer live, or after 90s.
+            val callKey = activeCallKey!!
+            val stillRinging = runCatching {
+                activeNotifications?.any { it.key == callKey } == true
+            }.getOrDefault(false)
+            val fresh = System.currentTimeMillis() - activeCallKeyAtMs <= 90_000L
+            if (stillRinging && fresh) {
+                FrameLog.note("MSG suppressed: call card active")
+                return
+            }
+            FrameLog.note("MSG stale call gate cleared ($callKey)")
+            activeCallKey = null
         }
 
         @Suppress("DEPRECATION")
@@ -358,6 +422,7 @@ class MapsNotificationListener : NotificationListenerService() {
                 ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
             val sender = resolveContactName(rawSender) ?: rawSender
             val rawBody = newest?.body
+                ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.takeIf { it.isNotBlank() }
                 ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
             // Android 15+ may hand us a redaction placeholder instead of the
             // message. Never print that on the dash; show a short hint and log
@@ -369,11 +434,31 @@ class MapsNotificationListener : NotificationListenerService() {
             PhoneEventFormat.message(sender, body)
         }
         if (text.isBlank()) return
+        // Belt-and-braces for OEMs that post summaries without the group flag:
+        // "N messages from M chats" is never a real sender/body pair.
+        if (!isCall && Regex("""\d+ messages? from \d+ chats?""").containsMatchIn(text)) {
+            FrameLog.note("MSG summary skipped: '$text'")
+            return
+        }
+        // Link still coming up: hold the call and deliver it on the next post
+        // once connected (see flush at the top of handlePhoneEvent) instead
+        // of dropping a ringing call that dialers post only once.
+        if (isCall && !ClusterRepository.telemetry.value.connected) {
+            pendingCallKey = n.key
+            pendingCallText = text
+            pendingCallAtMs = System.currentTimeMillis()
+            FrameLog.note("CALL pending (link down): '$text'")
+            return
+        }
         // Only show a given key+text once so a repost cannot extend the hold.
         // A repost can keep the same key and summary text while adding a newer
         // message, so include the message timestamp - that must still display.
         val signature = if (isCall) "call:$text"
             else "msg:${chat.maxOfOrNull { it.atMs } ?: 0L}:$text"
+        // A ringing repost refreshes the call gate even when deduped below.
+        if (isCall && n.key == activeCallKey) {
+            activeCallKeyAtMs = System.currentTimeMillis()
+        }
         if (n.key == lastPhoneKey && signature == lastPhoneSignature) return
         lastPhoneKey = n.key
         lastPhoneText = text
@@ -381,7 +466,11 @@ class MapsNotificationListener : NotificationListenerService() {
         // Use the cluster's dedicated call/message cards so the turn-by-turn
         // direction row is never overwritten. Calls stay until their
         // notification is removed; messages clear after a short hold.
-        if (isCall) activeCallKey = n.key
+        if (isCall) {
+            activeCallKey = n.key
+            activeCallKeyAtMs = System.currentTimeMillis()
+        }
+        FrameLog.note("PHONE ${if (isCall) "CALL" else "MSG"} from ${n.packageName}: '$text'")
         ClusterRepository.showPhoneEvent(
             isCall, text, PHONE_HOLD_MS, n.packageName, untilDismissed = isCall)
     }
@@ -393,15 +482,14 @@ class MapsNotificationListener : NotificationListenerService() {
      */
     private fun isVoipCall(notification: Notification, extras: Bundle): Boolean {
         if (notification.category == Notification.CATEGORY_CALL) return true
+        // Only call actions count. Free-text matching ("call" appears in
+        // ordinary message bodies like "call me back") misclassified
+        // WhatsApp messages as incoming calls on the dash.
         val actions = notification.actions?.mapNotNull { it.title?.toString() }.orEmpty()
-        if (actions.any { label ->
+        return actions.any { label ->
             listOf("answer", "accept", "reject", "decline", "hang up", "end call", "join")
                 .any { label.contains(it, ignoreCase = true) }
-        }) return true
-        val text = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty() + " " +
-            extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-        return text.contains("call", true) || text.contains("ringing", true) ||
-            text.contains("incoming", true)
+        }
     }
 
     /**
@@ -460,6 +548,13 @@ class MapsNotificationListener : NotificationListenerService() {
     private var lastPhoneSignature = ""
     // Key of the call whose 0x43 card is held until the notification is removed.
     private var activeCallKey: String? = null
+    private var activeCallKeyAtMs = 0L
+    // Call that arrived while the BLE link was down; delivered on the next
+    // post once linked (or dropped when its notification goes away).
+    private var pendingCallKey: String? = null
+    private var pendingCallText = ""
+    private var pendingCallAtMs = 0L
+    private var lastLoggedNavLine = ""
     // Last distance Maps actually published; reused when a notification omits it.
     private var lastKnownDistance: Int = -1
     private var lastDistanceAtMs: Long = 0L

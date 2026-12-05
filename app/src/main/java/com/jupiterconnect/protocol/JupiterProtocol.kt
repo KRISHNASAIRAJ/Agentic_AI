@@ -19,24 +19,45 @@ fun decodeFrame(raw: ByteArray, current: Telemetry): Telemetry? {
     val base = current.copy(frameCount = current.frameCount + 1, lastFrame = hex.take(8))
 
     return when (u8(raw[1])) {
-        InboundId.SPEEDOMETER_1 -> base.copy(
-            speedKmh = u8(raw[2]),
-            odometerKm = u24(raw, 3) / 10.0,
-            // 125-family uses the low nibble of byte 6 for fuel bars.
-            fuelBars = u8(raw[6]) and 0x0F,
-            rpm = u16(raw, 17),
-            averageSpeedKmh = u8(raw[7]),
-            powerMode = u8(raw[8]) == 1, // 0 = Economy, 1 = Power
-            clusterTopSpeedKmh = u8(raw[9]),
-            throttlePosition = u8(raw[10]),
-            backlightMode = u8(raw[11]) and 0x0F,
+        InboundId.SPEEDOMETER_1 -> {
             // 0x10 [12]: low 6 bits = switch action (4 = voice assist),
             // bit 6 = ignition change, bit 7 = vehicle OFF. Inverted flag.
-            ignitionOn = (u8(raw[12]) and 0x80) == 0,
-            zeroToSixtyRaw = u8(raw[13]),
-            tripMeterKm = u24(raw, 14) / 10.0,
-            switchAction = u8(raw[12]) and 0x3F,
-        )
+            val ignOn = (u8(raw[12]) and 0x80) == 0
+            // The cluster's trip mileage (0x19 average economy) returns to 0
+            // at ignition-off and it stops sending 0x19 right after, so clear
+            // the carried-over value here instead of keeping the last ride's
+            // figure. The trip distance itself persists on the cluster.
+            val ignOffEdge = current.ignitionOn && !ignOn
+            base.copy(
+                speedKmh = u8(raw[2]),
+                odometerKm = u24(raw, 3) / 10.0,
+                // 125-family uses the low nibble of byte 6 for the fuel level
+                // (0..6). Displayed segments follow TVS Connect's mapping
+                // (U507DataParser/ImageUtils: level 6 -> ic_fuel_5): the
+                // cluster lights one fewer segment than the level, so a full
+                // tank shows 5 of 6 segments with the top F segment dark.
+                fuelBars = when (u8(raw[6]) and 0x0F) {
+                    0 -> 0
+                    1, 2 -> 1
+                    3 -> 2
+                    4 -> 3
+                    5 -> 4
+                    else -> 5
+                },
+                rpm = u16(raw, 17),
+                averageSpeedKmh = u8(raw[7]),
+                powerMode = u8(raw[8]) == 1, // 0 = Economy, 1 = Power
+                clusterTopSpeedKmh = u8(raw[9]),
+                throttlePosition = u8(raw[10]),
+                backlightMode = u8(raw[11]) and 0x0F,
+                ignitionOn = ignOn,
+                averageFuelEconomy = if (ignOffEdge) 0 else base.averageFuelEconomy,
+                instantEconomy = if (ignOffEdge) 0 else base.instantEconomy,
+                zeroToSixtyRaw = u8(raw[13]),
+                tripMeterKm = u24(raw, 14) / 10.0,
+                switchAction = u8(raw[12]) and 0x3F,
+            )
+        }
 
         InboundId.SERVICE -> base.copy(
             fuelSensorFault = u8(raw[2]) != 0,
