@@ -8,7 +8,13 @@ import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -30,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -95,6 +102,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -137,6 +145,7 @@ import com.jupiterconnect.transport.ClusterRepository
 import com.jupiterconnect.ui.theme.JupiterColors
 import com.jupiterconnect.ui.theme.JupiterMetrics
 import com.jupiterconnect.ui.theme.NumberStyle
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -340,83 +349,204 @@ private fun InfoRow(label: String, value: String) {
     }
 }
 
-/** Cold-start warm-up with an animated-feeling red ring and phase badge. */
+/**
+ * Cold-start warm-up in the "charging widget" language: the scooter sits on
+ * its pad with a warm pulsing glow, a pill counts up toward the 57°C target
+ * ("42% · 38°C"), and the round chevron expands the temperature details.
+ * At 100% the pill fills completely and turns into the READY TO GO bar.
+ * Honours the system animator scale (reduce-motion shows a still card).
+ */
 @Composable
 private fun ColdStartCardV2() {
     val state by ClusterRepository.warmup.collectAsState()
+    val context = LocalContext.current
+    val reduceMotion = remember {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
+            ) == 0f
+        }.getOrDefault(false)
+    }
     val engineOff = state.message == "Engine off"
     val noData = !state.hasEngineData
     val ready = state.phase == WarmupPhase.READY && !noData && !engineOff
-    val glow = if (ready) JupiterColors.Red else JupiterColors.Accent
-    val phaseIcon = when {
-        engineOff -> Icons.Rounded.AccessTime
-        noData -> Icons.Rounded.Speed
-        state.phase == WarmupPhase.READY -> Icons.Rounded.CheckCircle
-        state.phase == WarmupPhase.STARTING -> Icons.Rounded.AccessTime
-        else -> Icons.Rounded.Speed
+    var expanded by remember { mutableStateOf(false) }
+
+    val targetProgress = if (engineOff || noData) 0f
+        else state.progress.coerceIn(0, 100) / 100f
+    val progress by animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = tween(if (reduceMotion) 1 else 700),
+        label = "warmupPill",
+    )
+    val chevronTurn by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(if (reduceMotion) 1 else 300),
+        label = "warmupChevron",
+    )
+
+    // Idle life: the scooter gently bobs on its pad and the glow breathes.
+    // Static when the rider has disabled animations system-wide.
+    val idle = rememberInfiniteTransition(label = "scooterIdle")
+    val bob by idle.animateFloat(
+        initialValue = -1.5f, targetValue = 1.5f,
+        animationSpec = infiniteRepeatable(
+            tween(900), RepeatMode.Reverse),
+        label = "scooterBob",
+    )
+    val glowPulse by idle.animateFloat(
+        initialValue = 0.28f, targetValue = 0.5f,
+        animationSpec = infiniteRepeatable(
+            tween(1400), RepeatMode.Reverse),
+        label = "scooterGlow",
+    )
+    val bobDp = if (reduceMotion) 0f else bob
+    val glowAlpha = when {
+        reduceMotion -> if (ready) 0.4f else 0.2f
+        engineOff || noData -> 0.12f
+        else -> glowPulse
     }
-    val phaseSymbol = when {
-        engineOff -> "ENGINE OFF"
-        noData -> "NO DATA"
-        state.phase == WarmupPhase.STARTING -> "IDLE 30s"
-        state.phase == WarmupPhase.WARMING -> "RIDE GENTLY"
-        else -> "READY"
+
+    val statusLine = when {
+        engineOff -> "Engine off"
+        noData -> "No engine data"
+        ready -> "Ready to go"
+        state.phase == WarmupPhase.STARTING -> "Idling — let it warm up"
+        else -> "Riding gently — warming up"
     }
+    val pctText = if (engineOff || noData) "—"
+        else "${(progress * 100f).roundToInt()}%"
+    val tempText = if (engineOff || noData) "" else " · ${state.engineTempC}°C"
+
     RedCard(bar = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(76.dp), contentAlignment = Alignment.Center) {
-                Canvas(Modifier.size(76.dp)) {
-                    drawCircle(
-                        brush = androidx.compose.ui.graphics.Brush.radialGradient(
-                            listOf(glow.copy(alpha = 0.35f), Color.Transparent)),
-                        radius = size.minDimension * 0.5f,
+            // Scooter on its pad, warm glow behind it.
+            Box(
+                Modifier.size(width = 76.dp, height = 66.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(64.dp).clip(CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                listOf(
+                                    JupiterColors.Red.copy(alpha = glowAlpha),
+                                    Color.Transparent,
+                                )
+                            )
+                        )
+                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_scooter),
+                        contentDescription = "Scooter",
+                        tint = if (engineOff || noData) JupiterColors.OnSurfaceVariant
+                            else JupiterColors.Red,
+                        modifier = Modifier.size(52.dp).offset(y = bobDp.dp),
                     )
-                    val stroke = 6.dp.toPx()
-                    val inset = stroke / 2 + 3.dp.toPx()
-                    val arc = Size(size.width - inset * 2, size.height - inset * 2)
-                    val top = Offset(inset, inset)
-                    drawArc(JupiterColors.High, -90f, 360f, false, top, arc,
-                        style = Stroke(stroke, cap = StrokeCap.Round))
-                    drawArc(glow, -90f, 360f * state.progress / 100f, false, top, arc,
-                        style = Stroke(stroke, cap = StrokeCap.Round))
+                    Box(
+                        Modifier.width(52.dp).height(5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(JupiterColors.OnSurfaceVariant.copy(alpha = 0.45f))
+                    )
                 }
-                Text("${state.progress}%", fontSize = 16.sp, fontWeight = FontWeight.Medium,
-                    color = JupiterColors.OnSurface, maxLines = 1)
             }
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        pctText, fontSize = 20.sp, fontWeight = FontWeight.Medium,
+                        color = JupiterColors.OnSurface, maxLines = 1,
+                    )
+                    if (tempText.isNotEmpty()) {
+                        Text(
+                            tempText, fontSize = 13.sp,
+                            color = JupiterColors.OnSurfaceVariant, maxLines = 1,
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
                     Box(
-                        Modifier.clip(RoundedCornerShape(999.dp))
+                        Modifier.size(28.dp).clip(CircleShape)
                             .background(JupiterColors.RedTint)
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                            .clickable { expanded = !expanded },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(phaseSymbol, fontSize = 11.sp,
-                            color = JupiterColors.Accent, letterSpacing = 1.sp,
-                            maxLines = 1, softWrap = false)
+                        Icon(
+                            Icons.Rounded.ChevronRight,
+                            contentDescription = if (expanded) "Collapse" else "Details",
+                            tint = JupiterColors.Accent,
+                            modifier = Modifier.size(18.dp).rotate(chevronTurn),
+                        )
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+                // Progress pill in its track; at READY it becomes the bar.
+                Box(
+                    Modifier.fillMaxWidth().height(22.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(JupiterColors.High),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (progress > 0.001f) {
+                        Box(
+                            Modifier.fillMaxHeight()
+                                .fillMaxWidth(progress.coerceIn(0f, 1f))
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(JupiterColors.Red)
+                                .align(Alignment.CenterStart)
+                        )
+                    }
+                    if (ready) {
+                        Text(
+                            "READY TO GO", fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White, letterSpacing = 1.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    statusLine, fontSize = 12.sp,
+                    color = JupiterColors.OnSurfaceVariant, maxLines = 1,
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Column {
+                Spacer(Modifier.height(12.dp))
                 Text(
                     when {
                         engineOff -> "Engine off"
                         noData -> "No engine data"
                         else -> state.message
                     },
-                    fontSize = 17.sp, fontWeight = FontWeight.Medium,
+                    fontSize = 15.sp, fontWeight = FontWeight.Medium,
                     color = JupiterColors.OnSurface,
                     maxLines = 2,
                 )
-                Spacer(Modifier.height(4.dp))
-                // Never print 0°C placeholders. With the engine off or before
-                // the cluster sends temperature bytes, only show the spec and
-                // the fact that no engine data is available.
-                Text(
-                    if (engineOff || noData) "Air cooled · No engine data"
-                    else "target ${state.targetC}°C · start ${state.startTemp}°C · " +
-                        "ambient ${state.ambientC}°C",
-                    fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant,
-                    maxLines = 2,
+                Spacer(Modifier.height(6.dp))
+                // Never print 0°C placeholders before the cluster sends data.
+                StatLine(
+                    "Engine temp",
+                    if (engineOff || noData) "--" else "${state.engineTempC}°C",
+                )
+                StatLine(
+                    "Target",
+                    if (state.targetC > 0) "${state.targetC}°C" else "57°C",
+                )
+                StatLine(
+                    "Start temp",
+                    if (engineOff || noData) "--" else "${state.startTemp}°C",
+                )
+                StatLine(
+                    "Ambient",
+                    if (engineOff || noData) "--" else "${state.ambientC}°C",
                 )
             }
         }
