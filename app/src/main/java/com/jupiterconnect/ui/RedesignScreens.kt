@@ -13,6 +13,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
@@ -882,7 +884,9 @@ fun HomeScreenV2(
             }
         }
         Spacer(Modifier.height(10.dp))
-        ColdStartCardV2()
+        EnterFade(index = 3, modifier = Modifier.fillMaxWidth()) {
+            ColdStartCardV2()
+        }
         Spacer(Modifier.height(10.dp))
     }
 }
@@ -955,6 +959,11 @@ private fun LineGraphCard(
     color: Color,
     height: Int,
 ) {
+    // Draw-on reveal (once, on entry — new live samples just extend the line).
+    val reveal = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        reveal.animateTo(1f, tween(1000, easing = FastOutSlowInEasing))
+    }
     RedCard(bar = true) {
         Label(title)
         Spacer(Modifier.height(10.dp))
@@ -967,12 +976,11 @@ private fun LineGraphCard(
             if (samples.size > 1) {
                 val max = (samples.maxOrNull() ?: 1).coerceAtLeast(1).coerceAtMost(ceiling).toFloat()
                 val step = size.width / (samples.size - 1)
-                for (i in 0 until samples.size - 1) {
-                    val y0 = size.height - samples[i].coerceAtMost(ceiling) / max * size.height
-                    val y1 = size.height - samples[i + 1].coerceAtMost(ceiling) / max * size.height
-                    drawLine(color, Offset(i * step, y0), Offset((i + 1) * step, y1),
-                        strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
+                val points = samples.mapIndexed { i, v ->
+                    Offset(i * step,
+                        size.height - v.coerceAtMost(ceiling) / max * size.height)
                 }
+                drawRevealLine(points, color, 3.dp.toPx(), reveal.value)
             } else {
                 // A quiet baseline instead of an empty card when no ride yet.
                 drawLine(color.copy(alpha = 0.35f),
@@ -1084,6 +1092,11 @@ fun RidesScreenV2(
                 Triple(fmt[key % 100], kmByKey[key] ?: 0.0, key)
             }
         }
+        val barGrow = remember { Animatable(0f) }
+        LaunchedEffect(months) {
+            barGrow.snapTo(0f)
+            barGrow.animateTo(1f, tween(750, easing = FastOutSlowInEasing))
+        }
         RedCard {
             val maxKm = months.maxOf { it.second }.coerceAtLeast(0.1)
             // Three fixed-height zones per month: value, bar, label. Because
@@ -1094,7 +1107,7 @@ fun RidesScreenV2(
                 verticalAlignment = Alignment.Bottom) {
                 months.forEachIndexed { i, (label, km) ->
                     val isSelected = selectedBar == i
-                    val barHeight = (maxOf(2.0, km / maxKm * 80.0)).dp
+                    val barHeight = (maxOf(2.0, km / maxKm * 80.0)).dp * barGrow.value
                     // A fixed column width is essential: fillMaxWidth inside
                     // an unbounded Row column made every month take the full
                     // card width, so only the first bar was visible.
@@ -1131,8 +1144,9 @@ fun RidesScreenV2(
         }
         // The Rides tab shows only the two newest rides; "View all" opens a
         // dedicated screen with the rest.
-        rides.take(2).forEach { r ->
+        rides.take(2).forEachIndexed { coachIndex, r ->
             Spacer(Modifier.height(10.dp))
+            EnterFade(index = coachIndex + 2, modifier = Modifier.fillMaxWidth()) {
             val expanded = expandedId == r.startedAt
             RedCard(modifier = Modifier.clickable {
                 expandedId = if (expanded) null else r.startedAt
@@ -1178,34 +1192,21 @@ fun RidesScreenV2(
                     val thr = r.throttleSamples
                     if (samples.size > 1) {
                         Label("SPEED")
-                        Canvas(Modifier.fillMaxWidth().height(56.dp)) {
-                            val max = (samples.maxOrNull() ?: 1).coerceAtLeast(1)
-                            val step = size.width / (samples.size - 1)
-                            for (i in 0 until samples.size - 1) {
-                                drawLine(JupiterColors.Red,
-                                    Offset(i * step, size.height - samples[i].toFloat() / max * size.height),
-                                    Offset((i + 1) * step, size.height - samples[i + 1].toFloat() / max * size.height),
-                                    strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-                            }
-                        }
+                        Sparkline(samples, JupiterColors.Red,
+                            Modifier.fillMaxWidth().height(56.dp), play = expanded)
                         if (thr.size > 1) {
                             Spacer(Modifier.height(8.dp))
                             Label("THROTTLE")
-                            Canvas(Modifier.fillMaxWidth().height(56.dp)) {
-                                val step = size.width / (thr.size - 1)
-                                for (i in 0 until thr.size - 1) {
-                                    drawLine(JupiterColors.Accent,
-                                        Offset(i * step, size.height - thr[i].toFloat() / 100f * size.height),
-                                        Offset((i + 1) * step, size.height - thr[i + 1].toFloat() / 100f * size.height),
-                                        strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-                                }
-                            }
+                            Sparkline(thr, JupiterColors.Accent,
+                                Modifier.fillMaxWidth().height(56.dp),
+                                maxValue = 100f, play = expanded)
                         }
                     } else {
                         Text("No graph data recorded for this ride", fontSize = 12.sp,
                             color = JupiterColors.OnSurfaceVariant)
                     }
                 }
+            }
             }
         }
         if (rides.size > 2) {
@@ -1298,28 +1299,14 @@ private fun RideCard(
             val thr = r.throttleSamples
             if (samples.size > 1) {
                 Label("SPEED")
-                Canvas(Modifier.fillMaxWidth().height(56.dp)) {
-                    val max = (samples.maxOrNull() ?: 1).coerceAtLeast(1)
-                    val step = size.width / (samples.size - 1)
-                    for (i in 0 until samples.size - 1) {
-                        drawLine(JupiterColors.Red,
-                            Offset(i * step, size.height - samples[i].toFloat() / max * size.height),
-                            Offset((i + 1) * step, size.height - samples[i + 1].toFloat() / max * size.height),
-                            strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-                    }
-                }
+                Sparkline(samples, JupiterColors.Red,
+                    Modifier.fillMaxWidth().height(56.dp), play = expanded)
                 if (thr.size > 1) {
                     Spacer(Modifier.height(8.dp))
                     Label("THROTTLE")
-                    Canvas(Modifier.fillMaxWidth().height(56.dp)) {
-                        val step = size.width / (thr.size - 1).coerceAtLeast(1)
-                        for (i in 0 until thr.size - 1) {
-                            drawLine(JupiterColors.Accent,
-                                Offset(i * step, size.height - thr[i].toFloat() / 100f * size.height),
-                                Offset((i + 1) * step, size.height - thr[i + 1].toFloat() / 100f * size.height),
-                                strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-                        }
-                    }
+                    Sparkline(thr, JupiterColors.Accent,
+                        Modifier.fillMaxWidth().height(56.dp),
+                        maxValue = 100f, play = expanded)
                 }
             } else {
                 Text("No graph data recorded for this ride", fontSize = 12.sp,
@@ -1363,8 +1350,9 @@ fun AllRidesScreen(rides: List<Ride>, onBack: () -> Unit) {
             Column(Modifier.padding(horizontal = JupiterMetrics.Screen)) {
                 Text("${rides.size} rides · ${"%.1f".format(rides.sumOf { it.distanceKm })} km",
                     fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
-                rides.forEach { r ->
+                rides.forEachIndexed { rideIndex, r ->
                     Spacer(Modifier.height(10.dp))
+                    EnterFade(index = minOf(rideIndex, 8), modifier = Modifier.fillMaxWidth()) {
                     RideCard(
                         r, expandedId == r.startedAt,
                         historyDesc = rides,
@@ -1373,6 +1361,7 @@ fun AllRidesScreen(rides: List<Ride>, onBack: () -> Unit) {
                         fuelPricePerLitreRupees = latestFuelPrice,
                     ) {
                         expandedId = if (expandedId == r.startedAt) null else r.startedAt
+                    }
                     }
                 }
                 Spacer(Modifier.height(110.dp))

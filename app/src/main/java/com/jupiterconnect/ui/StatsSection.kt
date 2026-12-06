@@ -1,6 +1,7 @@
 package com.jupiterconnect.ui
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -241,6 +242,12 @@ fun RangeBar(
     val fraction = if (value != null && min != null && max != null && max > min) {
         ((value - min) / (max - min)).toFloat().coerceIn(0f, 1f)
     } else null
+    // The dot glides to its position instead of jumping when fills change.
+    val animatedFraction by animateFloatAsState(
+        targetValue = fraction ?: 0f,
+        animationSpec = tween(750, easing = FastOutSlowInEasing),
+        label = "rangeDot",
+    )
     Column(modifier) {
         BoxWithConstraints(
             Modifier
@@ -265,7 +272,7 @@ fun RangeBar(
                 Box(
                     Modifier
                         .align(Alignment.CenterStart)
-                        .padding(start = (maxWidth - 12.dp) * fraction)
+                        .padding(start = (maxWidth - 12.dp) * animatedFraction)
                         .size(12.dp)
                         .clip(CircleShape)
                         .background(StatRed)
