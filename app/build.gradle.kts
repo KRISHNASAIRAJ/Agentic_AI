@@ -15,6 +15,12 @@ val localProps = Properties().apply {
 }
 val supabaseAnonKey = (System.getenv("SUPABASE_ANON_KEY")
     ?: localProps.getProperty("supabase.anon.key", "")).replace("\"", "")
+if (supabaseAnonKey.isBlank()) {
+    logger.warn(
+        "SUPABASE_ANON_KEY is empty: cloud sync will fail at runtime. " +
+            "Set supabase.anon.key in local.properties (see docs/APPDOCTOR.md)."
+    )
+}
 
 android {
     namespace = "com.jupiterconnect"
