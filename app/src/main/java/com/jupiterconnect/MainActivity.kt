@@ -18,6 +18,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -401,23 +409,47 @@ fun JupiterApp() {
     }
 
     Box(Modifier.fillMaxSize()) {
-        if (showLiveGraph) {
-            LiveGraphScreen(
-                telemetry = telemetry,
-                onBack = { showLiveGraph = false },
-            )
-        } else if (showAllRides) {
-            AllRidesScreen(rides = rides, onBack = { showAllRides = false })
-        } else if (showAllIssues) {
-            AllServiceIssuesScreen(onBack = { showAllIssues = false })
-        } else if (showAllDevices) {
-            com.jupiterconnect.ui.AllDevicesScreen(
-                devices = devices,
-                onConnect = { address -> connectAndRemember(address) },
-                onBack = { showAllDevices = false },
-            )
-        } else {
-        when (selected) {
+        // Screen transitions: overlays rise over the tabs; tab switches
+        // crossfade (the nav pill lives inside each screen's shell, so a
+        // slide would show two pills sliding past each other).
+        val overlayKey = when {
+            showLiveGraph -> "graph"
+            showAllRides -> "rides"
+            showAllIssues -> "issues"
+            showAllDevices -> "devices"
+            else -> "tabs"
+        }
+        AnimatedContent(
+            targetState = overlayKey,
+            transitionSpec = {
+                (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                    slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 8 }) togetherWith
+                    (fadeOut(tween(220, easing = FastOutSlowInEasing)) +
+                        slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it / 8 })
+            },
+            label = "overlaySwitch",
+        ) { overlay ->
+            when (overlay) {
+                "graph" -> LiveGraphScreen(
+                    telemetry = telemetry,
+                    onBack = { showLiveGraph = false },
+                )
+                "rides" -> AllRidesScreen(rides = rides, onBack = { showAllRides = false })
+                "issues" -> AllServiceIssuesScreen(onBack = { showAllIssues = false })
+                "devices" -> com.jupiterconnect.ui.AllDevicesScreen(
+                    devices = devices,
+                    onConnect = { address -> connectAndRemember(address) },
+                    onBack = { showAllDevices = false },
+                )
+                else -> AnimatedContent(
+                    targetState = selected,
+                    transitionSpec = {
+                        fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith
+                            fadeOut(tween(200, easing = FastOutSlowInEasing))
+                    },
+                    label = "tabSwitch",
+                ) { tab ->
+        when (tab) {
             0 -> HomeScreenV2(
                 telemetry = telemetry,
                 lastReading = lastReading,
@@ -491,7 +523,9 @@ fun JupiterApp() {
                 onTab = selectTab,
                 onRequestPermissions = { launcher.launch(permissions) },
             )
-        }
+                    }
+                }
+            }
         }
     }
     // Sign-out brings back the same simple sign-in screen used at startup.

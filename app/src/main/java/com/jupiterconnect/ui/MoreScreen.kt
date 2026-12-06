@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -80,7 +81,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -636,15 +638,27 @@ private fun ClusterCard(
     }
 
     if (showSheet) {
-        ModalBottomSheet(
+        // Centered popup (not a bottom sheet): the device list floats in the
+        // middle of the screen over the dim scrim. Same close behaviours:
+        // system back, scrim tap, connecting, or link-up (LaunchedEffect above).
+        Dialog(
             onDismissRequest = { showSheet = false },
-            containerColor = MoreBg,
+            properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
+            Box(
+                Modifier.fillMaxSize().padding(horizontal = 20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
             Column(
                 Modifier
                     .fillMaxWidth()
+                    .widthIn(max = 440.dp)
+                    .heightIn(max = 560.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(MoreBg)
+                    .border(1.dp, MoreBorder, RoundedCornerShape(24.dp))
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Nearby devices", Modifier.weight(1f), fontSize = 17.sp,
@@ -711,6 +725,7 @@ private fun ClusterCard(
                     Spacer(Modifier.height(8.dp))
                 }
                 Spacer(Modifier.height(24.dp))
+            }
             }
         }
     }
