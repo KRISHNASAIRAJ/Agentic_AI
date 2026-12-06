@@ -12,6 +12,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.content.BroadcastReceiver
@@ -678,6 +679,11 @@ class ClusterService : Service() {
     @Volatile private var parkingEpoch = 0
     @Volatile private var writeChar: BluetoothGattCharacteristic? = null
     @Volatile private var discoveryStarted = false
+    // Consecutive discovery failures on the current attempt (retry once,
+    // then tear down and redial instead of sitting in a zombie link).
+    private var discoveryFailures = 0
+    private var cccdRetryDone = false
+    @Volatile private var lastWriteAtMs = 0L
     @Volatile private var lastAddress: String? = null
     private var keepaliveJob: Job? = null
     private var navJob: Job? = null
@@ -1274,6 +1280,8 @@ class ClusterService : Service() {
         val g = gatt
         gatt = null
         writeChar = null
+        discoveryStarted = false
+        discoveryFailures = 0
         connectionEstablished = false
         closeGattSafely(g, disconnectFirst = true)
         connectWatchdog?.cancel()
@@ -2452,13 +2460,66 @@ class ClusterService : Service() {
     private fun startDiscovery(g: BluetoothGatt) {
         if (g !== gatt || discoveryStarted) return
         discoveryStarted = true
-        if (!g.discoverServices()) discoveryStarted = false
+        if (!g.discoverServices()) {
+            discoveryStarted = false
+            onDiscoveryFailure(g)
+            return
+        }
+        // If neither MTU nor discovery ever calls back, this fires instead of
+        // leaving a connected-but-useless zombie link (keepalive never starts,
+        // so the stale-frame watchdog cannot rescue it).
+        main.postDelayed({
+            if (g === gatt && writeChar == null) onDiscoveryFailure(g)
+        }, 12_000L)
+    }
+
+    /**
+     * Discovery failed (error status, missing characteristic, or stall):
+     * retry once after a breath, then tear the attempt down and redial.
+     * Without this the link sat "connected" forever with no keepalive.
+     */
+    private fun onDiscoveryFailure(g: BluetoothGatt) {
+        if (g !== gatt) return
+        if (discoveryFailures < 1) {
+            discoveryFailures++
+            discoveryStarted = false
+            FrameLog.note("DISCOVERY failed - retrying once")
+            main.postDelayed({ startDiscovery(g) }, 1_000L)
+        } else {
+            FrameLog.note("DISCOVERY failed twice - redialing")
+            discoveryFailures = 0
+            recoverStalledConnect()
+        }
+    }
+
+    /** Enable notifications on [cccd]; API-gated descriptor write. */
+    @SuppressLint("MissingPermission")
+    private fun writeCccd(g: BluetoothGatt, cccd: BluetoothGattDescriptor) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+        } else {
+            @Suppress("DEPRECATION")
+            cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            @Suppress("DEPRECATION")
+            g.writeDescriptor(cccd)
+        }
     }
 
     @SuppressLint("MissingPermission")
     private val gattCallback = object : BluetoothGattCallback() {
 
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            // Stale-attempt guard: callbacks from a superseded BluetoothGatt
+            // must never touch the current link. A late DISCONNECTED from
+            // attempt N otherwise cancels attempt N+1's keepalive/nav jobs,
+            // releases its wake lock and finalises its ongoing ride - the
+            // classic "disconnects mid-ride right after a reconnect" bug.
+            if (g !== gatt) {
+                FrameLog.note("STALE GATT callback state=$newState status=$status - closing")
+                closeGattSafely(
+                    g, disconnectFirst = newState == BluetoothProfile.STATE_CONNECTED)
+                return
+            }
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     Log.i(TAG, "GATT connected, status=$status - requesting MTU")
@@ -2470,6 +2531,8 @@ class ClusterService : Service() {
                     connectWatchdog = null
                     connectedAtMs = System.currentTimeMillis()
                     lastFrameAtMs = 0L
+                    discoveryFailures = 0
+                    cccdRetryDone = false
                     FrameCatalog.reset()
                     FrameLog.startSession(g.device.address)
                     reconnectJob?.cancel()
@@ -2592,6 +2655,11 @@ class ClusterService : Service() {
             g.services?.forEach { s ->
                 Log.d(TAG, "  service ${s.uuid} chars=${s.characteristics.size}")
             }
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                FrameLog.note("DISCOVERY status=$status - retrying")
+                onDiscoveryFailure(g)
+                return
+            }
             val service = g.getService(UUID.fromString(Gatt.SERVICE))
                 ?: g.services?.firstOrNull {
                     it.getCharacteristic(UUID.fromString(Gatt.WRITE)) != null &&
@@ -2602,23 +2670,20 @@ class ClusterService : Service() {
                 ClusterRepository.telemetry.value = ClusterRepository.telemetry.value.copy(
                     error = "No SmartXonnect service on cluster")
                 Log.w(TAG, "write characteristic ${Gatt.WRITE} not found")
+                onDiscoveryFailure(g)
                 return
             }
+            discoveryFailures = 0
             Log.i(TAG, "write characteristic found - starting keepalive")
             writeChar = ch
             val notify = service.getCharacteristic(UUID.fromString(Gatt.READ))
             if (notify != null) {
-                g.setCharacteristicNotification(notify, true)
+                val enabled = g.setCharacteristicNotification(notify, true)
+                if (!enabled) FrameLog.note("CCCD enable returned false - descriptor write may fail")
                 val cccd = notify.getDescriptor(UUID.fromString(Gatt.CCCD))
                 if (cccd != null) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                        @Suppress("DEPRECATION")
-                        g.writeDescriptor(cccd)
-                    }
+                    cccdRetryDone = false
+                    writeCccd(g, cccd)
                 }
             }
             rebindNotificationListener()
@@ -2629,11 +2694,36 @@ class ClusterService : Service() {
             sendInitialClusterData()
         }
 
+        /**
+         * CCCD write result: a failed enable means notifications never flow
+         * (the stale-frame watchdog would flap the link every ~30 s). Retry
+         * the descriptor write once; the watchdog remains the backstop.
+         */
+        override fun onDescriptorWrite(
+            g: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int,
+        ) {
+            if (g !== gatt) return
+            if (descriptor.uuid != UUID.fromString(Gatt.CCCD)) return
+            if (status == BluetoothGatt.GATT_SUCCESS) return
+            FrameLog.note("CCCD write status=$status")
+            if (!cccdRetryDone) {
+                cccdRetryDone = true
+                val notify = descriptor.characteristic
+                if (notify != null) {
+                    g.setCharacteristicNotification(notify, true)
+                    writeCccd(g, descriptor)
+                }
+            }
+        }
+
         override fun onCharacteristicChanged(
             g: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
+            if (g !== gatt) return
             FrameLog.record("RX", value)
             FrameCatalog.observe(value, rx = true)
             lastFrameAtMs = System.currentTimeMillis()
@@ -2650,6 +2740,7 @@ class ClusterService : Service() {
 
         @Deprecated("API 33+ overload used above")
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            if (g !== gatt) return
             @Suppress("DEPRECATION")
             val v = characteristic.value ?: return
             FrameLog.record("RX", v)
@@ -2740,7 +2831,9 @@ class ClusterService : Service() {
         if (keepaliveJob?.isActive == true) return
         keepaliveJob = scope.launch {
             var rebindTicks = 0
+            var keepaliveErrors = 0
             while (isActive) {
+              try {
                 // Periodic listener rebind: OxygenOS silently unbinds the
                 // notification listener after updates/kills, which stops
                 // calls, messages AND navigation with no visible error.
@@ -2783,6 +2876,18 @@ class ClusterService : Service() {
                 // every time our keepalive arrived with zeros.
                 writeKeepalive()
                 delay(2000)
+              } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+              } catch (e: Exception) {
+                // An unguarded escape here used to kill this job silently:
+                // no keepalive, no stale watchdog, and the cluster dropped
+                // the link mid-ride on its own timeout with nothing to
+                // restart it. Log (throttled) and keep the loop alive.
+                keepaliveErrors++
+                if (keepaliveErrors == 1 || keepaliveErrors % 25 == 0) {
+                    FrameLog.note("KEEPALIVE error #$keepaliveErrors: ${e.message}")
+                }
+              }
             }
         }
     }
@@ -3436,13 +3541,18 @@ class ClusterService : Service() {
         val g = gatt
         val ch = writeChar
         if (g == null || ch == null) return@withLock
+        // Pacing: bursts (call frames every 500 ms, traffic screens, photo
+        // chunks) can overflow the stack's write queue, whose rejections were
+        // previously dropped silently. Keep >=25 ms between ATT writes.
+        val since = System.currentTimeMillis() - lastWriteAtMs
+        if (lastWriteAtMs > 0L && since < 25L) delay(25L - since)
         FrameLog.record("TX", bytes)
         FrameCatalog.observe(bytes, rx = false)
         // Stock write type for every frame: no response, as TVS Connect does.
         val writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-        try {
+        fun attempt(): Boolean = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeCharacteristic(ch, bytes, writeType)
+                g.writeCharacteristic(ch, bytes, writeType) == BluetoothStatusCodes.SUCCESS
             } else {
                 @Suppress("DEPRECATION")
                 ch.value = bytes
@@ -3453,12 +3563,22 @@ class ClusterService : Service() {
             }
         } catch (e: SecurityException) {
             ClusterRepository.telemetry.value = ClusterRepository.telemetry.value.copy(error = e.message)
+            false
         } catch (e: Exception) {
-            // A no-response write can fail transiently while the link is being
-            // torn down. Log a pattern instead of crashing the keepalive loop.
-            writeFailures++
-            if (writeFailures % 5 == 0) {
-                FrameLog.note("TX failures=$writeFailures (${e.message})")
+            FrameLog.note("TX exception: ${e.message}")
+            false
+        }
+        lastWriteAtMs = System.currentTimeMillis()
+        if (!attempt()) {
+            // One paced retry: transient stack back-pressure is common when
+            // keepalive/nav/call writes collide.
+            delay(60L)
+            lastWriteAtMs = System.currentTimeMillis()
+            if (!attempt()) {
+                writeFailures++
+                if (writeFailures % 5 == 0) {
+                    FrameLog.note("TX failures=$writeFailures")
+                }
             }
         }
     }
