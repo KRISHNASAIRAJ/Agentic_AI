@@ -1,6 +1,7 @@
 ﻿package com.jupiterconnect.sync
 
 import android.content.Context
+import com.jupiterconnect.BuildConfig
 import com.jupiterconnect.session.Ride
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -14,12 +15,15 @@ import java.net.URL
 /**
  * Minimal Supabase REST + Auth client for Jupiter Connect. Uses the same
  * project and the same Supabase Auth users as Meridian. Only the publishable
- * anon key is embedded - Row Level Security, never a service key, protects data.
+ * anon key is used - Row Level Security, never a service key, protects data.
+ * The key comes from BuildConfig (gitignored local.properties locally, the
+ * SUPABASE_ANON_KEY CI secret in GitHub) so no credential-shaped literal
+ * lives in source - see docs/APPDOCTOR.md.
  * Plain HttpURLConnection/organization json keeps this dependency-free.
  */
 object SupabaseClient {
     private const val URL_BASE = "https://rkmouoglorsnijmemmcd.supabase.co"
-    private const val ANON_KEY = "sb_publishable_5QZUkFFNl0fCdj5peFruNA_4NEZ0H7f"
+    private val ANON_KEY = BuildConfig.SUPABASE_ANON_KEY
 
     private const val PREFS = "jupiter_supabase"
     private const val KEY_TOKEN = "access_token"

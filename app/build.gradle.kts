@@ -6,6 +6,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Supabase publishable (anon) key: never hardcoded in source (AppDoctor gate,
+// see docs/APPDOCTOR.md). Local devs put `supabase.anon.key=...` in the
+// gitignored local.properties; CI passes the SUPABASE_ANON_KEY secret/env.
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val supabaseAnonKey = (System.getenv("SUPABASE_ANON_KEY")
+    ?: localProps.getProperty("supabase.anon.key", "")).replace("\"", "")
+
 android {
     namespace = "com.jupiterconnect"
     compileSdk = 35
@@ -19,6 +29,7 @@ android {
         targetSdk = 35
         versionCode = 41
         versionName = "0.8.3"
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
     }
 
     signingConfigs {

@@ -44,13 +44,18 @@ Requirements: **JDK 17–21**, Android SDK platform **35**, Android device with
 BLE (API 26+).
 
 ```powershell
-# local.properties must contain: sdk.dir=<path to Android SDK>
+# local.properties (gitignored) must contain: sdk.dir=<Android SDK path>
+# and supabase.anon.key=<Supabase publishable anon key> — never hardcoded.
 .\gradlew.bat :app:assembleDebug
 
 # or build a release APK signed with your own local keystore
 .\gradlew.bat :app:assembleRelease
 adb install -r app\build\outputs\apk\release\app-release.apk
 ```
+
+**Before every commit / APK build, run the AppDoctor gate**
+(`.\appdoctor-check.ps1`): no hardcoded credentials, no tracked secret
+files, tests + lint + build all green. See [docs/APPDOCTOR.md](docs/APPDOCTOR.md).
 
 ### Play Protect blocks the install
 
