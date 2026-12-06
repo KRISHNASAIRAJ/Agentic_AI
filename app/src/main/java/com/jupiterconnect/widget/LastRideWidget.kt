@@ -20,7 +20,6 @@ import androidx.glance.appwidget.provideContent
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
-import androidx.glance.LocalSize
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
@@ -91,11 +90,10 @@ private fun LastRideContent() {
 
     val grey = widgetColor(0xFF8A8A8A)
     val white = widgetColor(0xFFFFFFFF)
-    // Glance 1.1 has no weight/spacing arrangement; widen the gaps on taller
-    // placements and center the group, so larger sizes keep the same content.
-    val tall = LocalSize.current.height >= 160.dp
-    val gapAfterLabel = if (tall) 24.dp else 10.dp
-    val gapBeforeTime = if (tall) 28.dp else 8.dp
+    // Deliberately the plain original structure (fixed spacers, top-aligned
+    // column): the rebuild's LocalSize/centered-column experiments coincided
+    // with launcher "error occurred while loading widget" failures, so every
+    // exotic layout input is kept out of the widget session.
     // Layered boxes (border color outside, card color inside) with Glance's
     // own cornerRadius — the pattern from the original working widget. Do
     // NOT go back to background(ImageProvider(shapeDrawable)): Glance
@@ -117,10 +115,7 @@ private fun LastRideContent() {
                 .cornerRadius(24.dp)
                 .padding(12.dp),
         ) {
-            Column(
-                GlanceModifier.fillMaxSize(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Column(GlanceModifier.fillMaxSize()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Image(
                     provider = AndroidResourceImageProvider(R.drawable.ic_scooter),
@@ -135,7 +130,7 @@ private fun LastRideContent() {
                     style = TextStyle(fontSize = 11.sp, color = grey),
                 )
             }
-            Spacer(GlanceModifier.height(gapAfterLabel))
+            Spacer(GlanceModifier.height(14.dp))
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     distance,
@@ -152,8 +147,14 @@ private fun LastRideContent() {
                 )
             }
             Text(stats, style = TextStyle(fontSize = 12.sp, color = white))
-            Spacer(GlanceModifier.height(gapBeforeTime))
-            Text(duration, style = TextStyle(fontSize = 11.sp, color = grey))
+            }
+            // Total ride time pinned to the card bottom (second Box layer,
+            // no size measurement needed).
+            Box(
+                GlanceModifier.fillMaxSize(),
+                contentAlignment = Alignment.BottomStart,
+            ) {
+                Text(duration, style = TextStyle(fontSize = 11.sp, color = grey))
             }
         }
     }
