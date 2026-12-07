@@ -743,7 +743,12 @@ class ClusterService : Service() {
                 this, android.Manifest.permission.READ_CALL_LOG
             ) != PackageManager.PERMISSION_GRANTED
         ) return 0
-        return runCatching {
+        // The keepalive runs every 2 s; a provider query that often only
+        // churns the loop thread. The missed count changes on human time
+        // scales, so a 30 s cache is plenty fresh for the dash byte.
+        val now = System.currentTimeMillis()
+        if (now - missedCallsCacheAtMs < 30_000L) return missedCallsCache
+        val value = runCatching {
             contentResolver.query(
                 CallLog.Calls.CONTENT_URI,
                 arrayOf(CallLog.Calls._ID),
@@ -752,7 +757,13 @@ class ClusterService : Service() {
                 null,
             )?.use { it.count.coerceAtMost(99) } ?: 0
         }.getOrDefault(0)
+        missedCallsCache = value
+        missedCallsCacheAtMs = now
+        return value
     }
+
+    @Volatile private var missedCallsCache = 0
+    @Volatile private var missedCallsCacheAtMs = 0L
     // Remembered bike survives a service/process restart (OEM battery optimisers
     // love to kill background BLE services). Shares MainActivity's prefs so the
     // UI and the service always agree on the last linked cluster.
@@ -891,10 +902,18 @@ class ClusterService : Service() {
      * the place row there. Re-calling startForeground adds the type.
      * Cheap no-op once applied, so callers may invoke it on any cadence.
      */
+    @Volatile private var lastLocationTypeAttemptMs = 0L
+
     private fun ensureLocationForegroundType() {
         if (!foregroundActive || foregroundTypes == 0) return
         if (foregroundTypes and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION != 0) return
         if (!hasLocationPermission()) return
+        // Called every keepalive tick (~2 s): if the typed start keeps
+        // falling back (OEM rejecting the type), don't churn startForeground
+        // constantly - retry at most once a minute.
+        val now = System.currentTimeMillis()
+        if (now - lastLocationTypeAttemptMs < 60_000L) return
+        lastLocationTypeAttemptMs = now
         FrameLog.note("FOREGROUND adding location type (types=$foregroundTypes)")
         val wanted = foregroundTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
         startForegroundSafe(wanted)
@@ -1223,7 +1242,34 @@ class ClusterService : Service() {
         if (gatt != null) return
         FrameLog.note("CONNECT GATT $address")
         Log.i(TAG, "connectGatt -> $address")
-        gatt = device.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        // On redial attempts, clear the framework's cached GATT table first:
+        // after repeated drops the stack can wedge on a stale cache and
+        // every connectGatt fails with status 133 (GATT_ERROR) until the
+        // cache is flushed. Reflection-only, best-effort, retries only.
+        if (reconnectAttempts > 0) {
+            runCatching {
+                device.javaClass.getMethod("refresh").invoke(device)
+            }.onFailure { FrameLog.note("GATT cache refresh skipped: ${it.message}") }
+        }
+        val newGatt = try {
+            device.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        } catch (e: Exception) {
+            // A throw here (permission revoked mid-flight, stack busy)
+            // previously escaped into the reconnect coroutine and silently
+            // ended all retrying.
+            FrameLog.note("CONNECT GATT threw for $address: ${e.message} - retrying")
+            scheduleReconnect()
+            return
+        }
+        if (newGatt == null) {
+            // Stack busy: connectGatt refused outright. The connect watchdog
+            // would bail on gatt==null without scheduling anything, leaving
+            // the link dead until the user intervened. Retry via backoff.
+            FrameLog.note("CONNECT GATT returned null for $address - retrying")
+            scheduleReconnect()
+            return
+        }
+        gatt = newGatt
         armConnectWatchdog()
     }
 
@@ -1323,6 +1369,8 @@ class ClusterService : Service() {
         connectWatchdog = null
         keepaliveJob?.cancel()
         keepaliveJob = null
+        weatherRefreshJob?.cancel()
+        weatherRefreshJob = null
         navJob?.cancel()
         navJob = null
         trafficJob?.cancel()
@@ -1393,6 +1441,7 @@ class ClusterService : Service() {
             "Out of range - searching for cluster"
         status == GATT_CONN_TIMEOUT -> "Link lost - reconnecting"
         status == GATT_CONN_TERMINATE_PEER_USER -> "Cluster switched off - searching"
+        status == 133 -> "Bluetooth stack busy (133) - reconnecting"
         else -> "Link lost (status $status) - reconnecting"
     }
 
@@ -2494,6 +2543,8 @@ class ClusterService : Service() {
         if (!fromDestroy) RideStore.discardResumableRide()
         keepaliveJob?.cancel()
         keepaliveJob = null
+        weatherRefreshJob?.cancel()
+        weatherRefreshJob = null
         navJob?.cancel()
         navJob = null
         trafficJob?.cancel()
@@ -2675,6 +2726,8 @@ class ClusterService : Service() {
                     discoveryStarted = false
                     keepaliveJob?.cancel()
                     keepaliveJob = null
+                    weatherRefreshJob?.cancel()
+                    weatherRefreshJob = null
                     navJob?.cancel()
                     navJob = null
                     trafficJob?.cancel()
@@ -2698,7 +2751,11 @@ class ClusterService : Service() {
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            if (g !== gatt) return
             Log.i(TAG, "MTU=$mtu status=$status")
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                FrameLog.note("MTU status=$status mtu=$mtu - discovering anyway")
+            }
             startDiscovery(g)
         }
 
@@ -2720,6 +2777,10 @@ class ClusterService : Service() {
                     it.getCharacteristic(UUID.fromString(Gatt.WRITE)) != null &&
                         it.getCharacteristic(UUID.fromString(Gatt.READ)) != null
                 }
+            // Duplicate discovery callback for a link already up: bridges and
+            // the CCCD write are running; repeating them only invites
+            // GATT_BUSY errors on strict stacks.
+            if (writeChar != null) return
             val ch = service?.getCharacteristic(UUID.fromString(Gatt.WRITE))
             if (ch == null) {
                 ClusterRepository.telemetry.value = ClusterRepository.telemetry.value.copy(
@@ -2861,6 +2922,8 @@ class ClusterService : Service() {
     }
 
     private var lastAmbientFetchMs = 0L
+    /** Weather refresh runs off the keepalive loop (see startKeepalive). */
+    private var weatherRefreshJob: kotlinx.coroutines.Job? = null
 
     /** The limit stored on the cluster; 0 means the alert is disabled there. */
     private fun currentOverspeedLimit(): Int =
@@ -2901,42 +2964,36 @@ class ClusterService : Service() {
                 // no frames for 30s while "connected" means force a redial
                 // instead of showing a stale Connected state forever.
                 val staleNow = System.currentTimeMillis()
-                if (connectionEstablished && lastFrameAtMs > 0L &&
-                    staleNow - lastFrameAtMs > 30_000L
-                ) {
+                // Silence watchdog: 30 s without a frame, or 45 s connected
+                // without EVER receiving one (discovery done, keepalive
+                // writing into the void - previously no rescue existed for
+                // that zombie because the check required lastFrameAtMs > 0).
+                val silentMs = when {
+                    lastFrameAtMs > 0L -> staleNow - lastFrameAtMs
+                    connectedAtMs > 0L -> staleNow - connectedAtMs
+                    else -> 0L
+                }
+                val silentLimit = if (lastFrameAtMs > 0L) 30_000L else 45_000L
+                if (connectionEstablished && silentMs > silentLimit) {
                     FrameLog.note(
-                        "FRAME STALE ${(staleNow - lastFrameAtMs) / 1000}s - forcing reconnect")
+                        "FRAME STALE ${silentMs / 1000}s (everReceived=${lastFrameAtMs > 0L}) - forcing reconnect")
                     recoverStalledConnect()
                     break
                 }
                 // Ambient temperature for the dash is fetched independently of
                 // the traffic-screen toggle, so the readout still works when
                 // those screens are off. Failures keep the previous value.
+                // IMPORTANT: the refresh runs in its OWN coroutine, never
+                // inline here. The location hunt can suspend up to 10 s and
+                // the network fetch seconds more; pausing keepalive writes
+                // that long every 5 minutes can exceed the cluster's BLE
+                // supervision timeout and reads as a mid-ride disconnect.
                 val now = System.currentTimeMillis()
-                if (now - lastAmbientFetchMs > 300_000L) {
+                if (now - lastAmbientFetchMs > 300_000L &&
+                    weatherRefreshJob?.isActive != true
+                ) {
                     lastAmbientFetchMs = now
-                    // Every 5-minute weather refresh first hunts for a fix
-                    // NEWER than the one already held: screen-off delivery
-                    // can silently stop mid-ride (OEM throttling, missing
-                    // FGS location type), which used to pin weather to the
-                    // ride-start point because last-known caches froze too.
-                    huntFreshLocation()
-                    val spot = resolveWeatherSpot()
-                    val ageMin = if (spot.fixTimeMs > 0L)
-                        (now - spot.fixTimeMs) / 60_000L else -1L
-                    FrameLog.note(
-                        "WEATHER src=${spot.source} fixAgeMin=$ageMin " +
-                            "lat=${"%.4f".format(spot.lat)} lon=${"%.4f".format(spot.lon)} " +
-                            "acc=${spot.accuracyM.toInt()}m")
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        runCatching { TrafficClient.weather(spot.lat, spot.lon) }.getOrNull()
-                    }?.let {
-                        // A single fetch feeds both the right-side ambient
-                        // readout and the full "20 C OVERCAST" weather screen.
-                        ClusterRepository.weather.value = it
-                        ClusterRepository.ambientTempC.value = it.tempC
-                        FrameLog.note("WEATHER fetched ${it.tempC}C ${it.desc}")
-                    }
+                    weatherRefreshJob = scope.launch { refreshWeatherNow() }
                 }
                 acquireWakeLock()
                 // Real phone values stop the cluster flipping between
@@ -3384,6 +3441,43 @@ class ClusterService : Service() {
         liveFixTimeMs = freshest.fixTimeMs
         liveFixAtMs = System.currentTimeMillis()
         gpsAccuracyM = freshest.accuracyM
+    }
+
+    /**
+     * One 5-minute weather refresh: hunt for a newer fix, resolve the
+     * rider's current spot, fetch. Runs in its own coroutine so the hunt's
+     * up-to-10 s wait and the network fetch never pause keepalive writes
+     * (a >10 s keepalive gap can trip the cluster's BLE supervision
+     * timeout and presents as a mid-ride disconnect).
+     */
+    private suspend fun refreshWeatherNow() {
+        try {
+            // Screen-off delivery can silently stop mid-ride (OEM
+            // throttling, missing FGS location type), which used to pin
+            // weather to the ride-start point because caches froze too.
+            huntFreshLocation()
+            val spot = resolveWeatherSpot()
+            val now = System.currentTimeMillis()
+            val ageMin = if (spot.fixTimeMs > 0L)
+                (now - spot.fixTimeMs) / 60_000L else -1L
+            FrameLog.note(
+                "WEATHER src=${spot.source} fixAgeMin=$ageMin " +
+                    "lat=${"%.4f".format(spot.lat)} lon=${"%.4f".format(spot.lon)} " +
+                    "acc=${spot.accuracyM.toInt()}m")
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { TrafficClient.weather(spot.lat, spot.lon) }.getOrNull()
+            }?.let {
+                // A single fetch feeds both the right-side ambient
+                // readout and the full "20 C OVERCAST" weather screen.
+                ClusterRepository.weather.value = it
+                ClusterRepository.ambientTempC.value = it.tempC
+                FrameLog.note("WEATHER fetched ${it.tempC}C ${it.desc}")
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FrameLog.note("WEATHER refresh failed: ${e.message}")
+        }
     }
 
     /**
