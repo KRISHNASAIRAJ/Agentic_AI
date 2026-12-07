@@ -2585,33 +2585,26 @@ class ClusterService : Service() {
             // bar each time (rider-reported). One frame latches the value.
             write(buildSocialCounts(wa, fb, ig, byte))
             lastCarbonSentByte = byte
-            // Literal-kg readout on text row 1: probe-verified the Carbon
-            // card itself renders grams only (25000 wide value capped at
-            // "999g", no kg conversion), so the rider-requested "25 KG"
-            // text goes on the message row once at connect - unless a call,
-            // message or warm-up notice currently owns that row.
-            val kgText = "CO2 SAVED $byte KG"
-            if (phoneEventJob?.isActive != true && warmupNoticeJob?.isActive != true) {
-                // Pair (0x4C + 0x53) like READY TO GO - 0x4C alone does not render.
-                write(buildMessageRow(kgText))
-                write(buildMessageFrame(kgText))
-            }
+            // No text-row carbon display: 0x4C alone does not render, and
+            // the 0x4C+0x53 pair renders as an SMS envelope card, which the
+            // rider explicitly does not want. The Carbon card (dash menu
+            // page, cannot be forced) shows the latched byte when viewed.
             FrameLog.note(
-                "CARBON -> cluster byte10=$byte (kg=${"%.1f".format(RideStore.carbonSavedKg)}), text='$kgText'")
+                "CARBON -> cluster byte10=$byte (kg=${"%.1f".format(RideStore.carbonSavedKg)})")
         }
     }
 
     /**
-     * On-demand carbon display (Carbon card tap): the Carbon card itself
-     * cannot be forced (no screen-select ID exists for it - verified live),
-     * so the literal-kg text goes on text row 1 immediately, plus the
-     * latched card byte refresh. Single frames only (each 0x9C pops the
-     * dash social bar).
+     * Carbon card tap: silently refresh the latched Carbon-card byte.
+     * The card itself cannot be forced (no screen-select ID exists for
+     * it - verified live with IDs 122-127) and its unit is fixed "g" in
+     * firmware (wide 25000 probe capped at 999g), so no text-row display
+     * is attempted - the 0x4C+0x53 pair renders as an unwanted SMS
+     * envelope card. Single 0x9C frame only (each pops the social bar).
      */
     @Volatile private var lastCarbonTapMs = 0L
 
     fun showCarbonOnDash() {
-        // Debounce: repeated taps would spam 0x9C (social-bar pops).
         val now = System.currentTimeMillis()
         if (now - lastCarbonTapMs < 2_000L) return
         lastCarbonTapMs = now
@@ -2624,11 +2617,7 @@ class ClusterService : Service() {
             val (wa, fb, ig) = ClusterRepository.socialCounts.value
             write(buildSocialCounts(wa, fb, ig, byte))
             lastCarbonSentByte = byte
-            // Pair like READY TO GO: 0x4C alone does not render on this dash.
-            val text = "CO2 SAVED $byte KG"
-            write(buildMessageRow(text))
-            write(buildMessageFrame(text))
-            FrameLog.note("CARBON on-demand -> dash text '$text' (0x4C+0x53 pair)")
+            FrameLog.note("CARBON refresh -> cluster byte10=$byte")
         }
     }
 
