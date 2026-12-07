@@ -128,6 +128,15 @@ class ProtocolTest {
     }
 
     @Test
+    fun social_frame_byte10_carries_carbon() {
+        // U566 layout: byte 10 is the latched carbon figure for the dash's
+        // Carbon Emission card (device-verified: byte 100 shows "100g").
+        assertEquals(0, buildSocialCounts(1, 2, 3)[10].toInt() and 0xFF)
+        assertEquals(25, buildSocialCounts(1, 2, 3, carbonByte = 25)[10].toInt() and 0xFF)
+        assertEquals(255, buildSocialCounts(1, 2, 3, carbonByte = 999)[10].toInt() and 0xFF)
+    }
+
+    @Test
     fun keepalive_carries_ambient_temperature() {
         // The cluster's own temperature readout reads byte 4 as temp + 40.
         assertEquals(64, buildKeepalive(ambientTempC = 24)[4].toInt() and 0xFF)

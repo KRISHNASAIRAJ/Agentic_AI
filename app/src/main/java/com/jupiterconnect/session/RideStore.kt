@@ -289,11 +289,14 @@ object RideStore {
     val issSavedSeconds: StateFlow<Long> = _issSavedSeconds.asStateFlow()
 
     /**
-     * Estimated lifetime CO2 saved, shown in the app only.
+     * Estimated lifetime CO2 saved, shown in the app and sent to the dash.
      *
-     * No BLE frame can write the dash's Carbon Saving screen: TVS Connect 8.14.3
-     * formats its own figure with a x0.8 factor and stores it per ride. The
-     * formula below is our independent estimate, not a recovered TVS formula.
+     * The dash's Carbon Emission card latches the byte-10 value of the `0x9C`
+     * social frame (U566 layout; TVS Connect's `carbonEmission()` sends its
+     * cumulative figure the same way, device-verified 2026-12-07). TVS Connect
+     * formats its own phone-UI figure with a x0.8 factor and stores it per
+     * ride. The formula below is our independent estimate, not a recovered
+     * TVS formula.
      *
      * The cluster does not broadcast this figure, so we derive it from data we
      * do have, in order of trust:

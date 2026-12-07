@@ -116,6 +116,10 @@ class ClusterControlFramesTest {
         assertEquals(0xFF, u(clamped, 2)) // 7 chats + 31 msgs
         assertEquals(0xFF, u(clamped, 3)) // 15 + 15
         assertEquals(44, u(clamped, 4))   // 300 truncated to a byte
+        // Byte 10 (U566 layout) carries the latched carbon figure.
+        assertEquals(0, u(f, 10))
+        assertEquals(42, u(ClusterControlFrames.buildSocialCountsV2(0, 0, 0, 0, 0, carbonByte = 42), 10))
+        assertEquals(255, u(ClusterControlFrames.buildSocialCountsV2(0, 0, 0, 0, 0, carbonByte = 999), 10))
     }
 
     @Test

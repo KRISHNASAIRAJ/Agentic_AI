@@ -16,11 +16,11 @@ import kotlin.math.round
  * Appends the rider's locally estimated carbon saving to
  * Downloads/JupiterConnect/jupiter_carbon_log.txt.
  *
- * The cluster's G-FORCE tile and EV Carbon Saving card are rendered by TVS
- * Connect from cloud JSON, so no BLE frame can write them. This log is the
- * authoritative record of the value JupiterConnect computes and shows on the
- * cluster's writable text row. Lines are flushed every time, so a kill or a
- * lost BLE link cannot lose the last value.
+ * The same estimate is sent to the dash in the `0x9C` frame's byte 10
+ * (U566 layout, device-verified) where the Carbon Emission card latches it.
+ * This log remains the authoritative record of the value JupiterConnect
+ * computes. Lines are flushed every time, so a kill or a lost BLE link
+ * cannot lose the last value.
  */
 object CarbonLog {
     private const val FILE = "jupiter_carbon_log.txt"

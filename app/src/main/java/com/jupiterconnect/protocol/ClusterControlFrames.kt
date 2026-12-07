@@ -279,10 +279,14 @@ object ClusterControlFrames {
         facebookChats: Int,
         facebookMsgs: Int,
         instagram: Int,
+        carbonByte: Int = 0,
     ): ByteArray = dataFrame(0x9C).apply {
         this[2] = b(((whatsappChats.coerceIn(0, 7) shl 5) or (whatsappMsgs.coerceIn(0, 31))))
         this[3] = b(((facebookChats.coerceIn(0, 15) shl 4) or (facebookMsgs.coerceIn(0, 15))))
         this[4] = b(instagram)
+        // Byte 10 (U566 layout): latched carbon value for the dash's
+        // Carbon Saving card, same field as JupiterProtocol.buildSocialCounts.
+        this[10] = b(carbonByte.coerceIn(0, 255))
     }
 
     // --------------------------------------------------- handshake setup (7)

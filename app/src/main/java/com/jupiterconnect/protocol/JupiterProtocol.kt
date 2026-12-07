@@ -245,13 +245,24 @@ fun buildScreenSwitch(id: Int): ByteArray {
  * Facebook in the low 4 bits (caps at 15), and byte 4 is the raw Instagram
  * count. Higher bits are zero in the original bit-string packing.
  */
-fun buildSocialCounts(whatsapp: Int, facebook: Int, instagram: Int): ByteArray {
+fun buildSocialCounts(
+    whatsapp: Int,
+    facebook: Int,
+    instagram: Int,
+    carbonByte: Int = 0,
+): ByteArray {
     val b = ByteArray(20)
     b[0] = 0x5B
     b[1] = 0x9C.toByte()
     b[2] = (whatsapp.coerceIn(0, 31) and 0x1F).toByte()
     b[3] = (facebook.coerceIn(0, 15) and 0x0F).toByte()
     b[4] = instagram.coerceIn(0, 255).toByte()
+    // Byte 10 is the carbon-emission value on the U566 layout of this frame
+    // (TVS Connect 8.14.3 N109U347N251DataSenderToCluster.carbonEmission):
+    // the phone sends its cumulative CO2 figure here and the dash latches
+    // it for its Carbon Saving card. Always written (never a stray 0 from
+    // the social counters) so a WhatsApp/Facebook update cannot blank it.
+    b[10] = carbonByte.coerceIn(0, 255).toByte()
     b[19] = 0xFF.toByte()
     return b
 }

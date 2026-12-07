@@ -2417,14 +2417,66 @@ class ClusterService : Service() {
 
     fun sendSocialCounts(wa: Int, fb: Int, ig: Int) {
         ClusterRepository.socialCounts.value = Triple(wa, fb, ig)
-        scope.launch { write(buildSocialCounts(wa, fb, ig)) }
+        scope.launch {
+            val b = carbonClusterByte()
+            write(buildSocialCounts(wa, fb, ig, b))
+            if (b > 0) lastCarbonSentByte = b
+        }
     }
 
     /** 5B 9C with the APK's real chats+messages bit packing. */
     fun sendSocialSplit(s: ClusterRepository.SocialSplit) {
         scope.launch {
+            val b = carbonClusterByte()
             write(ClusterControlFrames.buildSocialCountsV2(
-                s.waChats, s.waMsgs, s.fbChats, s.fbMsgs, s.instagram))
+                s.waChats, s.waMsgs, s.fbChats, s.fbMsgs, s.instagram, b))
+            if (b > 0) lastCarbonSentByte = b
+        }
+    }
+
+    /**
+     * Carbon byte for 0x9C byte 10 (U566 layout). TVS Connect sends its
+     * cumulative CO2 figure here on connect and the dash latches it for the
+     * Carbon Saving card; every 0x9C frame must carry it so social updates
+     * never blank the card back to 0g.
+     *
+     * Device-verified 2026-12-07 on the rider's Jupiter 125: a probe value
+     * of 100 in byte 10 displayed as "100g" on the Carbon Emission card,
+     * survived a Bluetooth disconnect (latched like the over-speed limit),
+     * and two identical frames still showed 100 (the dash sets, not adds).
+     * The dash renders the byte raw with a "g" suffix, so the only scale
+     * that fits a lifetime total in one byte - and matches the figure the
+     * app shows - is whole kilograms: our estimate rounded, capped 255.
+     * A zero estimate (no ride/cloud data yet) never overwrites the last
+     * real value sent.
+     */
+    @Volatile private var lastCarbonByte = 0
+    /** Last carbon byte actually written to the dash (mid-ride change detection). */
+    @Volatile private var lastCarbonSentByte = 0
+
+    private fun carbonClusterByte(): Int {
+        val kg = RideStore.carbonSavedKg
+        val b = (kg + 0.5).toInt().coerceIn(0, 255)
+        if (b > 0) lastCarbonByte = b
+        return lastCarbonByte
+    }
+
+    /** Send the carbon figure to the dash shortly after connect (TVS Connect does the same on dashboard open). */
+    private fun scheduleCarbonSend() {
+        scope.launch {
+            delay(4_000L)
+            val byte = carbonClusterByte()
+            if (byte == 0) {
+                FrameLog.note("CARBON skip: no estimate yet (kg=${RideStore.carbonSavedKg})")
+                return@launch
+            }
+            val (wa, fb, ig) = ClusterRepository.socialCounts.value
+            write(buildSocialCounts(wa, fb, ig, byte))
+            delay(1_200L)
+            write(buildSocialCounts(wa, fb, ig, byte))
+            lastCarbonSentByte = byte
+            FrameLog.note(
+                "CARBON -> cluster byte10=$byte (kg=${"%.1f".format(RideStore.carbonSavedKg)})")
         }
     }
 
@@ -2780,6 +2832,7 @@ class ClusterService : Service() {
                     disconnectedAtMs = 0L
                     // A notice that was pending across a BLE drop resumes here.
                     if (warmupReadyPending) scheduleWarmupNotice()
+                    scheduleCarbonSend()
                     startRideSync()
                 }
 
@@ -3108,6 +3161,18 @@ class ClusterService : Service() {
                     weatherRefreshJob = scope.launch { refreshWeatherNow() }
                 }
                 acquireWakeLock()
+                // Carbon figure changed mid-ride (odometer/ISS/economy moved
+                // the rounded kg): re-latch it on the dash straight away
+                // instead of waiting for the next connect or notification.
+                val carbonNow = carbonClusterByte()
+                if (carbonNow > 0 && carbonNow != lastCarbonSentByte) {
+                    val (waNow, fbNow, igNow) = ClusterRepository.socialCounts.value
+                    write(buildSocialCounts(waNow, fbNow, igNow, carbonNow))
+                    lastCarbonSentByte = carbonNow
+                    FrameLog.note(
+                        "CARBON -> cluster byte10=$carbonNow " +
+                            "(kg=${"%.1f".format(RideStore.carbonSavedKg)}, mid-ride update)")
+                }
                 // Real phone values stop the cluster flipping between
                 // "full signal / full battery" and "no signal / low battery"
                 // every time our keepalive arrived with zeros.

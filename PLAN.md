@@ -73,11 +73,16 @@ what is deferred.
   still fires at the same moment. The notice sends both `0x4C` (text row) and
   `0x53` (the genuine TVS message ID that opens the dash card), the same pair
   used by the message mirror — sending only `0x4C` did not render.
-- Carbon saving is an **app-only estimate** with no manual entry: the cluster's
-  lifetime ISS idle-seconds counter first, then distance + fuel economy. The dash
-  computes its own figure from ISS data; no BLE frame can write it. TVS Connect
-  8.14.3 formats its figure with a x0.8 factor — ours is an independent estimate
-  and is labelled as such in the UI.
+- Carbon saving is **estimated locally and sent to the dash**: the cluster's
+  lifetime ISS idle-seconds counter first, then distance + fuel economy, sent
+  as byte 10 of the `0x9C` social frame (the U566 layout TVS Connect uses in
+  `carbonEmission()`), which the dash latches for its Carbon Emission card —
+  device-verified 2026-12-07 (probe byte 100 showed "100g", survived a
+  Bluetooth disconnect, repeated frames set rather than add). The byte is the
+  estimate in whole kg (cap 255), the only scale that fits a lifetime total
+  in one byte; the dash renders it raw with its own "g" suffix. Ours remains
+  an independent estimate (TVS Connect multiplies its figure by x0.8 for its
+  phone UI) and is labelled as such in the app UI.
 - Per-connection raw frame logs for passive decoding (the in-app protocol
   discovery and phone-frame debug cards were removed; logging itself remains).
   The card is observation-only: test/probe buttons were removed because they
