@@ -685,6 +685,20 @@ fun DiagnosticsSection(telemetry: Telemetry, modifier: Modifier = Modifier) {
         context.getSharedPreferences("ride_screen", Context.MODE_PRIVATE)
     }
     var expanded by remember { mutableStateOf(prefs.getBoolean("diagnostics_expanded", false)) }
+    // Service-due truth comes from the rider's own service records (last
+    // general service + interval), not the dash lamp byte: the dealer does
+    // not always reset the lamp, so the raw byte kept saying YES after a
+    // completed service. The lamp is still reported when it disagrees.
+    val cloudMaint by CloudGarageStore.maintenance.collectAsState()
+    val cloudOdoSvc by CloudGarageStore.odometerKm.collectAsState()
+    val svcNext = remember(cloudMaint, cloudOdoSvc, telemetry.odometerKm) {
+        com.jupiterconnect.session.nextServiceFromRecords(
+            cloudMaint, maxOf(cloudOdoSvc, telemetry.odometerKm))
+    }
+    val svcLabel = if (svcNext.lastKm != null) {
+        val due = (svcNext.kmLeft ?: 1) <= 0
+        if (due) "YES" else if (telemetry.serviceDue) "NO (dash lamp on)" else "NO"
+    } else if (telemetry.serviceDue) "YES" else "NO"
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(200, easing = FastOutSlowInEasing),
@@ -709,7 +723,7 @@ fun DiagnosticsSection(telemetry: Telemetry, modifier: Modifier = Modifier) {
         "Cluster addr" to telemetry.clusterBleAddress.ifEmpty { "--" },
         "Media key" to if (telemetry.mediaKey != 0)
             "0x%02X".format(telemetry.mediaKey) else "--",
-        "Service due" to if (telemetry.serviceDue) "YES" else "NO",
+        "Service due" to svcLabel,
     )
     RideCard(modifier) {
         Row(

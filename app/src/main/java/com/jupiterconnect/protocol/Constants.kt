@@ -94,7 +94,7 @@ data class Telemetry(
     val issCount: Int = 0,
 
     // Extra codes being evaluated against the rider's own cluster.
-    /** Low 6 bits of 0x10 byte 12: 1 answer, 2 reject, 3 reject+SMS, 4 voice. */
+    /** Low nibble of 0x10 byte 12: 1 answer, 2 reject, 3 reject+SMS, 4 voice. */
     val switchAction: Int = 0,
     /** 0x5B 0x42 bytes 7..12 - the cluster's own BLE address. */
     val clusterBleAddress: String = "",

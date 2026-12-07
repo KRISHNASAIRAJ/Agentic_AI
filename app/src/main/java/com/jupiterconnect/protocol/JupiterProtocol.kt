@@ -55,7 +55,9 @@ fun decodeFrame(raw: ByteArray, current: Telemetry): Telemetry? {
                 instantEconomy = if (ignOffEdge) 0 else base.instantEconomy,
                 zeroToSixtyRaw = u8(raw[13]),
                 tripMeterKm = u24(raw, 14) / 10.0,
-                switchAction = u8(raw[12]) and 0x3F,
+                // Official receivers test the LOW NIBBLE of byte 12
+                // (getSplittedIntFromByte[1] == 4 for voice assist).
+                switchAction = u8(raw[12]) and 0x0F,
             )
         }
 

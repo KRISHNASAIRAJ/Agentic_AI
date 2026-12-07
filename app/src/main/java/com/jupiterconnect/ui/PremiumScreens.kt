@@ -112,6 +112,17 @@ fun PremiumHomeScreen(
     // an update/reinstall before the bike reconnects.
     val cloudOdo by CloudGarageStore.odometerKm.collectAsState()
     val shownOdo = maxOf(telemetry.odometerKm, lastReading.odometerKm, cloudOdo)
+    // Service status from the rider's records (see RideScreen diagnostics):
+    // the dash lamp byte is not reset by every dealer, so it must not alone
+    // say DUE after a completed service.
+    val cloudMaint by CloudGarageStore.maintenance.collectAsState()
+    val svcNext = androidx.compose.runtime.remember(cloudMaint, shownOdo) {
+        com.jupiterconnect.session.nextServiceFromRecords(cloudMaint, shownOdo)
+    }
+    val svcDue = if (svcNext.lastKm != null) (svcNext.kmLeft ?: 1) <= 0
+        else telemetry.serviceDue
+    val svcLampNote = if (svcNext.lastKm != null && !svcDue && telemetry.serviceDue)
+        "lamp ${telemetry.serviceReminderCode}" else ""
     val shownFuel = if (telemetry.connected) telemetry.fuelBars else lastReading.fuelBars
     val shownDte = if (telemetry.connected) telemetry.distanceToEmptyKm else lastReading.distanceToEmptyKm
     val offline = !telemetry.connected
@@ -315,7 +326,7 @@ fun PremiumHomeScreen(
                 MiniRow(Triple("ENGINE LOAD", "${telemetry.engineLoad}", "%"),
                     Triple("INST ECONOMY", "${telemetry.instantEconomy}", "km/L"))
                 Spacer(Modifier.height(14.dp))
-                MiniRow(Triple("SERVICE", if (telemetry.serviceDue) "DUE" else "OK", ""),
+                MiniRow(Triple("SERVICE", if (svcDue) "DUE" else "OK", svcLampNote),
                     Triple("CHECK ENGINE", if (telemetry.milOn) "ON" else "OK", ""))
                 Spacer(Modifier.height(14.dp))
                 MiniRow(Triple("THROTTLE", "${telemetry.throttlePosition}", "%"),
