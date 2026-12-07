@@ -2592,7 +2592,9 @@ class ClusterService : Service() {
             // message or warm-up notice currently owns that row.
             val kgText = "CO2 SAVED $byte KG"
             if (phoneEventJob?.isActive != true && warmupNoticeJob?.isActive != true) {
+                // Pair (0x4C + 0x53) like READY TO GO - 0x4C alone does not render.
                 write(buildMessageRow(kgText))
+                write(buildMessageFrame(kgText))
             }
             FrameLog.note(
                 "CARBON -> cluster byte10=$byte (kg=${"%.1f".format(RideStore.carbonSavedKg)}), text='$kgText'")
@@ -2606,7 +2608,13 @@ class ClusterService : Service() {
      * latched card byte refresh. Single frames only (each 0x9C pops the
      * dash social bar).
      */
+    @Volatile private var lastCarbonTapMs = 0L
+
     fun showCarbonOnDash() {
+        // Debounce: repeated taps would spam 0x9C (social-bar pops).
+        val now = System.currentTimeMillis()
+        if (now - lastCarbonTapMs < 2_000L) return
+        lastCarbonTapMs = now
         scope.launch {
             val byte = carbonClusterByte()
             if (byte == 0) {
@@ -2616,8 +2624,11 @@ class ClusterService : Service() {
             val (wa, fb, ig) = ClusterRepository.socialCounts.value
             write(buildSocialCounts(wa, fb, ig, byte))
             lastCarbonSentByte = byte
-            write(buildMessageRow("CO2 SAVED $byte KG"))
-            FrameLog.note("CARBON on-demand -> dash text 'CO2 SAVED $byte KG'")
+            // Pair like READY TO GO: 0x4C alone does not render on this dash.
+            val text = "CO2 SAVED $byte KG"
+            write(buildMessageRow(text))
+            write(buildMessageFrame(text))
+            FrameLog.note("CARBON on-demand -> dash text '$text' (0x4C+0x53 pair)")
         }
     }
 
