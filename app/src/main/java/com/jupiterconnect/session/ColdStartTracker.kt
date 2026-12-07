@@ -32,6 +32,16 @@ data class WarmupState(
  * while the engine is still below the target.
  */
 class ColdStartTracker(
+    /**
+     * Live source of the persisted completion day (local prefs / cloud
+     * restore). Consulted on every frame, not only at seeding: after an
+     * update the tracker can be created - and frames start arriving -
+     * before the cloud restore lands, and a stale in-memory "" must not
+     * restart today's sequence when prefs/cloud already say "done today".
+     * First parameter so existing trailing-lambda constructions still bind
+     * to [nowMs].
+     */
+    private val completedDayProvider: () -> String = { "" },
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     private var phase = WarmupPhase.READY
@@ -76,7 +86,13 @@ class ColdStartTracker(
 
         // Completed earlier today (restored from prefs/cloud after an update
         // or restart): never re-run the cold-start sequence the same day.
+        // Re-check the persisted day live (see completedDayProvider) so a
+        // tracker seeded too early still picks up today's completion.
         val today = todayIst(now)
+        if (completedDay != today) {
+            val persistedDay = completedDayProvider()
+            if (persistedDay.isNotBlank()) completedDay = persistedDay
+        }
         if (completedDay == today && today.isNotBlank()) {
             phase = WarmupPhase.READY
             cold = false

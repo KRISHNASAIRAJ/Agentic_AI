@@ -18,11 +18,12 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <ImageView
-                android:layout_width="20dp"
-                android:layout_height="20dp"
-                android:contentDescription="Last ride"
-                android:src="@drawable/ic_scooter" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="●"
+                android:textColor="#EB0028"
+                android:textSize="12sp" />
 
             <TextView
                 android:layout_width="wrap_content"
@@ -33,14 +34,10 @@
                 android:textSize="11sp" />
         </LinearLayout>
 
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1" />
-
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
             android:gravity="bottom"
             android:orientation="horizontal">
 
@@ -68,17 +65,20 @@
             android:textColor="#FFFFFF"
             android:textSize="12sp" />
 
-        <View
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1" />
+            android:layout_weight="1"
+            android:gravity="bottom"
+            android:orientation="vertical">
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="--"
-            android:textColor="#8A8A8A"
-            android:textSize="11sp" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="--"
+                android:textColor="#8A8A8A"
+                android:textSize="11sp" />
+        </LinearLayout>
     </LinearLayout>
 
 </FrameLayout>

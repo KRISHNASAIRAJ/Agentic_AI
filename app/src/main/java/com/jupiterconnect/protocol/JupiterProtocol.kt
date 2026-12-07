@@ -184,7 +184,7 @@ fun buildKeepalive(
     return b
 }
 
-/** Navigation control: distance/ETA/remaining big-endian, pictogram, row count. */
+/** Navigation control: distance/remaining big-endian, ETA as separate hour/minute bytes, pictogram, row count. */
 fun buildNavControl(
     distanceMeters: Int,
     etaMinutes: Int,
@@ -197,8 +197,13 @@ fun buildNavControl(
     b[1] = OutboundId.NAVIGATION_CONTROL.toByte()
     val d = distanceMeters.coerceIn(0, 0xFFFF)
     b[2] = (d ushr 8).toByte(); b[3] = d.toByte()
-    b[4] = (etaMinutes.coerceIn(0, 0xFFFF) ushr 8).toByte()
-    b[5] = etaMinutes.coerceIn(0, 0xFFFF).toByte()
+    // ETA is two separate bytes - hours, then minutes within the hour -
+    // not a big-endian minute count. Below 60 minutes the encodings are
+    // identical (0x00, mins), which hid this until a 378-minute trip
+    // displayed as a raw "378" on the cluster instead of 6h 18m.
+    val eta = etaMinutes.coerceAtLeast(0)
+    b[4] = (eta / 60).coerceIn(0, 0xFF).toByte()
+    b[5] = (eta % 60).toByte()
     val r = remainingMeters.coerceIn(0, 0xFFFFFF)
     b[6] = (r ushr 16).toByte(); b[7] = (r ushr 8).toByte(); b[8] = r.toByte()
     b[9] = pictogram.toByte()

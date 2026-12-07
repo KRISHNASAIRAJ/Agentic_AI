@@ -1061,6 +1061,7 @@ private fun NotificationsSubScreen(
     val instagram by ClusterRepository.instagramNotifications.collectAsState()
     val weather by ClusterRepository.weatherNotifications.collectAsState()
     val sports by ClusterRepository.sportsNotifications.collectAsState()
+    val socialCounts by ClusterRepository.socialCounts.collectAsState()
     val trafficEnabled by ClusterRepository.trafficEnabled.collectAsState()
     val coachOn by ClusterRepository.coachComments.collectAsState()
     val othersEnabled = !dnd
@@ -1088,6 +1089,30 @@ private fun NotificationsSubScreen(
             SettingsDivider()
             SettingsSwitchRow(Icons.Rounded.CameraAlt, "Instagram", null,
                 instagram, othersEnabled) { ClusterRepository.setInstagramNotifications(it) }
+            SettingsDivider()
+            Row(
+                Modifier.fillMaxWidth()
+                    .clickable { ClusterRepository.clearSocialCounts() }
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape).background(MoreRedTint),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Refresh, "Clear counters icon",
+                        Modifier.size(17.dp), MoreRed)
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Clear counters", fontSize = 14.sp, color = Color.White, maxLines = 1)
+                    Text(
+                        "WhatsApp ${socialCounts.first} · Instagram ${socialCounts.third}",
+                        fontSize = 12.sp, color = MoreGrey, maxLines = 1,
+                    )
+                }
+                Text("Clear", fontSize = 13.sp, color = MoreRed, maxLines = 1)
+            }
         }
         Text("OTHERS", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
         MoreCard(Modifier.fillMaxWidth()) {

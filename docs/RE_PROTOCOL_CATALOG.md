@@ -124,7 +124,7 @@ ISS-based carbon locally and correctly keeps it off the wire.
 
 ### 4.2 Navigation — local maps SDK, HIGH value
 Write order: **text frame first, sleep 400 ms, then control** (`BleEngine.java:4979-4995`).
-- Control `5A 4E`: `[2..3] distance to maneuver (m, BE)`, `[4..5] remaining time (min, BE)`, `[6..8] remaining distance (3B)`, `[9] pictogram`, `[10] noOfString (1 if ≤17 else 2)`, `[11] nav on/off`, `[19] FF`.
+- Control `5A 4E`: `[2..3] distance to maneuver (m, BE)`, `[4] remaining-time hours`, `[5] remaining-time minutes` (separate bytes — big-endian minutes only coincides below 60; a 378-min ETA displayed as raw "378" on the cluster until split into 6/18, device-verified 2026-12-07), `[6..8] remaining distance (3B)`, `[9] pictogram`, `[10] noOfString (1 if ≤17 else 2)`, `[11] nav on/off`, `[19] FF`.
 - Text `5B 4F`: `5B 4F <UTF-8 ≤17> <00 pad> FF`.
 - Road name `5A 49`: `5A 49 <UTF-8 ≤22> <arrived flag> <00 pad> FF`.
 - Pictogram mapping tables: `BleNavigationSendData.java:71-213,505-549` and `ApacheUtils.java:508-654` (verbatim port needed).

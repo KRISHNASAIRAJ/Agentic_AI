@@ -71,6 +71,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jupiterconnect.nav.NavInstruction
+import com.jupiterconnect.nav.NavParsing
 import com.jupiterconnect.protocol.Telemetry
 import com.jupiterconnect.session.CloudGarageStore
 import com.jupiterconnect.session.LastReading
@@ -406,7 +407,8 @@ private fun RouteCard(instruction: NavInstruction?) {
                 Spacer(Modifier.width(14.dp))
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        if (current.etaMinutes > 0) "${current.etaMinutes} min" else "--",
+                        if (current.etaMinutes > 0)
+                            NavParsing.formatEtaMinutes(current.etaMinutes) else "--",
                         fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color.White,
                         maxLines = 1,
                     )

@@ -188,10 +188,16 @@ successful cloud pull replaces it with the real Meridian fills.
   post / RemoteViews texts on newer builds — views rebuilt via
   `Notification.Builder.recoverBuilder`, inflated + `reapply()`ed in a
   Maps-package context and read by entry name (`nav_time`) when reflection
-  is hidden-API blocked, plus a scan of all live Google notifications)
+  is hidden-API blocked, plus a scan of all live Google notifications;
+  Live-Update ProgressStyle posts have no custom view or trip text at
+  all — their progress extras are the route odometer, remaining =
+  progressMax − progress metres, verified on device with ADB dumpsys)
   is merged from every Google post
   before the maneuver guard, decreases between updates by odometer
-  travelled, and is sent to the cluster in `0x4E` bytes 6–8.
+  travelled, and is sent to the cluster in `0x4E` bytes 6–8. ETA goes out
+  as separate hour/minute bytes (bytes 4/5) so trips over an hour render
+  as h/min on the cluster instead of a raw minute count (378 min showed
+  as "378" until split 6/18, device-verified 2026-12-07).
 
 ### Removed from More → Settings
 

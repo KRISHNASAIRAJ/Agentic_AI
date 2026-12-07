@@ -84,7 +84,7 @@
             android:name=".session.ParkingReminderReceiver"
             android:exported="false" />
 
-        <!-- 2x2 "Last ride" Glance widget. -->
+        <!-- 2x2 "Last ride" classic RemoteViews widget (Glance load failed on launchers). -->
         <receiver
             android:name=".widget.LastRideWidgetReceiver"
             android:exported="true"

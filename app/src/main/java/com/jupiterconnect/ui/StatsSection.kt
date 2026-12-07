@@ -349,17 +349,23 @@ fun FillCoachCard(
     StatCard(modifier) {
         StatHeader(Icons.Rounded.LocalGasStation, "FILL COACH")
         Spacer(Modifier.height(10.dp))
-        Text(coach.headline, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+        Text(coach.headline, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
             color = Color.White)
         Spacer(Modifier.height(6.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             coach.lines.forEach { line ->
-                Text(line, fontSize = 12.sp, lineHeight = 16.sp, color = StatGrey)
+                Row {
+                    Text("•", color = StatRed, fontSize = 13.sp, lineHeight = 17.sp)
+                    Spacer(Modifier.width(6.dp))
+                    Text(line, fontSize = 13.sp, lineHeight = 17.sp, color = StatGrey,
+                        modifier = Modifier.weight(1f))
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            "₹%.2f/L · ₹%.2f/km".format(coach.pricePerLitreRupees, coach.costPerKmRupees),
+            "Price ₹%.2f per litre · Running cost ₹%.2f per km"
+                .format(coach.pricePerLitreRupees, coach.costPerKmRupees),
             fontSize = 11.sp, color = StatGrey,
         )
     }

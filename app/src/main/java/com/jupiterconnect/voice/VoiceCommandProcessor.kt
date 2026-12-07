@@ -6,6 +6,7 @@ import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
 import android.view.KeyEvent
+import com.jupiterconnect.nav.NavParsing
 import com.jupiterconnect.protocol.sanitize
 import com.jupiterconnect.session.RideStore
 import com.jupiterconnect.transport.ClusterRepository
@@ -224,7 +225,7 @@ class VoiceCommandProcessor(private val context: Context) {
         val step = ClusterRepository.navInstruction.value
             ?: return "No active route"
         return if (step.etaMinutes > 0)
-            "About ${step.etaMinutes} minutes to destination"
+            "About ${NavParsing.formatEtaSpoken(step.etaMinutes)} to destination"
         else "Arrival time not available"
     }
 

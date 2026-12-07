@@ -288,7 +288,11 @@ def encode_nav_control(distance: int, eta: int, remaining: int, pictogram: int,
                        rows: int = 1, status: int = 1) -> bytes:
     b = _new(0x5A, ID_NAV_CONTROL)
     put16(b, 2, distance)
-    put16(b, 4, eta)
+    # ETA is separate hour/minute bytes, not a big-endian minute count
+    # (identical below 60 min; a 378-min trip showed raw "378" on the
+    # real cluster until split into 6h/18m, device-verified 2026-12-07).
+    b[4] = max(0, min(255, int(eta) // 60))
+    b[5] = max(0, int(eta) % 60)
     put24(b, 6, remaining)
     b[9] = pictogram & 0xFF
     b[10] = rows & 0xFF
@@ -327,7 +331,8 @@ def decode_outbound(frame) -> Dict[str, Any]:
     info: Dict[str, Any] = {"start": "0x%02X" % start, "id": "0x%02X" % ident,
                             "hex": to_hex(frame)}
     if start == 0x5A and ident == ID_NAV_CONTROL:
-        d, eta, rem = u16(frame, 2), u16(frame, 4), u24(frame, 6)
+        d, rem = u16(frame, 2), u24(frame, 6)
+        eta = u8(frame, 4) * 60 + u8(frame, 5)
         pic = u8(frame, 9)
         info.update({
             "kind": "navigation control",

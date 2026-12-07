@@ -17,6 +17,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.RemoteViews
 import android.widget.TextView
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.jupiterconnect.debug.FrameLog
 import com.jupiterconnect.session.RideStore
@@ -32,6 +33,36 @@ import com.jupiterconnect.transport.ClusterRepository
  * does nothing.
  */
 class MapsNotificationListener : NotificationListenerService() {
+
+    /**
+     * On (re)bind - app install/update, OxygenOS unbind/rebind - seed the
+     * remaining distance from notifications that are ALREADY live, so the
+     * cluster does not wait for Maps' next post (which can be a while when
+     * stationary, and may never re-fire for the existing post at all).
+     */
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        val (found, texts) = scanActiveGoogleRemaining()
+        val value = if (found >= 0) found else scanActiveProgressRemaining()
+        if (value >= 0) {
+            val odoNow = runCatching { ClusterRepository.telemetry.value.odometerKm }
+                .getOrDefault(0.0)
+            lastRemaining = value
+            lastRemainingAtMs = System.currentTimeMillis()
+            remainingAnchorMeters = value
+            remainingAnchorOdoKm = odoNow
+            val live = ClusterRepository.navInstruction.value
+            if (live != null && live.provider == GOOGLE_MAPS_PKG &&
+                live.remainingMeters != value
+            ) {
+                ClusterRepository.navInstruction.value =
+                    live.copy(remainingMeters = value)
+            }
+            Log.i(TAG, "onListenerConnected remaining=${value} m rv=${texts.size}")
+            FrameLog.note(
+                "NAV REMAINING google-connect ${"%.1f".format(value / 1000.0)} km")
+        }
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val n = sbn ?: return
@@ -108,6 +139,23 @@ class MapsNotificationListener : NotificationListenerService() {
                 googleRemoteTexts = (googleRemoteTexts + activeTexts).distinct()
                 if (activeFound >= 0) stashed = activeFound
             }
+            if (stashed < 0) {
+                // Live-Update ProgressStyle posts carry no trip text at
+                // all; their progress extras are the route odometer
+                // (progressMax = route metres, progress = metres driven).
+                val progRemaining = googleProgressRemaining(
+                    extras, NavParsing.findDistance(title))
+                if (progRemaining >= 0) {
+                    stashed = progRemaining
+                    val delta = progRemaining - lastProgressLogValue
+                    if (delta >= 100 || delta <= -100) {
+                        lastProgressLogValue = progRemaining
+                        FrameLog.note(
+                            "NAV REMAINING google-progress ${"%.1f".format(progRemaining / 1000.0)} km")
+                        Log.i(TAG, "remaining progress=${progRemaining} m")
+                    }
+                }
+            }
             if (stashed >= 0) {
                 val odoNow = runCatching { ClusterRepository.telemetry.value.odometerKm }
                     .getOrDefault(0.0)
@@ -181,7 +229,9 @@ class MapsNotificationListener : NotificationListenerService() {
                 addAll(extraTexts.asIterable())
                 addAll(googleRemoteTexts)
             }
-            NavParsing.findGoogleRemaining(*googleCandidates.toTypedArray())
+            val fromTexts = NavParsing.findGoogleRemaining(*googleCandidates.toTypedArray())
+            if (fromTexts >= 0) fromTexts
+            else googleProgressRemaining(extras, distance)
         } else {
             val remainingCandidates = buildList {
                 addAll(listOf(title, text, bigText, subText)); addAll(extraTexts)
@@ -301,7 +351,8 @@ class MapsNotificationListener : NotificationListenerService() {
         // single Rides-diagnostics screenshot diagnoses the next fix.
         if (isGoogleMaps && effectiveRemaining < 0) {
             val dbgLine = "NAVDBG sub='$subText' big='$bigText' txt='$text' " +
-                "rv=${googleRemoteTexts.take(8)} rvErr='$lastRemoteHarvestError'"
+                "rv=${googleRemoteTexts.take(8)} rvErr='$lastRemoteHarvestError' " +
+                "prog=${extras.getInt("android.progress", 0)}/${extras.getInt("android.progressMax", 0)}"
             if (dbgLine != lastNavDebugLogLine) {
                 lastNavDebugLogLine = dbgLine
                 FrameLog.note(dbgLine.take(240))
@@ -413,6 +464,52 @@ class MapsNotificationListener : NotificationListenerService() {
     }
 
     /**
+     * Deliver a call held while the link was down, once linked.
+     * Returns true when nothing is pending any more (delivered or expired),
+     * false while still waiting for the link.
+     */
+    private fun flushPendingCall(): Boolean {
+        val pendingKey = pendingCallKey ?: return true
+        if (!ClusterRepository.telemetry.value.connected) return false
+        val text = pendingCallText
+        val ageMs = System.currentTimeMillis() - pendingCallAtMs
+        pendingCallKey = null
+        pendingCallText = ""
+        if (ageMs <= 45_000L) {
+            activeCallKey = pendingKey
+            activeCallKeyAtMs = System.currentTimeMillis()
+            lastPhoneKey = pendingKey
+            lastPhoneText = text
+            lastPhoneSignature = "call:$text"
+            ClusterRepository.showPhoneEvent(
+                true, text, PHONE_HOLD_MS, "pending-call",
+                untilDismissed = true,
+            )
+            FrameLog.note("CALL pending delivered after ${ageMs / 1000}s")
+        } else {
+            FrameLog.note("CALL pending expired after ${ageMs / 1000}s")
+        }
+        return true
+    }
+
+    // Rechecks the held call every 2 s: posts may not arrive for a while,
+    // and a ringing call must reach the dash as soon as the link is up.
+    private val pendingFlushRunnable = object : Runnable {
+        override fun run() {
+            if (!flushPendingCall()) {
+                val ageMs = System.currentTimeMillis() - pendingCallAtMs
+                if (ageMs <= 45_000L) {
+                    handler.postDelayed(this, 2_000L)
+                } else {
+                    pendingCallKey = null
+                    pendingCallText = ""
+                    FrameLog.note("CALL pending expired after ${ageMs / 1000}s")
+                }
+            }
+        }
+    }
+
+    /**
      * Mirror incoming calls and chat messages to the cluster, the same way
      * TVS Connect does. Nothing is sent unless the scooter is linked and the
      * owner enabled this in Settings. Calls (0x43) and messages (0x53) use
@@ -430,26 +527,7 @@ class MapsNotificationListener : NotificationListenerService() {
         }
         // A call that arrived while the link was down (or still connecting)
         // is delivered now that we're linked, before handling this post.
-        val pendingKey = pendingCallKey
-        if (pendingKey != null && ClusterRepository.telemetry.value.connected) {
-            val ageMs = System.currentTimeMillis() - pendingCallAtMs
-            pendingCallKey = null
-            if (ageMs <= 45_000L) {
-                activeCallKey = pendingKey
-                activeCallKeyAtMs = System.currentTimeMillis()
-                lastPhoneKey = pendingKey
-                lastPhoneText = pendingCallText
-                lastPhoneSignature = "call:$pendingCallText"
-                ClusterRepository.showPhoneEvent(
-                    true, pendingCallText, PHONE_HOLD_MS, "pending-call",
-                    untilDismissed = true,
-                )
-                FrameLog.note("CALL pending delivered after ${ageMs / 1000}s")
-            } else {
-                FrameLog.note("CALL pending expired after ${ageMs / 1000}s")
-            }
-            pendingCallText = ""
-        }
+        flushPendingCall()
         if (n.packageName == packageName) return // never echo our own notification
         val notification = n.notification ?: return
         val extras = notification.extras ?: return
@@ -512,15 +590,25 @@ class MapsNotificationListener : NotificationListenerService() {
         val personInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             person?.uri?.toString() ?: person?.name?.toString()
         } else null
+        val personName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            person?.name?.toString()
+        } else null
+        var senderForCard = ""
+        val outgoingCall = isCall && isOutgoingCall(notification, extras)
         val text = if (isCall) {
             val raw = if (isVoipApp) voipCaller(extras, personInfo) else
-                personInfo
+                personName
+                    ?: personInfo
                     ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
                     ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-            // A WhatsApp display name is already a name; only look up contacts
-            // for phone numbers, where the saved contact is more useful.
-            val who = if (raw.any { it.isLetter() }) raw else (resolveContactName(raw) ?: raw)
-            PhoneEventFormat.call(who)
+            // URIs ("tel:…", contact content URIs) contain letters, which
+            // used to skip the contact lookup entirely - the dash got a raw
+            // number or URI fragment instead of the person's name.
+            val who = callerDisplayName(raw)
+            // The 0x43 frame has no direction field (the dash labels it
+            // "incoming" itself), so outgoing calls carry it in the text.
+            val label = if (outgoingCall) "Calling $who" else who
+            PhoneEventFormat.call(label)
         } else {
             // A notification can carry several messages (two WhatsApp texts in
             // one post). EXTRA_TEXT is the conversation summary - usually the
@@ -532,6 +620,10 @@ class MapsNotificationListener : NotificationListenerService() {
                 ?: personInfo
                 ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
             val sender = resolveContactName(rawSender) ?: rawSender
+            // App-label "senders" (literally "WhatsApp") are not senders:
+            // keep them off both the 0x53 name frame and the text prefix.
+            senderForCard =
+                if (sender.trim().equals("WhatsApp", ignoreCase = true)) "" else sender
             val rawBody = newest?.body
                 ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.takeIf { it.isNotBlank() }
                 ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
@@ -559,6 +651,11 @@ class MapsNotificationListener : NotificationListenerService() {
             pendingCallText = text
             pendingCallAtMs = System.currentTimeMillis()
             FrameLog.note("CALL pending (link down): '$text'")
+            // Posts may not arrive for a while - recheck on a timer so the
+            // ringing card lands the moment the link comes up, not whenever
+            // the next unrelated notification happens to post.
+            handler.removeCallbacks(pendingFlushRunnable)
+            handler.postDelayed(pendingFlushRunnable, 2_000L)
             return
         }
         // Only show a given key+text once so a repost cannot extend the hold.
@@ -581,9 +678,14 @@ class MapsNotificationListener : NotificationListenerService() {
             activeCallKey = n.key
             activeCallKeyAtMs = System.currentTimeMillis()
         }
+        // Social counters (0x9C): WhatsApp/Facebook/Instagram messages bump
+        // their cluster icon counters here - this is the differentiation
+        // channel (the 0x53 card itself only has the fixed envelope).
+        if (!isCall) ClusterRepository.onSocialNotification(n.packageName)
         FrameLog.note("PHONE ${if (isCall) "CALL" else "MSG"} from ${n.packageName}: '$text'")
         ClusterRepository.showPhoneEvent(
-            isCall, text, PHONE_HOLD_MS, n.packageName, untilDismissed = isCall)
+            isCall, text, PHONE_HOLD_MS, n.packageName, untilDismissed = isCall,
+            senderName = senderForCard)
     }
 
     /**
@@ -621,6 +723,49 @@ class MapsNotificationListener : NotificationListenerService() {
             ?: candidates.firstOrNull().orEmpty()
     }
 
+    /**
+     * Outgoing (dialling) posts have no Answer/Decline actions and say
+     * "Calling…"/"Dialling…" in their text. Answered incoming calls also
+     * lack Answer actions by then, but their text is a timer/name - the
+     * calling words are what separate the two.
+     */
+    private fun isOutgoingCall(notification: Notification, extras: Bundle): Boolean {
+        val actions = notification.actions?.mapNotNull { it.title?.toString() }
+            .orEmpty()
+        val hasAnswer = actions.any { label ->
+            listOf("answer", "accept", "join").any { label.contains(it, ignoreCase = true) }
+        }
+        if (hasAnswer) return false
+        val allText = listOf(
+            extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+            extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
+        ).filterNotNull().joinToString(" ").lowercase()
+        return listOf("calling", "dialing", "dialling", "outgoing")
+            .any { allText.contains(it) }
+    }
+
+    /**
+     * Display name for a call: saved contact name for tel:/content: URIs
+     * and bare numbers, the raw label otherwise. URIs contain letters, so
+     * the old "has a letter ⇒ already a name" shortcut skipped the lookup
+     * and the dash showed a number fragment instead of the person.
+     */
+    private fun callerDisplayName(raw: String): String {
+        val value = raw.trim()
+        if (value.isBlank()) return value
+        if (value.startsWith("tel:", ignoreCase = true)) {
+            val number = value.substring(4)
+            return resolveContactName(number) ?: number
+        }
+        if (value.startsWith("content:", ignoreCase = true)) {
+            return resolveContactName(value) ?: value
+        }
+        val digitCount = value.count { it.isDigit() }
+        return if (value.any { it.isLetter() } && digitCount < 7) value
+        else resolveContactName(value) ?: value
+    }
+
     /** Saved contact name for a number/contact URI, or null (show the raw value). */
     private fun resolveContactName(value: String): String? {
         if (value.isBlank()) return null
@@ -634,6 +779,39 @@ class MapsNotificationListener : NotificationListenerService() {
                 else null
             }
         }.getOrNull()
+    }
+
+    /**
+     * Google Maps Live-Update (ProgressStyle) remaining metres from the
+     * progress extras, or -1. Verified on device (Maps 26.48/Android 16):
+     * with Live Updates on there is no custom view and no trip text - the
+     * progress extras are the route odometer in metres.
+     */
+    private fun googleProgressRemaining(extras: Bundle, turnDistanceMeters: Int): Int {
+        val template = extras.getString("android.template").orEmpty() +
+            extras.getString("androidx.core.app.extra.COMPAT_TEMPLATE").orEmpty()
+        return NavParsing.progressRemainingMeters(
+            template,
+            extras.getInt("android.progress", 0),
+            extras.getInt("android.progressMax", 0),
+            turnDistanceMeters,
+        )
+    }
+
+    /** First ProgressStyle remaining from any live Google notification. */
+    private fun scanActiveProgressRemaining(): Int {
+        val sbns = runCatching { activeNotifications?.toList() }.getOrNull()
+            ?: return -1
+        for (sbn in sbns) {
+            if (sbn.packageName != GOOGLE_MAPS_PKG) continue
+            val notif = sbn.notification ?: continue
+            if (!sbn.isOngoing && notif.category != Notification.CATEGORY_NAVIGATION) continue
+            val ex = notif.extras ?: continue
+            val title = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+            val remaining = googleProgressRemaining(ex, NavParsing.findDistance(title))
+            if (remaining >= 0) return remaining
+        }
+        return -1
     }
 
     /**
@@ -881,6 +1059,9 @@ class MapsNotificationListener : NotificationListenerService() {
     // First failure hit while harvesting custom-view texts (reflection or
     // inflation), surfaced in the NAVDBG FrameLog line for diagnosis.
     private var lastRemoteHarvestError = ""
+    // Last ProgressStyle remaining value actually logged (throttles the
+    // per-post progress notes to ~100 m changes via FrameLog).
+    private var lastProgressLogValue = -100000
     // Last distance Maps actually published; reused when a notification omits it.
     private var lastKnownDistance: Int = -1
     private var lastDistanceAtMs: Long = 0L
@@ -907,6 +1088,7 @@ class MapsNotificationListener : NotificationListenerService() {
 
     companion object {
         const val GOOGLE_MAPS_PKG = "com.google.android.apps.maps"
+        private const val TAG = "JupiterNav"
         private const val CLEAR_GRACE_MS = 4000L
         private const val VALUE_HOLD_MS = 60_000L
         // Long enough to read a message paged across 17-byte cluster rows.

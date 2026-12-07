@@ -377,11 +377,27 @@ private fun ColdStartCardV2() {
 
     val targetProgress = if (engineOff || noData) 0f
         else state.progress.coerceIn(0, 100) / 100f
-    val progress by animateFloatAsState(
-        targetValue = targetProgress,
-        animationSpec = tween(if (reduceMotion) 1 else 700),
-        label = "warmupPill",
-    )
+    // Slow crawl, not 3%-per-degree steps: the target only moves when the
+    // cluster temperature ticks up a whole degree, so animate toward it
+    // over a duration scaled by the gap (~450 ms per percent, 0.6-4 s) -
+    // the percentage creeps continuously instead of jumping 3% at a time.
+    val progressAnim = remember { Animatable(targetProgress) }
+    LaunchedEffect(targetProgress) {
+        if (reduceMotion || engineOff || noData) {
+            progressAnim.snapTo(targetProgress)
+        } else {
+            val deltaPct = (targetProgress - progressAnim.value) * 100f
+            val adeltaPct = if (deltaPct < 0f) -deltaPct else deltaPct
+            progressAnim.animateTo(
+                targetProgress,
+                tween(
+                    durationMillis = (adeltaPct * 450f).toInt().coerceIn(600, 4000),
+                    easing = FastOutSlowInEasing,
+                ),
+            )
+        }
+    }
+    val progress = progressAnim.value
     val chevronTurn by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
         animationSpec = tween(if (reduceMotion) 1 else 300),
@@ -1167,10 +1183,14 @@ fun RidesScreenV2(
                 val coach = if (coachOn) {
                     RideCommentaryEngine.forRide(r, rides, overLimit, latestFuelPrice)
                 } else null
-                if (coach != null) {
+                if (coach != null && !expanded) {
                     Spacer(Modifier.height(8.dp))
+                    // Collapsed teaser: exactly one line, trimmed with an
+                    // ellipsis. The full coach text is in the expanded
+                    // RideCoachBlock below - no duplicate line while open.
                     Text("COACH · ${coach.snippet}", fontSize = 12.sp,
-                        color = JupiterColors.Accent, maxLines = 2)
+                        color = JupiterColors.Accent, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
                 if (expanded) {
                     Spacer(Modifier.height(12.dp))
@@ -1180,24 +1200,8 @@ fun RidesScreenV2(
                         Spacer(Modifier.height(12.dp))
                         RideCoachBlock(coach)
                     }
-                    Spacer(Modifier.height(12.dp))
-                    val samples = r.speedSamples
-                    val thr = r.throttleSamples
-                    if (samples.size > 1) {
-                        Label("SPEED")
-                        Sparkline(samples, JupiterColors.Red,
-                            Modifier.fillMaxWidth().height(56.dp), play = expanded)
-                        if (thr.size > 1) {
-                            Spacer(Modifier.height(8.dp))
-                            Label("THROTTLE")
-                            Sparkline(thr, JupiterColors.Accent,
-                                Modifier.fillMaxWidth().height(56.dp),
-                                maxValue = 100f, play = expanded)
-                        }
-                    } else {
-                        Text("No graph data recorded for this ride", fontSize = 12.sp,
-                            color = JupiterColors.OnSurfaceVariant)
-                    }
+                    // Per-ride speed/throttle sparklines removed by request -
+                    // they cluttered every card. The numbers above remain.
                 }
             }
             }
@@ -1273,10 +1277,13 @@ private fun RideCard(
                     color = JupiterColors.OnSurfaceVariant)
             }
         }
-        if (coach != null) {
+        if (coach != null && !expanded) {
             Spacer(Modifier.height(8.dp))
+            // Collapsed teaser: exactly one line, trimmed with an ellipsis.
+            // The full coach text is in the expanded RideCoachBlock below.
             Text("COACH · ${coach.snippet}", fontSize = 12.sp,
-                color = JupiterColors.Accent, maxLines = 2)
+                color = JupiterColors.Accent, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
         if (expanded) {
             Spacer(Modifier.height(12.dp))
@@ -1287,24 +1294,8 @@ private fun RideCard(
                 Spacer(Modifier.height(12.dp))
                 RideCoachBlock(coach)
             }
-            Spacer(Modifier.height(12.dp))
-            val samples = r.speedSamples
-            val thr = r.throttleSamples
-            if (samples.size > 1) {
-                Label("SPEED")
-                Sparkline(samples, JupiterColors.Red,
-                    Modifier.fillMaxWidth().height(56.dp), play = expanded)
-                if (thr.size > 1) {
-                    Spacer(Modifier.height(8.dp))
-                    Label("THROTTLE")
-                    Sparkline(thr, JupiterColors.Accent,
-                        Modifier.fillMaxWidth().height(56.dp),
-                        maxValue = 100f, play = expanded)
-                }
-            } else {
-                Text("No graph data recorded for this ride", fontSize = 12.sp,
-                    color = JupiterColors.OnSurfaceVariant)
-            }
+            // Per-ride speed/throttle sparklines removed by request -
+            // they cluttered every card. The numbers above remain.
         }
     }
 }

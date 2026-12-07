@@ -963,7 +963,10 @@ object RideStore {
      */
     var warmupCompletedDay: String
         get() = prefs?.getString(KEY_WARMUP_COMPLETED_DAY, "").orEmpty()
-        set(value) { prefs?.edit()?.putString(KEY_WARMUP_COMPLETED_DAY, value)?.apply() }
+        // commit(), not apply(): this is written once per day, usually right
+        // before an update/kill - an async apply() could still be lost then,
+        // which restarted the cold-start sequence after the update.
+        set(value) { prefs?.edit()?.putString(KEY_WARMUP_COMPLETED_DAY, value)?.commit() }
 
     /**
      * Merge rides pulled from `jc_rides` after a reinstall or preference wipe.

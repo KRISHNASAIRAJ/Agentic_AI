@@ -105,6 +105,16 @@ dependencies {
     // Dark, keyless parked-spot map. No Google Maps API key is needed.
     implementation("org.osmdroid:osmdroid-android:6.1.20")
 
+    // Fused location for weather spot hunts: LocationManager delivery and
+    // provider caches freeze screen-off on many OEMs (weather pinned to
+    // the ride-start point), while fused still delivers with the
+    // location foreground-service type held.
+    implementation("com.google.android.gms:play-services-location:21.0.1")
+    // play-services-location drags in fragment 1.0.0, which trips lint's
+    // InvalidFragmentVersionForActivityResult against activity-ktx 1.9.3;
+    // pin the matching modern fragment explicitly.
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
+
     // 2x2 "Last ride" home-screen widget.
     implementation("androidx.glance:glance-appwidget:1.1.0")
     implementation("androidx.glance:glance-material3:1.1.0")

@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Google Maps "km left" — how location &amp; remaining kilometres work</title>
+<style>
+  :root{
+    --bg:#0b0b0f; --card:#16161c; --card2:#1c1c24; --line:#2a2a35;
+    --text:#f2f2f5; --grey:#a7a7b3; --red:#EB0028; --red-soft:#3a141d;
+    --mono:ui-monospace,"Cascadia Mono",Consolas,monospace;
+    --sans:-apple-system,"Segoe UI",Roboto,"Noto Sans",sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);line-height:1.55}
+  .wrap{max-width:920px;margin:0 auto;padding:28px 18px 64px}
+  .kicker{color:var(--red);font-weight:700;letter-spacing:.14em;font-size:12px;text-transform:uppercase}
+  h1{font-size:30px;line-height:1.2;margin:8px 0 10px}
+  h2{font-size:21px;margin:38px 0 12px;padding-top:18px;border-top:1px solid var(--line)}
+  h2 .n{color:var(--red);font-family:var(--mono);font-size:15px;margin-right:8px}
+  p{color:var(--grey);margin:8px 0}
+  p b, li b{color:var(--text)}
+  code{font-family:var(--mono);font-size:13px;background:#23232e;color:#ffd7dd;padding:1px 6px;border-radius:5px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px 20px;margin:14px 0}
+  .flow{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:14px 0}
+  .box{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:14px}
+  .box small{display:block;color:var(--grey);font-size:12px;margin-top:2px}
+  .box.hot{border-color:var(--red);background:var(--red-soft)}
+  .arrow{color:var(--red);font-size:20px;font-weight:700}
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:14px}
+  th,td{border:1px solid var(--line);padding:9px 12px;text-align:left;vertical-align:top}
+  th{background:#1e1e28;color:var(--text)}
+  td{color:var(--grey)} td b{color:var(--text)}
+  td code{white-space:nowrap}
+  pre{background:#101016;border:1px solid var(--line);border-radius:12px;padding:14px 16px;overflow-x:auto;font-family:var(--mono);font-size:13px;color:#c9c9d4}
+  pre .r{color:var(--red);font-weight:700}
+  pre .g{color:#8affc1}
+  ol,ul{color:var(--grey);margin:8px 0;padding-left:22px}
+  li{margin:6px 0}
+  .ok{display:inline-block;background:var(--red);color:#fff;font-weight:700;border-radius:999px;padding:2px 12px;font-size:13px}
+  .note{border-left:3px solid var(--red);background:var(--card);padding:12px 16px;border-radius:0 12px 12px 0;margin:14px 0;color:var(--grey)}
+  .note b{color:var(--text)}
+  .files{font-family:var(--mono);font-size:12.5px;color:var(--grey)}
+  .foot{margin-top:44px;padding-top:16px;border-top:1px solid var(--line);color:var(--grey);font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="kicker">Jupiter Connect · Navigation</div>
+<h1>How we get “location” from Google Maps and show <span style="color:var(--red)">km left</span> on the cluster</h1>
+<p>Short version: we never use a Maps SDK or an API key. Android gives any app with <b>Notification access</b> a read-only view of the
+navigation notification Google Maps itself posts. All the numbers — distance to next turn, arrival time, and remaining kilometres —
+come out of that one notification. This page explains exactly where each number lives, how we read it (three different shapes
+across Maps versions), and how it reaches the scooter cluster.</p>
+
+<h2><span class="n">01</span>Where the “location” comes from</h2>
+<p>Our <code>MapsNotificationListener</code> is a standard Android <code>NotificationListenerService</code>. When you grant Notification
+access, the system delivers every notification to it. We accept <b>only</b> <code>com.google.android.apps.maps</code> posts that are
+ongoing / navigation-category — so calls, messages and other apps can never leak into the navigation row.</p>
+
+<div class="flow">
+  <div class="box">Google Maps<small>turn-by-turn running</small></div><div class="arrow">→</div>
+  <div class="box">Android system<small>notification posted</small></div><div class="arrow">→</div>
+  <div class="box hot">MapsNotificationListener<small>ours · reads title / text / subText / extras</small></div><div class="arrow">→</div>
+  <div class="box">ClusterRepository<small>navInstruction state</small></div><div class="arrow">→</div>
+  <div class="box">BLE 0x5A 0x4E frame<small>to the scooter cluster</small></div>
+</div>
+
+<p>One measured notification from your phone (OnePlus, Android 16, Maps 26.48, via <code>adb shell dumpsys notification --noredact</code>):</p>
+<pre>android.title        = <span class="r">"350 m · Turn left onto My Home Vihanga Rd"</span>
+android.subText      = "Arrive 7:46 pm"
+android.text         = null
+android.template     = android.app.Notification$ProgressStyle
+android.progressMax  = <span class="g">1546</span>
+android.progress     = <span class="g">1</span>
+flags                = ONGOING_EVENT | PROMOTED_ONGOING …</pre>
+
+<table>
+  <tr><th style="width:26%">Field</th><th style="width:24%">Meaning</th><th>Used for</th></tr>
+  <tr><td><code>android.title</code></td><td>distance to next turn + manoeuvre</td><td>“in 350 m” + arrow + street text on cluster</td></tr>
+  <tr><td><code>android.subText</code></td><td>arrival clock (“Arrive 7:46 pm”) on new builds; full trip line on old builds</td><td>ETA minutes (clock → minutes remaining)</td></tr>
+  <tr><td><code>android.progressMax / progress</code></td><td>route odometer in metres (Live Updates)</td><td><b>km left = max − progress</b></td></tr>
+  <tr><td><code>android.shortCriticalText</code></td><td>chip text (“350 m”)</td><td>fallback turn distance</td></tr>
+  <tr><td>custom view <code>nav_time</code> TextView</td><td>“17 min · 5.2 km · 7:31 pm” (classic builds)</td><td>middle segment = km left</td></tr>
+</table>
+
+<div class="note"><b>Important:</b> we do <b>not</b> get GPS coordinates or the destination from Maps. The “where am I on the route”
+information is already inside the notification: the turn distance counts down in the title, and the progress extras count up
+along the whole route. The phone’s own GPS is only used elsewhere (weather, parked spot) — never for km left.</div>
+
+<h2><span class="n">02</span>Three shapes of the same notification — and how we read each</h2>
+<p>Google changed this notification over the years, which is why km-left took several rounds. We now handle all three shapes,
+in this priority order:</p>
+
+<div class="card">
+  <b>Shape A — classic trip line</b> <span style="color:var(--grey)">(Live Updates off / older Maps)</span><br>
+  <code style="margin-top:8px;display:inline-block">subText = "6 hr 21 min · 307 km · 4:34 AM ETA"</code><br>
+  <p style="margin-bottom:0">Segments: duration · <b>remaining km</b> · arrival clock. <code>NavParsing.findGoogleRemaining()</code> takes the
+  km/mi segment of a metrics line (plus explicit phrases like “12.4 km remaining”, “8 km away”, and bare “5.2 km” texts).
+  The <b>title is never used</b> for remaining — its distance is the next <i>turn</i>, not the destination.</p>
+</div>
+
+<div class="card">
+  <b>Shape B — custom-view ETA card</b> <span style="color:var(--grey)">(some builds)</span><br>
+  <p style="margin-bottom:0">The trip line exists only as a TextView (<code>nav_time</code>) inside Maps’ custom notification layout.
+  On modern Android the deprecated <code>contentView</code> fields are <b>null</b>, so — following the proven GMapsParser approach — we rebuild
+  the views with <code>Notification.Builder.recoverBuilder(...)</code>, inflate the layout in a <b>Maps package context</b>
+  (<code>createPackageContext(..., CONTEXT_IGNORE_SECURITY)</code>, app theme set), <code>reapply()</code> the actions, and read the
+  TextViews by entry name. Reflection into <code>RemoteViews</code> internals is kept as a cheaper first try.</p>
+</div>
+
+<div class="card">
+  <b>Shape C — Live Update / ProgressStyle</b> <span style="color:var(--grey)">(your phone today)</span><br>
+  <p>With Android 16 <b>Live Updates</b> on, Maps posts <b>only</b> a ProgressStyle notification: <code>contentView = null</code>,
+  subText is just the arrival clock, and <b>no text anywhere carries the kilometres</b>. But the progress extras are
+  secretly the route odometer:</p>
+  <pre>remaining metres = progressMax − progress
+                   = 1546 − 1 = <span class="g">1545 m</span>  →  cluster shows <span class="r">1.5 km left</span></pre>
+  <p style="margin-bottom:0">Verified live over ADB on two routes (1545 m Goldcrest route; 1892 m route with progress 0 → 56 as riding started).
+  Guarded so percent-style bars (max = 100) can never qualify: the result must at least cover the distance to the next turn.
+  <code>NavParsing.progressRemainingMeters()</code> is pure logic with unit tests.</p>
+</div>
+
+<h2><span class="n">03</span>Merging: one live number, never blank</h2>
+<ol>
+  <li><b>Every Google post is scanned</b> for remaining <i>before</i> the manoeuvre guard — Maps posts the turn card and the
+      trip/progress card separately, and either may arrive first or be rejected as “not a turn”.</li>
+  <li><b>Stash &amp; anchor:</b> a found value is anchored to the scooter’s current odometer (from cluster telemetry).
+      Between Maps posts, remaining simply decreases by the kilometres actually ridden:
+      <code>left = anchor − (odoNow − odoAtAnchor)</code>.</li>
+  <li><b>60-second hold:</b> if one partial post carries no distance, the last real value is held instead of blanking
+      the cluster to 0.0 km.</li>
+  <li><b>Rebind seeding:</b> <code>onListenerConnected()</code> rescans all live Maps notifications — after app updates or
+      OxygenOS unbinding the listener, km-left is correct immediately instead of waiting for Maps’ next post.</li>
+  <li>The merged result lands in <code>ClusterRepository.navInstruction.remainingMeters</code>, which both the Ride-screen
+      route card (“left”) and the cluster bridge consume.</li>
+</ol>
+
+<h2><span class="n">04</span>To the cluster: the 0x5A 0x4E frame</h2>
+<p>Every 1.5 s while navigating, the bridge sends this 20-byte control frame (<code>buildNavControl()</code>):</p>
+<table>
+  <tr><th style="width:16%">Bytes</th><th style="width:30%">Field</th><th>Example — your Goldcrest route</th></tr>
+  <tr><td><code>0</code></td><td>start byte</td><td><code>5A</code></td></tr>
+  <tr><td><code>1</code></td><td>data id</td><td><code>4E</code> navigation control</td></tr>
+  <tr><td><code>2–3</code></td><td>distance to next turn (m, big-endian)</td><td>350 → <code>01 5E</code></td></tr>
+  <tr><td><code>4</code> / <code>5</code></td><td>ETA <b>hours</b> / <b>minutes</b> (separate bytes)</td><td>378 min → <code>06 12</code> = 6h 18m</td></tr>
+  <tr><td><code>6–8</code></td><td><b>remaining distance (m, 24-bit)</b></td><td>1545 → <code>00 06 09</code></td></tr>
+  <tr><td><code>9</code></td><td>manoeuvre pictogram (arrow id)</td><td>turn-left id</td></tr>
+  <tr><td><code>10</code> / <code>11</code></td><td>text rows in use / navigating flag</td><td><code>01</code> / <code>01</code></td></tr>
+  <tr><td><code>19</code></td><td>terminator</td><td><code>FF</code></td></tr>
+</table>
+<p>The street/man­oeuvre text rides separately in <code>5B 4F</code> text frames (17 ASCII chars, scrolled if longer).
+The cluster firmware renders the turn distance next to the arrow itself — we only supply the numbers.</p>
+
+<div class="note"><b>ETA hours fix (same frame):</b> bytes 4–5 are <i>separate</i> hour and minute bytes — they only look like a
+big-endian minute count below 60 minutes. Sending 378 as one number made the cluster display a raw “378”; sending <code>06 12</code>
+displays <b>6h 18m</b>. ETAs under an hour are byte-identical either way.</div>
+
+<h2><span class="n">05</span>Verify it yourself</h2>
+<ul>
+  <li><b>On the phone:</b> Ride tab route card — “left” shows the remaining distance (ⓘ updates live as you ride).</li>
+  <li><b>Over ADB (phone connected):</b>
+    <pre>adb shell dumpsys notification --noredact | grep -A3 progressMax   # route metres
+adb logcat | grep JupiterNav     # "remaining progress=1545 m"</pre>
+  </li>
+  <li><b>FrameLog</b> (Rides → diagnostics while connected):<br>
+    <code>NAV … dist=350 eta=5 rem=1545</code> and <code>NAV REMAINING google-progress 1.5 km</code></li>
+</ul>
+
+<h2><span class="n">06</span>Files involved</h2>
+<p class="files">
+  nav/MapsNotificationListener.kt — notification intake, stash/anchor merge, ProgressStyle + RemoteViews harvest, rebind seeding<br>
+  nav/NavParsing.kt — findGoogleRemaining(), progressRemainingMeters(), effectiveRemaining(), ETA formatters<br>
+  protocol/JupiterProtocol.kt — buildNavControl() wire encoding (hour/minute ETA bytes, 24-bit remaining)<br>
+  transport/ClusterService.kt — 1.5 s navigation bridge writing control + text frames<br>
+  ui/RideScreen.kt — route card “left” + ETA display<br>
+  simulator/tvs_protocol.py — Python mirror of the frame encoding (kept in sync)
+</p>
+
+<p class="foot">Measured on device 2026-12-07: OnePlus CPH2491 · Android 16 (SDK 36) · Google Maps 26.48.00 · Live Updates on.
+Alternative if you ever prefer the classic shape: turn Live Updates off for Maps in system Settings → Apps → Maps → Notifications —
+Shape A then applies, with identical results.</p>
+
+</div>
+</body>
+</html>

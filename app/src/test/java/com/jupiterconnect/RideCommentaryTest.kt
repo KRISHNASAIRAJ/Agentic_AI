@@ -176,9 +176,11 @@ class RideCommentaryTest {
         val fills = priorFills() + fill(9, "2026-01-12", 49.0, pricePerLitre = 104.0)
         val coach = RideCommentaryEngine.forFill(fills.last(), fills, emptyList(), 60)
         assertNotNull(coach)
-        assertEquals("Normal tank", coach!!.headline)
-        assertTrue(coach.lines.any { it.contains("inside your normal") })
-        assertTrue(coach.lines.any { it.contains("above your usual") })
+        assertEquals("Normal mileage", coach!!.headline)
+        assertTrue(coach.lines.any { it.contains("close to your usual") })
+        assertTrue(coach.lines.any { it.contains("more than your usual") })
+        // Plain by design: verdict + exactly one extra line, never a wall.
+        assertEquals(2, coach.lines.size)
     }
 
     @Test
@@ -209,10 +211,11 @@ class RideCommentaryTest {
         )
         val coach = RideCommentaryEngine.forFill(fills.last(), fills, rides, 60)
         assertNotNull(coach)
-        assertEquals("Below-band tank", coach!!.headline)
+        assertEquals("Low mileage", coach!!.headline)
         assertTrue(
             "expected attribution line, got ${coach.lines}",
-            coach.lines.any { it.contains("likely why this tank fell short") })
+            coach.lines.any { it.contains("throttle harder than usual") })
+        assertEquals(2, coach.lines.size)
     }
 
     @Test
@@ -225,7 +228,7 @@ class RideCommentaryTest {
         assertNotNull(coach)
         assertTrue(
             "expected station line, got ${coach!!.lines}",
-            coach.lines.any { it.contains("fuel quality") })
+            coach!!.lines.any { it.contains("give lower mileage") })
     }
 
 }

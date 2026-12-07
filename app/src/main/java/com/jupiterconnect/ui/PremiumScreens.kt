@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jupiterconnect.debug.FrameLog
 import com.jupiterconnect.nav.NavInstruction
+import com.jupiterconnect.nav.NavParsing
 import com.jupiterconnect.protocol.ScannedDevice
 import com.jupiterconnect.protocol.Telemetry
 import com.jupiterconnect.session.CloudGarageStore
@@ -500,7 +501,8 @@ fun PremiumNavigateScreen(
                             "${instruction.distanceMeters}" else "-",
                         "m", "Distance",
                     )
-                    NavInfo(if (instruction != null && instruction.etaMinutes > 0) "${instruction.etaMinutes}" else "-",
+                    NavInfo(if (instruction != null && instruction.etaMinutes > 0)
+                        NavParsing.formatEtaMinutes(instruction.etaMinutes) else "-",
                         "min", "Est. time")
                     if (!instruction?.provider.isNullOrBlank()) {
                         NavInfo(providerLabel(instruction.provider), "", "Provider")

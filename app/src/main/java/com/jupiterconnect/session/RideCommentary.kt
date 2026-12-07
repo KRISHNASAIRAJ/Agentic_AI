@@ -255,9 +255,10 @@ object RideCommentaryEngine {
     // ------------------------------------------------------------ fills
 
     /**
-     * Commentary for one fill: verdict vs the rider's own mileage band,
-     * price vs usual, station pattern, and — the cross-check — what the
-     * rides between the previous fill and this one explain about the result.
+     * Commentary for one fill, kept deliberately plain: a one-line verdict
+     * vs the rider's own average, plus at most ONE extra line - the most
+     * useful reason (hard riding, pump, price, dash-vs-fills) - so the card
+     * reads as one clear message instead of a list of percentages.
      */
     fun forFill(
         fill: FuelFill,
@@ -273,46 +274,52 @@ object RideCommentaryEngine {
         val price = (fill.amountPaise / 100.0) / fill.liters
         val costPerKm = (fill.amountPaise / 100.0) / fill.distanceKm
         val lines = mutableListOf<String>()
-        var headline = "Fill recorded"
-
-        // Verdict vs personal band (trend needs 8+ valid fills before it).
+        // Plain verdict vs the rider's own history (trend needs 8+ valid
+        // fills before it); afterwards exactly one explanation line wins.
         val trend = RideAnalytics.mileageTrend(prior)
         val mileage = fill.mileageKmpl
-        if (mileage > 0 && trend != null) {
+        // Without a fill-to-fill mileage there is nothing to coach on.
+        if (mileage <= 0.0) return null
+        var headline = "Latest fill"
+        var lowMileage = false
+        if (trend != null) {
             when {
                 mileage > trend.high -> {
-                    headline = "Strong tank"
-                    lines += "%.1f km/L — above your normal %.0f–%.0f band.".format(
-                        mileage, trend.low, trend.high)
+                    headline = "Good mileage"
+                    lines += "%.1f km/L this fill — better than your usual %.1f km/L average."
+                        .format(mileage, trend.mean)
                 }
                 mileage < trend.low -> {
-                    headline = "Below-band tank"
-                    lines += "%.1f km/L — below your usual %.0f–%.0f band " +
-                        "(average %.1f). Something changed this tank.".format(
-                        mileage, trend.low, trend.high, trend.mean)
+                    headline = "Low mileage"
+                    lowMileage = true
+                    lines += "%.1f km/L this fill — lower than your usual %.1f km/L average."
+                        .format(mileage, trend.mean)
                 }
                 else -> {
-                    headline = "Normal tank"
-                    lines += "%.1f km/L — inside your normal %.0f–%.0f band, " +
-                        "near your %.1f average.".format(
-                        mileage, trend.low, trend.high, trend.mean)
+                    headline = "Normal mileage"
+                    lines += "%.1f km/L this fill — close to your usual %.1f km/L average."
+                        .format(mileage, trend.mean)
                 }
             }
-        } else if (mileage > 0) {
+        } else {
             val prevMileage = prior.lastOrNull { it.mileageKmpl > 0 }?.mileageKmpl
             if (prevMileage != null && prevMileage > 0) {
                 val diffPct = (mileage - prevMileage) / prevMileage * 100.0
                 headline = when {
-                    diffPct <= -5.0 -> "Below-par tank"
-                    diffPct >= 5.0 -> "Strong tank"
-                    else -> "Normal tank"
+                    diffPct <= -5.0 -> "Low mileage"
+                    diffPct >= 5.0 -> "Good mileage"
+                    else -> "Normal mileage"
                 }
-                lines += "%.1f km/L vs %.1f on the previous fill (%+.0f%%).".format(
-                    mileage, prevMileage, diffPct)
+                lowMileage = diffPct <= -5.0
+                lines += "%.1f km/L this fill — previous fill was %.1f km/L."
+                    .format(mileage, prevMileage)
             } else {
-                lines += "%.1f km/L on this fill.".format(mileage)
+                lines += "%.1f km/L from this fill.".format(mileage)
             }
         }
+        var ridingReason: String? = null
+        var ridingGeneric: String? = null
+        var clusterNote: String? = null
 
         // Attribution: rides between the previous fill date and this one.
         if (idx > 0) {
@@ -332,47 +339,36 @@ object RideCommentaryEngine {
                     }.sortedByDescending { it.startedAt }.take(10)
                     val baselineHeavy = before.takeIf { it.size >= 3 }
                         ?.let { weightedHeavyShare(it) }
-                    val belowNormal = mileage > 0 && trend != null && mileage < trend.mean * 0.95
-                    if (belowNormal && baselineHeavy != null && baselineHeavy > 0 &&
+                    if (lowMileage && baselineHeavy != null && baselineHeavy > 0 &&
                         heavy >= 0.18 && heavy >= baselineHeavy * 1.3) {
-                        lines += "Between fills, heavy throttle ran ${pct(heavy)} vs your " +
-                            "usual ${pct(baselineHeavy)} — likely why this tank fell short."
+                        ridingReason = "You used the throttle harder than usual since " +
+                            "the last fill — that lowers mileage."
                     } else if (heavy >= 0.28) {
-                        lines += "Between fills you were heavy on the throttle " +
-                            "(${pct(heavy)}) — smoother riding usually lifts the next tank."
+                        ridingGeneric = "Mostly hard riding since the last fill — " +
+                            "gentle pickup usually improves mileage."
                     }
-                    val launches = window.sumOf { RideAnalytics.ecoScore(it).hardLaunches }
-                    if (launches >= 3) {
-                        lines += "$launches hard launches between fills — a gentle " +
-                            "roll-on is the cheapest mileage there is."
-                    }
-                    // Cluster calibration over the same tank.
-                    if (mileage > 0) {
-                        val withMileage = window.filter { it.tripMileageKmpl > 0 }
-                        val calibKm = withMileage.sumOf { it.distanceKm }
-                        if (calibKm >= 10.0) {
-                            val clusterAvg = withMileage.sumOf {
-                                it.tripMileageKmpl * it.distanceKm } / calibKm
-                            val diffPct = (clusterAvg - mileage) / mileage * 100.0
-                            if (abs(diffPct) >= 3.0) {
-                                val word = if (diffPct > 0) "optimistic" else "pessimistic"
-                                lines += "Cluster trip mileage averaged %.1f km/L this tank " +
-                                    "vs the true %.1f from fills — the dash reads " +
-                                    "about %.0f%% $word.".format(clusterAvg, mileage, abs(diffPct))
-                            }
+                    // Hard launches / overspeed stay on the Rides cards -
+                    // repeating them here only buried the fill message.
+                    // Cluster-vs-fills cross-check over the same tank, only
+                    // when the gap is big enough to matter, in plain words.
+                    val withMileage = window.filter { it.tripMileageKmpl > 0 }
+                    val calibKm = withMileage.sumOf { it.distanceKm }
+                    if (calibKm >= 10.0) {
+                        val clusterAvg = withMileage.sumOf {
+                            it.tripMileageKmpl * it.distanceKm } / calibKm
+                        val diffPct = (clusterAvg - mileage) / mileage * 100.0
+                        if (abs(diffPct) >= 5.0) {
+                            clusterNote = "Your scooter showed %.1f km/L, fills measure " +
+                                "%.1f km/L — trust the fill number."
+                                .format(clusterAvg, mileage)
                         }
-                    }
-                    // Overspeed time in the window (samples-based estimate).
-                    val overMin = window.sumOf { overspeedOf(it, overspeedLimitKmh).first }
-                    if (overMin >= 3.0 && overspeedLimitKmh in 40..80) {
-                        lines += "%.0f min over your $overspeedLimitKmh km/h limit " +
-                            "between fills.".format(overMin)
                     }
                 }
             }
         }
 
         // Price vs usual (median of the last 10 prior fills at any station).
+        var priceNote: String? = null
         val priorPrices = prior.takeLast(10)
             .filter { it.liters > 0 }
             .map { (it.amountPaise / 100.0) / it.liters }
@@ -381,16 +377,18 @@ object RideCommentaryEngine {
             val diff = price - usual
             if (usual > 0 && abs(diff) / usual >= 0.02) {
                 val extra = abs(diff) * fill.liters
-                lines += if (diff > 0)
-                    "₹%.2f/L — ₹%.2f above your usual ₹%.2f (about ₹%.0f extra on this fill)."
+                priceNote = if (diff > 0)
+                    "Price ₹%.2f/L is ₹%.2f more than your usual ₹%.2f — about ₹%.0f extra."
                         .format(price, diff, usual, extra)
                 else
-                    "₹%.2f/L — ₹%.2f below your usual ₹%.2f (saved about ₹%.0f on this fill)."
+                    "Price ₹%.2f/L is ₹%.2f less than your usual ₹%.2f — saves about ₹%.0f."
                         .format(price, -diff, usual, extra)
             }
         }
 
         // Station pattern (only with enough fills at that station to judge).
+        var stationWarning: String? = null
+        var stationPraise: String? = null
         val station = fill.station.trim()
         if (station.isNotBlank()) {
             val atStation = chrono.filter {
@@ -401,17 +399,29 @@ object RideCommentaryEngine {
                 val stationAvg = atStation.map { it.mileageKmpl }.average()
                 val overallAvg = priorValid.map { it.mileageKmpl }.average()
                 if (overallAvg > 0 && stationAvg < overallAvg * 0.92) {
-                    lines += "Fills at $station average %.1f km/L vs your overall %.1f — " +
-                        "keep an eye on fuel quality there.".format(stationAvg, overallAvg)
+                    stationWarning = "Fills at $station usually give lower mileage " +
+                        "(%.0f km/L vs %.0f overall) — try a different pump."
+                        .format(stationAvg, overallAvg)
                 } else if (overallAvg > 0 && stationAvg > overallAvg * 1.08) {
-                    lines += "Tanks after $station fills average %.1f km/L — your " +
-                        "best-performing station so far.".format(stationAvg)
+                    stationPraise = "Fills at $station give good mileage in your records " +
+                        "(%.0f km/L) — keep using it.".format(stationAvg)
                 }
             }
         }
 
-        if (lines.isEmpty()) lines += "Running cost ₹%.2f/km on this fill.".format(costPerKm)
-        return FillCommentary(headline, lines.take(4), price, costPerKm)
+        // Exactly ONE extra line: the most useful explanation or note.
+        // (Hard riding explains a low tank; a pump warning beats price;
+        // price beats the dash cross-check; praise/generic tips last.)
+        val extra = when {
+            lowMileage && ridingReason != null -> ridingReason
+            stationWarning != null -> stationWarning
+            priceNote != null -> priceNote
+            clusterNote != null -> clusterNote
+            stationPraise != null -> stationPraise
+            else -> ridingGeneric
+        }
+        if (extra != null) lines += extra
+        return FillCommentary(headline, lines, price, costPerKm)
     }
 
     // ------------------------------------------------------------ helpers

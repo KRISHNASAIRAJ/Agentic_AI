@@ -206,6 +206,54 @@ object NavParsing {
         else -> -1
     }
 
+    /**
+     * Remaining metres from a Google Maps Live-Update (ProgressStyle)
+     * notification. Measured on device (Maps 26.48, Android 16): with
+     * Live Updates on, Maps posts ONLY this template - no custom view,
+     * subText is just the arrival clock, and no text field carries the
+     * trip distance. The progress extras are the route odometer instead:
+     * progressMax is the route length in metres and progress the metres
+     * already travelled, so remaining is their difference (this also
+     * holds if a build uses max=remaining-metres with progress=0).
+     * Guarded against percent-style bars: a max of 100 can never cover a
+     * real turn distance, so those never qualify.
+     */
+    fun progressRemainingMeters(
+        template: String,
+        progress: Int,
+        progressMax: Int,
+        turnDistanceMeters: Int,
+    ): Int {
+        if (!template.contains("ProgressStyle")) return -1
+        if (progressMax <= 0 || progress < 0 || progress > progressMax) return -1
+        val remaining = progressMax - progress
+        if (turnDistanceMeters >= 0 && remaining < turnDistanceMeters) return -1
+        return remaining
+    }
+
+    /** Compact ETA for app UI: "45 min", "1h", "6h 18m". Mirrors the cluster's hour/minute bytes. */
+    fun formatEtaMinutes(minutes: Int): String {
+        if (minutes <= 0) return "0 min"
+        val h = minutes / 60
+        val m = minutes % 60
+        return when {
+            h <= 0 -> "$m min"
+            m == 0 -> "${h}h"
+            else -> "${h}h ${m}m"
+        }
+    }
+
+    /** Spoken ETA for voice replies: "45 minutes", "1 hour", "6 hours 18 minutes". */
+    fun formatEtaSpoken(minutes: Int): String {
+        if (minutes <= 0) return "0 minutes"
+        val h = minutes / 60
+        val m = minutes % 60
+        val parts = mutableListOf<String>()
+        if (h > 0) parts += if (h == 1) "1 hour" else "$h hours"
+        if (m > 0 || h <= 0) parts += if (m == 1) "1 minute" else "$m minutes"
+        return parts.joinToString(" ")
+    }
+
     /** Extract a distance in metres from any string, or -1. */
     fun findDistance(vararg texts: String): Int {
         for (t in texts) {

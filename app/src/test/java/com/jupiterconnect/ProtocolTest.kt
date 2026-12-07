@@ -168,6 +168,35 @@ class ProtocolTest {
     }
 
     @Test
+    fun navigation_eta_is_hour_and_minute_bytes() {
+        // Below an hour the split bytes match the old big-endian minutes.
+        val underHour = buildNavControl(550, 12, 8400, NavInstruction.RIGHT)
+        assertEquals(0, underHour[4].toInt() and 0xFF)
+        assertEquals(12, underHour[5].toInt() and 0xFF)
+        // 378 minutes must reach the cluster as 6h 18m, not raw "378".
+        val long = buildNavControl(550, 378, 8400, NavInstruction.RIGHT)
+        assertEquals(6, long[4].toInt() and 0xFF)
+        assertEquals(18, long[5].toInt() and 0xFF)
+        val exactHour = buildNavControl(550, 60, 8400, NavInstruction.RIGHT)
+        assertEquals(1, exactHour[4].toInt() and 0xFF)
+        assertEquals(0, exactHour[5].toInt() and 0xFF)
+    }
+
+    @Test
+    fun eta_display_formats_hours_and_minutes() {
+        assertEquals("45 min", NavParsing.formatEtaMinutes(45))
+        assertEquals("1h", NavParsing.formatEtaMinutes(60))
+        assertEquals("1h 1m", NavParsing.formatEtaMinutes(61))
+        assertEquals("6h 18m", NavParsing.formatEtaMinutes(378))
+        assertEquals("45 minutes", NavParsing.formatEtaSpoken(45))
+        assertEquals("1 minute", NavParsing.formatEtaSpoken(1))
+        assertEquals("1 hour", NavParsing.formatEtaSpoken(60))
+        assertEquals("1 hour 1 minute", NavParsing.formatEtaSpoken(61))
+        assertEquals("6 hours 18 minutes", NavParsing.formatEtaSpoken(378))
+        assertEquals("4 hours 30 minutes", NavParsing.formatEtaSpoken(270))
+    }
+
+    @Test
     fun cluster_text_is_ascii_and_capped_at_17() {
         // Punctuation becomes a space, never a stray "X" in the message.
         val cleaned = sanitize("NH-44 தென்")
@@ -326,6 +355,33 @@ class ProtocolTest {
             "60 m", "Head towards Goldcrest", "2.3 km", "17 min", "7:31 pm"))
         // ...but a bare metres turn distance among clock texts is not.
         assertEquals(-1, NavParsing.findGoogleRemaining("60 m", "7:31 pm"))
+    }
+
+    @Test
+    fun google_progress_style_remaining_from_progress_extras() {
+        // Measured on device (Maps 26.48, Android 16 Live Update):
+        // progressMax=1545 progressing 0 -> 56 on a reroute to 1892.
+        assertEquals(1545, NavParsing.progressRemainingMeters(
+            "android.app.Notification\$ProgressStyle", 0, 1545, 350))
+        assertEquals(1836, NavParsing.progressRemainingMeters(
+            "androidx.core.app.NotificationCompat\$ProgressStyle", 56, 1892, -1))
+        assertEquals(345, NavParsing.progressRemainingMeters(
+            "ProgressStyle", 1200, 1545, 200))
+        // Final leg: remaining equals the turn distance - still valid.
+        assertEquals(350, NavParsing.progressRemainingMeters(
+            "ProgressStyle", 1195, 1545, 350))
+        // Percent-style bars can never cover a real turn distance.
+        assertEquals(-1, NavParsing.progressRemainingMeters(
+            "ProgressStyle", 40, 100, 350))
+        // Non-progress templates and broken values never qualify.
+        assertEquals(-1, NavParsing.progressRemainingMeters(
+            "android.app.Notification\$BigTextStyle", 0, 1545, 350))
+        assertEquals(-1, NavParsing.progressRemainingMeters(
+            "ProgressStyle", 2000, 1545, 350))
+        assertEquals(-1, NavParsing.progressRemainingMeters(
+            "ProgressStyle", -1, 1545, 350))
+        assertEquals(-1, NavParsing.progressRemainingMeters(
+            "ProgressStyle", 0, 0, -1))
     }
 
     @Test
@@ -514,6 +570,18 @@ class ProtocolTest {
     }
 
     @Test
+    fun whatsapp_app_label_is_not_shown_as_sender() {
+        // The app name is not a sender: prefixing it wastes the 17-char
+        // row. WhatsApp differentiation lives in the 0x9C social counters.
+        assertEquals("Hello there",
+            com.jupiterconnect.nav.PhoneEventFormat.message("WhatsApp", "Hello there"))
+        assertEquals("Hello there",
+            com.jupiterconnect.nav.PhoneEventFormat.message("", "Hello there"))
+        assertEquals("Mom Hello there",
+            com.jupiterconnect.nav.PhoneEventFormat.message("Mom", "Hello there"))
+    }
+
+    @Test
     fun fuel_log_months_sum_odometer_distance() {
         val fills = listOf(
             com.jupiterconnect.session.FuelFill(1, "2026-05-25", 260.0, 0.0, 2.81, 33037, 0.0, "BPCL"),
@@ -644,6 +712,35 @@ class ProtocolTest {
         val later = restarted.update(base.copy(engineTempC = 40))
         assertEquals(WarmupPhase.READY, later.phase)
         assertEquals(done.completedDay, later.completedDay)
+    }
+
+    @Test
+    fun persisted_completion_day_suppresses_restart_without_seeding() {
+        // After an update the tracker may never get setCompletedDay() at
+        // startup (seeded before the cloud restore lands, or the restore
+        // only reached RideStore). The live persisted-day provider must
+        // still suppress a same-day restart.
+        var now = 1_000_000L
+        val first = ColdStartTracker { now }
+        val base = com.jupiterconnect.protocol.Telemetry(
+            rpm = 1200, speedKmh = 0, intakeTempC = 22, engineTempC = 35,
+        )
+        first.update(base)
+        now += 120_000L
+        val doneDay = first.update(base.copy(engineTempC = 57)).completedDay
+        assertTrue(doneDay.isNotBlank())
+
+        var persistedDay = doneDay
+        val restarted = ColdStartTracker(
+            completedDayProvider = { persistedDay },
+            nowMs = { now },
+        )
+        // Deliberately NO setCompletedDay() call on the restarted tracker.
+        now += 3_600_000L
+        val later = restarted.update(base.copy(engineTempC = 40))
+        assertEquals(WarmupPhase.READY, later.phase)
+        assertEquals(doneDay, later.completedDay)
+        persistedDay = ""
     }
 
     @Test
