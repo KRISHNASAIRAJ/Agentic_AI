@@ -832,7 +832,7 @@ private fun SettingsListCard(
     val rideCount by RideStore.rides.collectAsState()
 
     val modeLabel = when (rideMode) {
-        6 -> "M6"; 7 -> "M7"; 10 -> "M10"; else -> "Auto"
+        6 -> "M6"; 10 -> "M10"; else -> "M7"
     }
     val enabledApps = buildList {
         if (phoneMirroring) add("Calls & messages")
@@ -999,8 +999,11 @@ private fun DisplaySubScreen() {
             Text("RIDE MODE", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Auto" to 0, "M6" to 6, "M7" to 7, "M10" to 10).forEach { (name, code) ->
-                    SegmentChip(name, mode == code, Modifier.weight(1f)) {
+                // No Auto mode (removed): M6/M7/M10 only. A legacy stored
+                // Auto (0) displays as M7, the official default mode.
+                val shownMode = if (mode == 0) 7 else mode
+                listOf("M6" to 6, "M7" to 7, "M10" to 10).forEach { (name, code) ->
+                    SegmentChip(name, shownMode == code, Modifier.weight(1f)) {
                         ClusterRepository.setRideMode(code)
                         ClusterRepository.applyClusterSettings()
                     }

@@ -145,6 +145,8 @@ object ClusterRepository {
     private const val KEY_RIDE_MODE = "cluster_ride_mode"
     private const val KEY_SPEED_ALERT = "high_speed_alert"
     private const val KEY_SPEED_ALERT_LIMIT = "high_speed_alert_limit"
+    /** Last local change time (ms) for overspeed settings - cloud LWW guard. */
+    private const val KEY_SPEED_ALERT_AT = "high_speed_alert_at"
     private const val KEY_DRIVING_MODE = "driving_mode"
     private const val KEY_AUTO_SYNC = "auto_sync"
     private const val KEY_COACH_COMMENTS = "coach_comments"
@@ -274,7 +276,8 @@ object ClusterRepository {
      */
     fun setHighSpeedAlert(enabled: Boolean) {
         highSpeedAlert.value = enabled
-        prefs?.edit()?.putBoolean(KEY_SPEED_ALERT, enabled)?.apply()
+        prefs?.edit()?.putBoolean(KEY_SPEED_ALERT, enabled)
+            ?.putLong(KEY_SPEED_ALERT_AT, System.currentTimeMillis())?.apply()
         if (!enabled) service?.clearSpeedAlert()
         service?.refreshClusterSettings()
         service?.scheduleAppStateBackup()
@@ -286,7 +289,8 @@ object ClusterRepository {
         // are meaningless. The slider moves one km/h at a time.
         val v = limit.coerceIn(40, 80)
         highSpeedAlertSpeed.value = v
-        prefs?.edit()?.putInt(KEY_SPEED_ALERT_LIMIT, v)?.apply()
+        prefs?.edit()?.putInt(KEY_SPEED_ALERT_LIMIT, v)
+            ?.putLong(KEY_SPEED_ALERT_AT, System.currentTimeMillis())?.apply()
         service?.refreshClusterSettings()
         // Re-evaluate in case the new limit is below the current speed.
         service?.rearmSpeedAlert()
@@ -295,6 +299,9 @@ object ClusterRepository {
 
     /** Fire one alert now, for the "Test" button in Settings. */
     fun testSpeedAlert() = service?.testSpeedAlert()
+
+    /** When overspeed settings were last changed on THIS device (0 = never). */
+    fun speedAlertLocalAt(): Long = prefs?.getLong(KEY_SPEED_ALERT_AT, 0L) ?: 0L
 
     /**
      * Off by default: BLE scanning, connecting and the foreground notification
@@ -2308,13 +2315,24 @@ class ClusterService : Service() {
             // Re-assert the restored values on the cluster itself.
             if (changed) applyClusterSettings()
         }
-        if (state.has("high_speed_limit")) {
-            ClusterRepository.setHighSpeedAlertSpeed(
-                state.optInt("high_speed_limit", 60))
-        }
-        if (state.has("high_speed_alert")) {
-            ClusterRepository.setHighSpeedAlert(
-                state.optBoolean("high_speed_alert", false))
+        // Overspeed settings are last-writer-wins by timestamp: a stale
+        // cloud copy (e.g. the pre-fix default false, or a backup that
+        // never landed) must not overwrite a newer local toggle on every
+        // sync pass - that loop kept turning the alert back OFF.
+        val cloudSpeedAt = state.optLong("high_speed_alert_at", 0L)
+        val localSpeedAt = ClusterRepository.speedAlertLocalAt()
+        if (localSpeedAt == 0L || cloudSpeedAt >= localSpeedAt) {
+            if (state.has("high_speed_limit")) {
+                ClusterRepository.setHighSpeedAlertSpeed(
+                    state.optInt("high_speed_limit", 60))
+            }
+            if (state.has("high_speed_alert")) {
+                ClusterRepository.setHighSpeedAlert(
+                    state.optBoolean("high_speed_alert", false))
+            }
+        } else {
+            FrameLog.note(
+                "OVERSPEED cloud stale (cloudAt=$cloudSpeedAt localAt=$localSpeedAt) - keeping local")
         }
         if (state.has("brightness")) {
             ClusterRepository.setBrightness(state.optInt("brightness", 3))
@@ -3331,7 +3349,12 @@ class ClusterService : Service() {
         scope.launch {
             val token = SupabaseClient.currentToken()
             if (!token.isNullOrBlank()) {
-                SupabaseClient.uploadAppState(buildAppStateJsonSafe(), token)
+                val err = SupabaseClient.uploadAppState(buildAppStateJsonSafe(), token)
+                FrameLog.note(
+                    if (err == null) "APP STATE BACKUP sent"
+                    else "APP STATE BACKUP failed: $err")
+            } else {
+                FrameLog.note("APP STATE BACKUP skipped - no token")
             }
         }
     }
@@ -3525,6 +3548,7 @@ class ClusterService : Service() {
         }
         o.put("high_speed_alert", ClusterRepository.highSpeedAlert.value)
         o.put("high_speed_limit", ClusterRepository.highSpeedAlertSpeed.value)
+        o.put("high_speed_alert_at", ClusterRepository.speedAlertLocalAt())
         // Display brightness/settings + voice brightness travel with the
         // account too: an update must never reset them to defaults (and
         // then upload those defaults over the cloud copy).
