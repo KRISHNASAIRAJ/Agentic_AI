@@ -275,8 +275,28 @@ fun buildSocialCounts(
  * is what produced "Near 17 43159 78" on the weather screen. Rejected input is
  * sent as an empty row so any stale coordinates are cleared.
  */
+/**
+ * True for Google Maps plus-code text ("Q8CJP8+X6" full/short locality forms).
+ * Geocoder feature names sometimes ARE the plus code for unnamed spots; the
+ * rider must see the proper locality name instead, so callers fall through
+ * to locality/city candidates whenever this matches.
+ */
+fun isPlusCodeText(text: String): Boolean {
+    val alphabet = "23456789CFGHJMPQRVWX"
+    return text.trim().split(Regex("\\s+")).any { raw ->
+        val tok = raw.trim().uppercase()
+        val plus = tok.indexOf('+')
+        if (plus > 0) {
+            val body = tok.substring(0, plus)
+            body.length >= 4 && body.all { it in alphabet } && body.any { it.isDigit() }
+        } else {
+            tok.length >= 6 && tok.all { it in alphabet } && tok.any { it.isDigit() }
+        }
+    }
+}
+
 fun buildLocationFrame(name: String): ByteArray {
-    val safe = if (name.count(Char::isDigit) >= 4) "" else name
+    val safe = if (name.count(Char::isDigit) >= 4 || isPlusCodeText(name)) "" else name
     return buildNavText(safe, 0x5C)
 }
 

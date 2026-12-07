@@ -72,6 +72,14 @@ class ProtocolTest {
 
         val good = buildLocationFrame("Hyderabad")
         assertEquals("Hyderabad", String(good, 2, 9, Charsets.US_ASCII))
+
+        // Maps plus codes must never reach the dash either.
+        val code = buildLocationFrame("Q8CJP8+X6")
+        assertTrue((2..18).all { code[it] == 0.toByte() })
+        assertTrue(com.jupiterconnect.protocol.isPlusCodeText("Q8CJP8+X6"))
+        assertTrue(com.jupiterconnect.protocol.isPlusCodeText("Q8CJP8"))
+        assertTrue(!com.jupiterconnect.protocol.isPlusCodeText("Gachibowli"))
+        assertTrue(!com.jupiterconnect.protocol.isPlusCodeText("Srinagar"))
     }
 
     @Test
@@ -80,6 +88,8 @@ class ProtocolTest {
         assertEquals("Hyderabad", ClusterPlace.label(null, "Hyderabad"))
         // A geocoder returning raw coordinates is treated as no place at all.
         assertEquals("Hyderabad", ClusterPlace.label("17.43159, 78.48670", "Hyderabad"))
+        // A geocoder feature name that is a Maps plus code falls back too.
+        assertEquals("Hyderabad", ClusterPlace.label("Q8CJP8+X6", "Hyderabad"))
         assertEquals("", ClusterPlace.label(null, null))
     }
 

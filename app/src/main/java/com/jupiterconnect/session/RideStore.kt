@@ -205,6 +205,13 @@ object RideStore {
     private const val KEY_ALL_TIME_TOP = "all_time_top"
     /** Navigation sessions: "eta:actual,..." for the personal ETA factor. */
     private const val KEY_NAV_ETA_SAMPLES = "nav_eta_samples"
+    /** Per-trip-meter cluster values: distance (km, float) + average economy. */
+    private const val KEY_TRIP_A_KM = "trip_a_km"
+    private const val KEY_TRIP_A_EC = "trip_a_ec"
+    private const val KEY_TRIP_A_HAS = "trip_a_has"
+    private const val KEY_TRIP_B_KM = "trip_b_km"
+    private const val KEY_TRIP_B_EC = "trip_b_ec"
+    private const val KEY_TRIP_B_HAS = "trip_b_has"
 
     private var prefs: SharedPreferences? = null
     private var appContext: Context? = null
@@ -287,6 +294,62 @@ object RideStore {
     /** Cumulative seconds the engine was stopped by ISS; drives CO2 saved. */
     private val _issSavedSeconds = MutableStateFlow(0L)
     val issSavedSeconds: StateFlow<Long> = _issSavedSeconds.asStateFlow()
+
+    /**
+     * Cluster Trip A / Trip B meter values (distance km, average economy
+     * km/L, has-ever-been-captured), read from the dash itself: the trip
+     * distance rides in 0x10 and the selected trip's economy in 0x19, so
+     * after a Show command (or live while that trip stays selected on the
+     * dash) these mirror what the cluster displays. Reset clears to zeros.
+     */
+    private val _tripA = MutableStateFlow(Triple(0.0, 0, false))
+    val tripA: StateFlow<Triple<Double, Int, Boolean>> = _tripA.asStateFlow()
+    private val _tripB = MutableStateFlow(Triple(0.0, 0, false))
+    val tripB: StateFlow<Triple<Double, Int, Boolean>> = _tripB.asStateFlow()
+
+    /** Record one cluster reading for trip [trip] (0 = A, 1 = B). */
+    fun captureTrip(trip: Int, km: Double, economy: Int) {
+        val flow = if (trip == 0) _tripA else _tripB
+        val prev = flow.value
+        val safeKm = km.coerceAtLeast(0.0)
+        // Economy 0 usually means "0x19 not arrived yet", not a real zero -
+        // keep the previous figure. But distance falling to exactly 0 after
+        // being above 0 is a trip reset on the dash: zero the economy too.
+        val ec = when {
+            economy > 0 -> economy
+            safeKm == 0.0 && prev.first > 0.0 -> 0
+            else -> prev.second
+        }
+        val next = Triple(safeKm, ec, true)
+        if (next == prev) return
+        flow.value = next
+        val (keyKm, keyEc, keyHas) = if (trip == 0) {
+            Triple(KEY_TRIP_A_KM, KEY_TRIP_A_EC, KEY_TRIP_A_HAS)
+        } else {
+            Triple(KEY_TRIP_B_KM, KEY_TRIP_B_EC, KEY_TRIP_B_HAS)
+        }
+        prefs?.edit()
+            ?.putFloat(keyKm, safeKm.toFloat())
+            ?.putInt(keyEc, ec)
+            ?.putBoolean(keyHas, true)
+            ?.apply()
+    }
+
+    /** Zero a trip meter after a reset command (values rebuild live from the dash). */
+    fun clearTrip(trip: Int) {
+        val flow = if (trip == 0) _tripA else _tripB
+        flow.value = Triple(0.0, 0, true)
+        val (keyKm, keyEc, keyHas) = if (trip == 0) {
+            Triple(KEY_TRIP_A_KM, KEY_TRIP_A_EC, KEY_TRIP_A_HAS)
+        } else {
+            Triple(KEY_TRIP_B_KM, KEY_TRIP_B_EC, KEY_TRIP_B_HAS)
+        }
+        prefs?.edit()
+            ?.putFloat(keyKm, 0f)
+            ?.putInt(keyEc, 0)
+            ?.putBoolean(keyHas, true)
+            ?.apply()
+    }
 
     /**
      * Estimated lifetime CO2 saved, shown in the app and sent to the dash.
@@ -459,6 +522,16 @@ object RideStore {
         // Home never shows 0 km until the cluster reconnects.
         adoptCloudOdometer(CloudGarageStore.odometerKm.value)
         _issSavedSeconds.value = p.getLong(KEY_CARBON_SECONDS, 0L)
+        _tripA.value = Triple(
+            p.getFloat(KEY_TRIP_A_KM, 0f).toDouble(),
+            p.getInt(KEY_TRIP_A_EC, 0),
+            p.getBoolean(KEY_TRIP_A_HAS, false),
+        )
+        _tripB.value = Triple(
+            p.getFloat(KEY_TRIP_B_KM, 0f).toDouble(),
+            p.getInt(KEY_TRIP_B_EC, 0),
+            p.getBoolean(KEY_TRIP_B_HAS, false),
+        )
         CarbonLog.init(context.applicationContext)
         CarbonLog.record(carbonSavedKg, carbonEstimateSource, force = true)
         val storedTop = p.getInt(KEY_ALL_TIME_TOP, 0)

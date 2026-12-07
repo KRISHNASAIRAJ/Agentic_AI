@@ -984,6 +984,8 @@ private fun DisplaySubScreen() {
     val illumination by ClusterRepository.illumination.collectAsState()
     val mode by ClusterRepository.rideMode.collectAsState()
     val status by ClusterRepository.settingsStatus.collectAsState()
+    val tripA by RideStore.tripA.collectAsState()
+    val tripB by RideStore.tripB.collectAsState()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         MoreCard(Modifier.fillMaxWidth()) {
             Text("BRIGHTNESS", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
@@ -1016,10 +1018,10 @@ private fun DisplaySubScreen() {
             Text("TRIP METERS", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TripTile("Trip A", Modifier.weight(1f),
+                TripTile("Trip A", Modifier.weight(1f), tripA,
                     onShow = { ClusterRepository.sendTrip(0, false) },
                     onReset = { ClusterRepository.sendTrip(0, true) })
-                TripTile("Trip B", Modifier.weight(1f),
+                TripTile("Trip B", Modifier.weight(1f), tripB,
                     onShow = { ClusterRepository.sendTrip(1, false) },
                     onReset = { ClusterRepository.sendTrip(1, true) })
             }
@@ -1031,9 +1033,16 @@ private fun DisplaySubScreen() {
 private fun TripTile(
     title: String,
     modifier: Modifier = Modifier,
+    values: Triple<Double, Int, Boolean> = Triple(0.0, 0, false),
     onShow: () -> Unit,
     onReset: () -> Unit,
 ) {
+    val (km, economy, hasData) = values
+    val valueLine = when {
+        !hasData -> "No data yet - tap Show while connected"
+        economy > 0 -> "%.1f km · %d km/L".format(km, economy)
+        else -> "%.1f km".format(km)
+    }
     Column(
         modifier
             .clip(RoundedCornerShape(16.dp))
@@ -1041,6 +1050,8 @@ private fun TripTile(
             .padding(10.dp),
     ) {
         Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White)
+        Spacer(Modifier.height(4.dp))
+        Text(valueLine, fontSize = 11.sp, color = MoreGrey, maxLines = 2)
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MorePillButton("Show", null, filled = true, modifier = Modifier.weight(1f)) { onShow() }

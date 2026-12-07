@@ -11,7 +11,9 @@ package com.jupiterconnect.traffic
  */
 object ClusterPlace {
     fun label(reversedName: String?, fallbackCity: String?): String {
-        reversedName?.trim()?.takeIf { it.isNotBlank() && it.any(Char::isLetter) }?.let { return it }
+        reversedName?.trim()
+            ?.takeIf { it.isNotBlank() && it.any(Char::isLetter) &&
+                !com.jupiterconnect.protocol.isPlusCodeText(it) }?.let { return it }
         fallbackCity?.trim()?.takeIf { it.isNotBlank() && it.any(Char::isLetter) }?.let { return it }
         return ""
     }

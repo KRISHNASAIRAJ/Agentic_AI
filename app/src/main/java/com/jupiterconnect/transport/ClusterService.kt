@@ -78,8 +78,8 @@ import com.jupiterconnect.widget.WidgetUpdater
 import com.jupiterconnect.nav.NavInstruction
 import com.jupiterconnect.profile.ClusterImageTransfer
 import com.jupiterconnect.protocol.buildKeepalive
-import com.jupiterconnect.protocol.buildBrightnessFrame
 import com.jupiterconnect.protocol.buildLocationFrame
+import com.jupiterconnect.protocol.isPlusCodeText
 import com.jupiterconnect.protocol.buildNavControl
 import com.jupiterconnect.protocol.buildScreenSwitch
 import com.jupiterconnect.protocol.buildSocialCounts
@@ -1737,6 +1737,14 @@ class ClusterService : Service() {
             wasEcoMode = ecoNow
         }
         lastEcoFrameAtMs = if (t.ignitionOn) nowMs else 0L
+        // Per-trip cluster values: trip distance (0x10) + selected trip's
+        // average economy (0x19) belong to whichever trip the dash is
+        // currently showing - the one last selected from the app.
+        if (t.connected && t.ignitionOn) {
+            RideStore.captureTrip(
+                ClusterRepository.selectedTrip.value,
+                t.tripMeterKm, t.averageFuelEconomy)
+        }
         if ((raw[1].toInt() and 0xFF) == 0x10) {
             voiceBridge.onSwitchAction(raw[12].toInt() and 0x3F)
         }
@@ -2392,11 +2400,90 @@ class ClusterService : Service() {
     }
 
     fun sendBrightness(level: Int) {
-        scope.launch { write(buildBrightnessFrame(level)) }
+        // Same vehicle-control frame as the Display slider (the old
+        // RideLink-style buildBrightnessFrame layout was inconsistent with
+        // this cluster and contributed to erratic brightness).
+        val lvl = level.coerceIn(1, 5)
+        if (lvl == lastVoiceBrightnessSent) return
+        lastVoiceBrightnessSent = lvl
+        scope.launch {
+            val frame = ClusterControlFrames.buildVehicleControlFrame(
+                illumination = lvl, tsl = 0)
+            write(frame)
+            delay(150L)
+            write(frame)
+            FrameLog.note("VOICE BRIGHTNESS level $lvl -> vehicle control frame")
+        }
     }
 
+    /**
+     * Manual/voice screen switch: select frame PLUS its data frame, in the
+     * same order the traffic bridge uses. Sending the select alone (the old
+     * behaviour) left the dash on a blank placeholder screen.
+     */
     fun showScreen(id: Int) {
-        scope.launch { write(buildScreenSwitch(id)) }
+        scope.launch {
+            ClusterRepository.trafficScreen.value = id
+            write(buildScreenSwitch(id))
+            delay(300L)
+            var sent = false
+            when (id) {
+                TrafficScreen.WEATHER -> {
+                    val w = ClusterRepository.weather.value
+                    if (w != null) {
+                        write(buildLocationFrame(clusterPlaceLabel()))
+                        write(buildWeatherFrameWithCode(w.code, w.desc, w.aqi, w.rainPct))
+                        sent = true
+                    }
+                }
+                TrafficScreen.CRICKET -> {
+                    val c = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { TrafficClient.cricket() }.getOrNull()
+                    }
+                    if (c != null && (c.runs1 > 0 || c.runs2 > 0)) {
+                        write(buildCricketFrame(
+                            c.team1, c.team2, c.runs1, c.wickets1, c.overs1,
+                            c.runs2, c.wickets2, c.overs2, c.state))
+                        val head = buildString {
+                            if (c.match.isNotBlank()) append(c.match.take(7)).append(' ')
+                            append(c.team1).append(" VS ").append(c.team2)
+                        }.take(17)
+                        write(buildNavText(head, 0x4C))
+                        delay(1500L)
+                        val scoreLine = buildString {
+                            append(c.team1).append(' ').append(c.runs1).append('/').append(c.wickets1)
+                            append(' ').append(c.team2).append(' ').append(c.runs2).append('/').append(c.wickets2)
+                        }.take(17)
+                        write(buildNavText(scoreLine, 0x63))
+                        sent = true
+                    }
+                }
+                TrafficScreen.MARKET -> {
+                    val m = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { TrafficClient.market() }.getOrNull()
+                    }
+                    if (m != null) {
+                        write(buildMarketFrame(m.niftyPct, m.sensexPct))
+                        write(buildNavText(
+                            "N %d %+.1f".format(m.nifty.toInt(), m.niftyPct), 0x63))
+                        delay(250L)
+                        write(buildNavText(
+                            "S %d %+.1f".format(m.sensex.toInt(), m.sensexPct), 0x63))
+                        sent = true
+                    }
+                }
+                else -> {
+                    val n = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { TrafficClient.news() }.getOrNull()
+                    }
+                    if (n != null) {
+                        write(buildNewsFrame(n.headline))
+                        sent = true
+                    }
+                }
+            }
+            FrameLog.note("SCREEN SWITCH manual id=$id dataSent=$sent")
+        }
     }
 
     /** Return the dash to its normal screen after a traffic card finishes. */
@@ -2453,6 +2540,8 @@ class ClusterService : Service() {
     @Volatile private var lastCarbonByte = 0
     /** Last carbon byte actually written to the dash (mid-ride change detection). */
     @Volatile private var lastCarbonSentByte = 0
+    /** Last voice-brightness level actually written (repeat-command dedupe). */
+    @Volatile private var lastVoiceBrightnessSent = 0
 
     private fun carbonClusterByte(): Int {
         val kg = RideStore.carbonSavedKg
@@ -2527,9 +2616,19 @@ class ClusterService : Service() {
         }
     }
 
-    /** Send the current brightness/ride-mode draft immediately and persist it. */
+    /** Debounce handle: rapid brightness taps must collapse into one send. */
+    @Volatile private var applySettingsJob: Job? = null
+
+    /**
+     * Send the current brightness/ride-mode draft and persist it. Rapid
+     * slider taps are debounced (600 ms quiet) and the frame sent twice:
+     * bursts of 5A F1 made the dash pop its "navigation assist off" card
+     * and the brightness itself came out inconsistent.
+     */
     fun applyClusterSettings(writeRideMode: Boolean = true) {
-        scope.launch {
+        applySettingsJob?.cancel()
+        applySettingsJob = scope.launch {
+            delay(600L)
             val r = ClusterRepository
             val draft = ClusterRepository.AppliedSettings(
                 illumination = r.illumination.value,
@@ -2540,7 +2639,7 @@ class ClusterService : Service() {
             // TVS Connect configures the write characteristic as
             // WRITE_NO_RESPONSE for every frame. An acknowledged write made the
             // cluster drop the whole control frame, so no chip ever worked.
-            repeat(3) {
+            repeat(2) {
                 write(ClusterControlFrames.buildVehicleControlFrame(
                     illumination = draft.illumination, tsl = 0))
                 delay(120L)
@@ -2555,7 +2654,7 @@ class ClusterService : Service() {
                 if (code != 0) {
                     val frame = ClusterControlFrames.buildRideModeFrame(
                         code, draft.illumination, 0)
-                    repeat(3) { write(frame); delay(150L) }
+                    repeat(2) { write(frame); delay(150L) }
                     FeatureVerification.log(
                         "Ride mode $label", Status.APPLIED, "code $code", hex(frame))
                 } else {
@@ -2574,6 +2673,7 @@ class ClusterService : Service() {
     fun sendTrip(trip: Int, reset: Boolean) {
         val name = "Trip ${if (trip == 0) "A" else "B"} ${if (reset) "reset" else "select"}"
         val frame = ClusterControlFrames.buildTripFrame(trip, reset)
+        if (reset) RideStore.clearTrip(trip)
         scope.launch {
             val before = clusterTripValue()
             // The dash drops control writes sent only once; repeat like the
@@ -2583,6 +2683,10 @@ class ClusterService : Service() {
                 delay(200L)
             }
             delay(1200L)
+            // Snapshot this trip's own distance + average economy from the
+            // dash (0x10 trip meter + 0x19 economy for the selected trip).
+            val now = ClusterRepository.telemetry.value
+            RideStore.captureTrip(trip, now.tripMeterKm, now.averageFuelEconomy)
             val after = clusterTripValue()
             FeatureVerification.log(
                 name,
@@ -3814,7 +3918,10 @@ class ClusterService : Service() {
                             address.subLocality,
                             address.adminArea,
                         ).map { it.trim() }
-                            .firstOrNull { it.isNotBlank() && it.any(Char::isLetter) }
+                            .firstOrNull {
+                                it.isNotBlank() && it.any(Char::isLetter) &&
+                                    !isPlusCodeText(it)
+                            }
                     }
             }.getOrNull()
         }

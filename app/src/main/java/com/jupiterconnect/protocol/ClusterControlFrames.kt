@@ -211,7 +211,13 @@ object ClusterControlFrames {
 
     // --------------------------------------------------- trip / service (3)
 
-    /** 5A F1 trip select or reset (BluetoothUtil.createVehicleDataArray:1461). */
+    /**
+     * 5A F1 trip select or reset (core BluetoothUtil.createVehicleDataArray).
+     * Select: byte[3]=trip, byte[12]=0. Reset: byte[3]=0xFF, byte[12]=trip.
+     * Byte 12 on a select made the dash treat it as a reset of that trip
+     * instead of switching the displayed trip meter (device symptom:
+     * Trip A/B would not change properly).
+     */
     fun buildTripFrame(trip: Int, reset: Boolean = false): ByteArray {
         val c = cal
         return controlFrame(0xF1).apply {
@@ -221,10 +227,7 @@ object ClusterControlFrames {
             this[9] = b(c.get(Calendar.DAY_OF_MONTH))
             this[10] = b(c.get(Calendar.MONTH) + 1)
             this[11] = b(c.get(Calendar.YEAR) % 100)
-            // TVS createVehicleDataArray puts the trip index in byte 12 for
-            // both select and reset. Leaving it 0 on "select Trip B" is why
-            // the dash never switched away from Trip A.
-            this[12] = b(trip)
+            this[12] = if (reset) b(trip) else 0
             this[14] = 1
         }
     }

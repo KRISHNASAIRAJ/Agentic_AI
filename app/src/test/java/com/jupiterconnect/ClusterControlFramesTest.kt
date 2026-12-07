@@ -53,7 +53,10 @@ class ClusterControlFramesTest {
     fun trip_reset_puts_ff_in_byte_three() {
         val select = ClusterControlFrames.buildTripFrame(1, false)
         assertEquals(0xF1, u(select, 1)); assertEquals(1, u(select, 3))
-        assertEquals(2, u(select, 5)); assertEquals(1, u(select, 12))
+        assertEquals(2, u(select, 5))
+        // Official createVehicleDataArray: select leaves byte 12 at 0,
+        // only reset carries the trip index there.
+        assertEquals(0, u(select, 12))
         val reset = ClusterControlFrames.buildTripFrame(1, true)
         assertEquals(0xFF, u(reset, 3)); assertEquals(1, u(reset, 12))
     }
