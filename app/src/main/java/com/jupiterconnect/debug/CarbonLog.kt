@@ -103,8 +103,8 @@ object CarbonLog {
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                 arrayOf(MediaStore.MediaColumns._ID),
                 "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND " +
-                    "${MediaStore.MediaColumns.RELATIVE_PATH}=?",
-                arrayOf(FILE, "${Environment.DIRECTORY_DOWNLOADS}/JupiterConnect"),
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                arrayOf(FILE, "%JupiterConnect%"),
                 null,
             )?.use { c ->
                 if (c.moveToFirst()) {
