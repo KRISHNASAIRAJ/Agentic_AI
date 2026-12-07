@@ -391,11 +391,11 @@ private fun RouteCard(instruction: NavInstruction?) {
                         Text(sub, fontSize = 12.sp, color = RideGrey, maxLines = 1)
                     }
                 }
+                // Never pass the turn distance off as "left": when Maps has
+                // not published a trip total yet, unknown stays "--".
                 val remaining = when {
                     current.remainingMeters >= 0 ->
                         formatNavDistance(current.remainingMeters)
-                    current.distanceMeters >= 0 ->
-                        formatNavDistance(current.distanceMeters)
                     else -> "--"
                 }
                 Column(horizontalAlignment = Alignment.End) {

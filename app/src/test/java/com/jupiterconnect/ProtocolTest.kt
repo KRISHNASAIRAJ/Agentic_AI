@@ -295,6 +295,59 @@ class ProtocolTest {
     }
 
     @Test
+    fun google_maps_remaining_distance_from_metrics_line() {
+        // Measured Google Maps shape: subText = duration · remaining · ETA clock.
+        // (subText, bigText, text order - the title's turn distance is never passed.)
+        assertEquals(307_000, NavParsing.findGoogleRemaining(
+            "6 hr 21 min · 307 km · 4:34 AM ETA", "", "Example Road"))
+        // Clock-only context still counts with a km figure beside it.
+        assertEquals(12_400, NavParsing.findGoogleRemaining(
+            "12.4 km · Arrive 5:58 pm", "", ""))
+        // Near destination the metrics move into TEXT, distance in metres.
+        assertEquals(450, NavParsing.findGoogleRemaining(
+            "Arrive 5:49 pm", "", "Drive 1 min (450 m) to Perambra"))
+        // Explicit phrases, miles, bare trip km in sub/big text.
+        assertEquals(3_200, NavParsing.findGoogleRemaining("3.2 km remaining"))
+        assertEquals(8_000, NavParsing.findGoogleRemaining("home is 8 km away"))
+        assertEquals(4_023, NavParsing.findGoogleRemaining("2.5 mi · 10 min · 6:10 PM ETA"))
+        assertEquals(15_500, NavParsing.findGoogleRemaining("15.5 km"))
+        // Turn shapes alone are never remaining.
+        assertEquals(-1, NavParsing.findGoogleRemaining(
+            "Turn right onto NH 44", "", "Example Road"))
+        assertEquals(-1, NavParsing.findGoogleRemaining(
+            "120 m · Turn right after Sri Devi Medical"))
+        // Clock only, no distance anywhere.
+        assertEquals(-1, NavParsing.findGoogleRemaining("Arrive 5:58 pm", "", ""))
+    }
+
+    @Test
+    fun remaining_anchor_decreases_with_odometer() {
+        // Found value wins outright.
+        assertEquals(10_000, NavParsing.effectiveRemaining(
+            foundMeters = 10_000, anchorMeters = -1, anchorOdoKm = -1.0,
+            odoKm = 42.0, lastMeters = -1, lastAtMs = 0L, nowMs = 1_000L))
+        // No fresh value: 3 km ridden since the anchor -> 3 km less left.
+        assertEquals(7_000, NavParsing.effectiveRemaining(
+            foundMeters = -1, anchorMeters = 10_000, anchorOdoKm = 42.0,
+            odoKm = 45.0, lastMeters = 10_000, lastAtMs = 0L, nowMs = 1_000L))
+        // Anchor captured at odometer 0 (navigation started before linking) works.
+        assertEquals(9_000, NavParsing.effectiveRemaining(
+            foundMeters = -1, anchorMeters = 10_000, anchorOdoKm = 0.0,
+            odoKm = 1.0, lastMeters = -1, lastAtMs = 0L, nowMs = 1_000L))
+        // Never below zero, even if the rider overshoots the anchor.
+        assertEquals(0, NavParsing.effectiveRemaining(
+            foundMeters = -1, anchorMeters = 1_000, anchorOdoKm = 0.0,
+            odoKm = 5.0, lastMeters = -1, lastAtMs = 0L, nowMs = 1_000L))
+        // No anchor: last value held inside the window, expired after it.
+        assertEquals(8_000, NavParsing.effectiveRemaining(
+            foundMeters = -1, anchorMeters = -1, anchorOdoKm = -1.0,
+            odoKm = 0.0, lastMeters = 8_000, lastAtMs = 1_000L, nowMs = 30_000L))
+        assertEquals(-1, NavParsing.effectiveRemaining(
+            foundMeters = -1, anchorMeters = -1, anchorOdoKm = -1.0,
+            odoKm = 0.0, lastMeters = 8_000, lastAtMs = 1_000L, nowMs = 62_001L))
+    }
+
+    @Test
     fun ride_distance_falls_back_to_speed_integral_when_odometer_is_stuck() {
         // Real bug: a 12 km journey was saved as 0.1 km because the cluster's
         // odometer frame barely advanced during the ride.

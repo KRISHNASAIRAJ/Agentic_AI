@@ -181,7 +181,13 @@ successful cloud pull replaces it with the real Meridian fills.
   pushed separately (they would conflict with the shared schema).
 - Decode more of the candidate IDs from the frame logs; only proven codes get
   adopted into telemetry.
-- Google Maps remaining-distance work remains deferred.
+- Google Maps remaining distance: implemented (`NavParsing.findGoogleRemaining`
+  + `effectiveRemaining`, wired in `MapsNotificationListener` for
+  `com.google.android.apps.maps` only). The trip line
+  ("6 hr 21 min · 307 km · 4:34 AM ETA" in subText, or the ETA live-update
+  post / RemoteViews texts on newer builds) is merged from every Google post
+  before the maneuver guard, decreases between updates by odometer
+  travelled, and is sent to the cluster in `0x4E` bytes 6–8.
 
 ### Removed from More → Settings
 

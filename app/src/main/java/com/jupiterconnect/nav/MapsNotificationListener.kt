@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.provider.ContactsContract.PhoneLookup
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
 import com.jupiterconnect.debug.FrameLog
 import com.jupiterconnect.session.RideStore
@@ -57,6 +58,41 @@ class MapsNotificationListener : NotificationListenerService() {
         pendingClear?.let { handler.removeCallbacks(it) }
         pendingClear = null
 
+        // Google Maps remaining-km, merged from EVERY Google post: Maps puts
+        // the trip line ("6 hr 21 min · 307 km · 4:34 AM ETA" in subText) on
+        // its own ETA/live-update notification, which the maneuver guard
+        // below may reject. Stash it here so the next accepted turn post -
+        // and the live cluster instruction - always carry a real "km left".
+        // Google Maps only: other providers keep their existing paths.
+        val isGoogleMaps = n.packageName == GOOGLE_MAPS_PKG
+        var googleRemoteTexts: List<String> = emptyList()
+        if (isGoogleMaps) {
+            googleRemoteTexts = collectRemoteViewTexts(n.notification)
+            val candidates = buildList {
+                add(subText); add(bigText); add(text)
+                addAll(collectExtraTexts(extras).asIterable())
+                addAll(googleRemoteTexts)
+            }
+            val stashed = NavParsing.findGoogleRemaining(*candidates.toTypedArray())
+            if (stashed >= 0) {
+                val odoNow = runCatching { ClusterRepository.telemetry.value.odometerKm }
+                    .getOrDefault(0.0)
+                lastRemaining = stashed
+                lastRemainingAtMs = System.currentTimeMillis()
+                remainingAnchorMeters = stashed
+                remainingAnchorOdoKm = odoNow
+                val live = ClusterRepository.navInstruction.value
+                if (live != null && live.provider == GOOGLE_MAPS_PKG &&
+                    live.remainingMeters != stashed
+                ) {
+                    ClusterRepository.navInstruction.value =
+                        live.copy(remainingMeters = stashed)
+                    FrameLog.note(
+                        "NAV REMAINING google ${"%.1f".format(stashed / 1000.0)} km")
+                }
+            }
+        }
+
         // Google Maps posts multiple ongoing notifications while navigating:
         // the real turn instruction AND a near-empty one whose title is only a
         // distance ("0 m") but whose subText says "Arrive 5:49 pm". Taking that
@@ -89,12 +125,35 @@ class MapsNotificationListener : NotificationListenerService() {
         // so that chip distance reaches the cluster.
         val extraTexts = collectExtraTexts(extras)
         var distance = parsed.distanceMeters
-        if (distance < 0) distance = NavParsing.findDistance(*extraTexts)
-        // Total remaining distance. Try explicit "remaining" phrases first,
-        // then Mappls' "15.5 km • 27 min • ETA" format, then all extras.
-        val remainingCandidates = buildList { addAll(listOf(title, text, bigText, subText)); addAll(extraTexts) }
-        val foundRemaining = NavParsing.findRemaining(*remainingCandidates.toTypedArray()).let { r ->
-            if (r >= 0) r else NavParsing.findTripDistance(*remainingCandidates.toTypedArray())
+        if (isGoogleMaps && !hasManeuver &&
+            (NavParsing.findDistance(title) < 0 || distance == 0)
+        ) {
+            // Metrics-only Google post (ETA/live-update): its distance is the
+            // trip total, captured as remaining above - never the turn
+            // distance. Keep the last real turn distance instead of showing
+            // the trip total (or a junk "0 m") as the next-turn figure.
+            distance = -1
+        } else if (distance < 0) {
+            distance = NavParsing.findDistance(*extraTexts)
+        }
+        // Total remaining distance. Google Maps: the metrics-line parser
+        // over subText/bigText/text (+ extras/RemoteViews), title excluded.
+        // Other providers: explicit "remaining" phrases, then Mappls'
+        // "15.5 km • 27 min • ETA" trip format, over all texts.
+        val foundRemaining = if (isGoogleMaps) {
+            val googleCandidates = buildList {
+                add(subText); add(bigText); add(text)
+                addAll(extraTexts.asIterable())
+                addAll(googleRemoteTexts)
+            }
+            NavParsing.findGoogleRemaining(*googleCandidates.toTypedArray())
+        } else {
+            val remainingCandidates = buildList {
+                addAll(listOf(title, text, bigText, subText)); addAll(extraTexts)
+            }
+            NavParsing.findRemaining(*remainingCandidates.toTypedArray()).let { r ->
+                if (r >= 0) r else NavParsing.findTripDistance(*remainingCandidates.toTypedArray())
+            }
         }
         // A metrics-only update (Mappls "5 m" + "15.5 km • 27 min • ETA") has
         // no maneuver word. Parsing it fresh turns the arrow into "straight"
@@ -152,16 +211,20 @@ class MapsNotificationListener : NotificationListenerService() {
             remainingAnchorMeters = foundRemaining
             remainingAnchorOdoKm = odoKm
         }
-        val effectiveRemaining = when {
-            foundRemaining >= 0 -> {
-                lastRemaining = foundRemaining
-                lastRemainingAtMs = now
-                foundRemaining
-            }
-            remainingAnchorMeters >= 0 && remainingAnchorOdoKm > 0 && odoKm > remainingAnchorOdoKm ->
-                (remainingAnchorMeters - ((odoKm - remainingAnchorOdoKm) * 1000).toInt()).coerceAtLeast(0)
-            else -> keep(foundRemaining, lastRemaining, lastRemainingAtMs)
+        if (foundRemaining >= 0) {
+            lastRemaining = foundRemaining
+            lastRemainingAtMs = now
         }
+        val effectiveRemaining = NavParsing.effectiveRemaining(
+            foundMeters = foundRemaining,
+            anchorMeters = remainingAnchorMeters,
+            anchorOdoKm = remainingAnchorOdoKm,
+            odoKm = odoKm,
+            lastMeters = lastRemaining,
+            lastAtMs = lastRemainingAtMs,
+            nowMs = now,
+            holdMs = VALUE_HOLD_MS,
+        )
 
         // Diagnostic snapshot so one screenshot on the Rides tab shows exactly
         // what Maps published and what we parsed/sent - no more guessing.
@@ -174,6 +237,7 @@ class MapsNotificationListener : NotificationListenerService() {
             appendLine("eta=${parsed.etaMinutes} pic=${parsed.pictogram}")
             appendLine("lastKnown=$lastKnownDistance sent=$effectiveDistance")
             appendLine("remaining=$effectiveRemaining anchor=$remainingAnchorMeters odo=$remainingAnchorOdoKm")
+            appendLine("googleRemaining=${if (isGoogleMaps) NavParsing.findGoogleRemaining(subText, bigText, text) else -1} rv=${googleRemoteTexts.take(6)}")
             appendLine("shortCritical=${runCatching { extras.get("android.shortCriticalText")?.toString() }.getOrNull()}")
             appendLine("info=${runCatching { extras.get("android.infoText")?.toString() }.getOrNull()}")
             appendLine("progress=${extras.getInt("android.progress")}/${extras.getInt("android.progressMax")}")
@@ -191,10 +255,10 @@ class MapsNotificationListener : NotificationListenerService() {
             provider = n.packageName,
             remainingMeters = effectiveRemaining,
         )
-        val navLogLine = "$maneuver|$effectiveDistance|$effectiveEta"
+        val navLogLine = "$maneuver|$effectiveDistance|$effectiveEta|$effectiveRemaining"
         if (navLogLine != lastLoggedNavLine) {
             lastLoggedNavLine = navLogLine
-            FrameLog.note("NAV ${n.packageName} '$maneuver' dist=$effectiveDistance eta=$effectiveEta")
+            FrameLog.note("NAV ${n.packageName} '$maneuver' dist=$effectiveDistance eta=$effectiveEta rem=$effectiveRemaining")
         }
     }
 
@@ -525,6 +589,51 @@ class MapsNotificationListener : NotificationListenerService() {
         }.getOrNull()
     }
 
+    /**
+     * Best-effort harvest of the texts inside a notification's custom
+     * RemoteViews (content/big views). Newer Google Maps builds render the
+     * ETA card inside a custom view, where the trip line may exist only as
+     * view texts and never reach the standard extras. Reflection over the
+     * RemoteViews action list; every failure path returns what we have and
+     * can never crash the listener.
+     */
+    private fun collectRemoteViewTexts(notification: Notification?): List<String> {
+        if (notification == null) return emptyList()
+        val views = listOfNotNull(
+            runCatching { notification.contentView }.getOrNull(),
+            runCatching { notification.bigContentView }.getOrNull(),
+        )
+        if (views.isEmpty()) return emptyList()
+        val out = mutableListOf<String>()
+        for (rv in views) {
+            val actions = runCatching {
+                val field = RemoteViews::class.java.getDeclaredField("mActions")
+                field.isAccessible = true
+                field.get(rv) as? List<*>
+            }.getOrNull() ?: continue
+            for (action in actions) {
+                if (action == null) continue
+                var cls: Class<*>? = action.javaClass
+                while (cls != null) {
+                    for (field in cls.declaredFields) {
+                        val name = field.name
+                        if (name != "value" && name != "mValue" &&
+                            name != "text" && name != "mText"
+                        ) continue
+                        runCatching {
+                            field.isAccessible = true
+                            field.get(action)?.toString()
+                        }.getOrNull()?.let { v ->
+                            if (v.isNotBlank() && v.length <= 120) out += v
+                        }
+                    }
+                    cls = cls.superclass
+                }
+            }
+        }
+        return out.distinct()
+    }
+
     /** Every readable string from a notification's extras, chip text first. */
     private fun collectExtraTexts(extras: Bundle): Array<String> {
         val values = mutableListOf<String>()
@@ -580,6 +689,7 @@ class MapsNotificationListener : NotificationListenerService() {
     private var lastStreet: String = ""
 
     companion object {
+        const val GOOGLE_MAPS_PKG = "com.google.android.apps.maps"
         private const val CLEAR_GRACE_MS = 4000L
         private const val VALUE_HOLD_MS = 60_000L
         // Long enough to read a message paged across 17-byte cluster rows.

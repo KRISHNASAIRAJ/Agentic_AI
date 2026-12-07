@@ -96,6 +96,116 @@ object NavParsing {
         return -1
     }
 
+    /**
+     * Google Maps remaining distance to the destination, from the trip
+     * metrics line Maps publishes beside the turn instruction.
+     *
+     * Measured Google Maps shape (Android 15/16):
+     *  title    "550 m"                                (distance to next turn)
+     *  text     "Example Road"                         (street)
+     *  subText  "6 hr 21 min · 307 km · 4:34 AM ETA"   (duration · REMAINING · ETA)
+     * Near the destination the text becomes the metrics line instead:
+     *  text     "Drive 1 min (450 m) to Perambra"
+     * Newer builds post a clock-only subText ("Arrive 5:58 pm") on the turn
+     * notification and carry the trip line on a second (ETA / live-update)
+     * notification, so callers pass subText/bigText/text from EVERY Google
+     * post - never the title, whose distance is the turn distance.
+     */
+    private val GOOGLE_REMAINING_PHRASE = Regex(
+        """(\d+(?:[.,]\d+)?)\s*(km|mi|m)\s*(?:remaining|left|away|to (?:go|destination|dest))""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val GOOGLE_DURATION = Regex(
+        """\d+(?:[.,]\d+)?\s*(?:hr|hrs|hour|hours|min|mins|minute|minutes)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val GOOGLE_DISTANCE = Regex(
+        """(\d+(?:[.,]\d+)?)\s*(km|mi|ft|m)(?![A-Za-z])""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val GOOGLE_BARE_DISTANCE = Regex(
+        """^\s*(\d+(?:[.,]\d+)?)\s*(km|mi)\s*$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun googleToMeters(valueText: String, unit: String): Int {
+        val value = valueText.replace(',', '.').toDoubleOrNull() ?: return -1
+        return when (unit.lowercase()) {
+            "km" -> (value * 1000).toInt()
+            "mi" -> (value * 1609.34).toInt()
+            "ft" -> (value * 0.3048).toInt()
+            else -> value.toInt()
+        }
+    }
+
+    private fun isGoogleMetricsLine(t: String): Boolean =
+        GOOGLE_DURATION.containsMatchIn(t) ||
+            CLOCK.containsMatchIn(t) ||
+            t.contains("eta", true) ||
+            t.contains("arrive", true) ||
+            t.contains("arrival", true)
+
+    /**
+     * Remaining metres to the destination from Google Maps texts, or -1.
+     * Priority: explicit "12.4 km remaining / 8 km away" phrases, then the
+     * trip metrics line (duration/clock/ETA context; the km/mi segment is
+     * the trip total, a lone metres segment is a sub-1-km remainder), then
+     * a bare "12.4 km" (turn distances live in the title, never here).
+     * Texts should be ordered subText, bigText, text, then any extras.
+     */
+    fun findGoogleRemaining(vararg texts: String): Int {
+        for (t in texts) {
+            if (t.isBlank()) continue
+            val m = GOOGLE_REMAINING_PHRASE.find(t) ?: continue
+            val meters = googleToMeters(m.groupValues[1], m.groupValues[2])
+            if (meters >= 0) return meters
+        }
+        for (t in texts) {
+            if (t.isBlank() || !isGoogleMetricsLine(t)) continue
+            val distances = GOOGLE_DISTANCE.findAll(t).toList()
+            val trip = distances.firstOrNull {
+                val u = it.groupValues[2].lowercase()
+                u == "km" || u == "mi"
+            } ?: distances.firstOrNull()
+            if (trip != null) {
+                val meters = googleToMeters(trip.groupValues[1], trip.groupValues[2])
+                if (meters >= 0) return meters
+            }
+        }
+        for (t in texts) {
+            if (t.isBlank()) continue
+            val m = GOOGLE_BARE_DISTANCE.find(t) ?: continue
+            val meters = googleToMeters(m.groupValues[1], m.groupValues[2])
+            if (meters >= 0) return meters
+        }
+        return -1
+    }
+
+    /**
+     * Merge a freshly found remaining distance with the odometer anchor and
+     * the last held value. Pure logic (unit-tested): a found value wins (the
+     * caller re-anchors it at the current odometer); between Maps updates
+     * the anchor decreases by exactly the kilometres ridden; otherwise the
+     * last value is held for [holdMs] so one partial post cannot blank the
+     * cluster's "km left".
+     */
+    fun effectiveRemaining(
+        foundMeters: Int,
+        anchorMeters: Int,
+        anchorOdoKm: Double,
+        odoKm: Double,
+        lastMeters: Int,
+        lastAtMs: Long,
+        nowMs: Long,
+        holdMs: Long = 60_000L,
+    ): Int = when {
+        foundMeters >= 0 -> foundMeters
+        anchorMeters >= 0 && anchorOdoKm >= 0.0 && odoKm > anchorOdoKm ->
+            (anchorMeters - ((odoKm - anchorOdoKm) * 1000).toInt()).coerceAtLeast(0)
+        lastMeters >= 0 && nowMs - lastAtMs <= holdMs -> lastMeters
+        else -> -1
+    }
+
     /** Extract a distance in metres from any string, or -1. */
     fun findDistance(vararg texts: String): Int {
         for (t in texts) {
