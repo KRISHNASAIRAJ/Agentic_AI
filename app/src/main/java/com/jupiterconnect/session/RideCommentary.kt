@@ -414,52 +414,6 @@ object RideCommentaryEngine {
         return FillCommentary(headline, lines.take(4), price, costPerKm)
     }
 
-    // ------------------------------------------------------------ weekly
-
-    /** One-line week-over-week coaching insight for the THIS WEEK card. */
-    fun weeklyInsight(ridesDesc: List<Ride>, nowMs: Long): String? {
-        val today = Instant.ofEpochMilli(nowMs).atZone(IST).toLocalDate()
-        val monday = today.minusDays(today.dayOfWeek.value - 1L)
-        val prevMonday = monday.minusDays(7)
-        fun inWindow(r: Ride, from: LocalDate, toExclusive: LocalDate) =
-            Instant.ofEpochMilli(r.startedAt).atZone(IST).toLocalDate()
-                .let { !it.isBefore(from) && it.isBefore(toExclusive) }
-        val thisWeek = ridesDesc.filter { inWindow(it, monday, monday.plusDays(7)) }
-        val lastWeek = ridesDesc.filter { inWindow(it, prevMonday, monday) }
-        if (thisWeek.size < 2 || lastWeek.size < 2) return null
-
-        val heavyThis = weightedHeavyShare(thisWeek)
-        val heavyPrev = weightedHeavyShare(lastWeek)
-        if (heavyPrev > 0 && heavyThis > 0) {
-            if (heavyThis <= heavyPrev * 0.8) {
-                val drop = (heavyPrev - heavyThis) / heavyPrev * 100.0
-                return "Heavy throttle down " + "%.0f%%".format(drop) +
-                    " vs last week (${pct(heavyThis)} of riding) — keep it up."
-            }
-            if (heavyThis >= heavyPrev * 1.25 && heavyThis >= 0.2) {
-                val rise = (heavyThis - heavyPrev) / heavyPrev * 100.0
-                return "Heavy throttle up " + "%.0f%%".format(rise) +
-                    " vs last week (${pct(heavyThis)} of riding) — watch the right hand."
-            }
-        }
-
-        val kmThis = thisWeek.sumOf { it.distanceKm }
-        val kmPrev = lastWeek.sumOf { it.distanceKm }
-        if (kmThis >= 15.0 && kmPrev >= 15.0) {
-            val lThis = thisWeek.sumOf { RideAnalytics.ecoScore(it).hardLaunches } / kmThis * 100.0
-            val lPrev = lastWeek.sumOf { RideAnalytics.ecoScore(it).hardLaunches } / kmPrev * 100.0
-            if (lPrev >= 2.0 && lThis <= lPrev * 0.6) {
-                return "Hard launches down to %.0f per 100 km (was %.0f) — smooth off the line works."
-                    .format(lThis, lPrev)
-            }
-            if (lThis >= 3.0 && lThis >= lPrev * 1.5) {
-                return "Hard launches up to %.0f per 100 km (was %.0f) — roll on gently."
-                    .format(lThis, lPrev)
-            }
-        }
-        return null
-    }
-
     // ------------------------------------------------------------ helpers
 
     private fun hasCounters(r: Ride): Boolean =

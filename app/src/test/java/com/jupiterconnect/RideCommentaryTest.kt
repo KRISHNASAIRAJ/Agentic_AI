@@ -228,28 +228,4 @@ class RideCommentaryTest {
             coach.lines.any { it.contains("fuel quality") })
     }
 
-    // ------------------------------------------------------------ weekly
-
-    @Test
-    fun weekly_insight_reports_heavy_throttle_improvement() {
-        fun weekRide(iso: String, heavy: Boolean) = ride(
-            iso,
-            speeds = List(20) { 45 },
-            throttles = List(20) { i ->
-                val heavySample = if (heavy) i % 2 == 0 else i % 10 == 0
-                if (heavySample) 90 else 30
-            },
-        )
-        // Now: Wed 2026-01-14. This week Mon 12th; last week Mon 5th.
-        val rides = listOf(
-            weekRide("2026-01-13T09:00:00+05:30", heavy = false),
-            weekRide("2026-01-12T09:00:00+05:30", heavy = false),
-            weekRide("2026-01-08T09:00:00+05:30", heavy = true),
-            weekRide("2026-01-06T09:00:00+05:30", heavy = true),
-        )
-        val insight = RideCommentaryEngine.weeklyInsight(
-            rides, at("2026-01-14T12:00:00+05:30"))
-        assertNotNull(insight)
-        assertTrue(insight!!.contains("down") && insight.contains("last week"))
-    }
 }

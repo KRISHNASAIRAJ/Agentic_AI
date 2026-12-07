@@ -732,16 +732,9 @@ fun HomeScreenV2(
                 // THIS WEEK replaces the old LIVE SPEED card (same 161dp slot);
                 // the full live graph now lives on the Ride screen.
                 val weeklyStats by RideStore.weeklyStats.collectAsState()
-                val homeRides by RideStore.rides.collectAsState()
-                val coachOn by ClusterRepository.coachComments.collectAsState()
-                val weekInsight = remember(homeRides, coachOn) {
-                    if (coachOn) RideCommentaryEngine.weeklyInsight(
-                        homeRides, System.currentTimeMillis()) else null
-                }
                 ThisWeekCard(
                     stats = weeklyStats,
                     modifier = Modifier.heightIn(min = 182.dp),
-                    insight = weekInsight,
                     onClick = { onTab(2) },
                 )
                 Box(Modifier.heightIn(min = 182.dp).clip(RoundedCornerShape(JupiterMetrics.Card))
