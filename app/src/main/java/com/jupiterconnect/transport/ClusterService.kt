@@ -3925,43 +3925,81 @@ class ClusterService : Service() {
         }
     }
 
-    /** Resolve a readable locality/street name without ever exposing coordinates. */
-    private suspend fun reverseGeocodePlace(lat: Double, lng: Double): String? =
-        withContext(Dispatchers.IO) {
-            if (!Geocoder.isPresent()) return@withContext null
-            runCatching {
+    @Volatile private var lastGoodPlace: String? = null
+    @Volatile private var lastGoodPlaceLat = 0.0
+    @Volatile private var lastGoodPlaceLng = 0.0
+
+    /**
+     * Resolve a readable locality/street name without ever exposing
+     * coordinates or plus codes. Android Geocoder first; when it returns
+     * nothing (intermittent on this OEM) or only a code, OpenStreetMap
+     * reverse geocoding supplies the proper name. The hardcoded fallback
+     * city is used only when every source fails - never as the default
+     * answer for every place.
+     */
+    private suspend fun reverseGeocodePlace(lat: Double, lng: Double): String? {
+        val android = withContext(Dispatchers.IO) {
+            if (!Geocoder.isPresent()) {
+                FrameLog.note("PLACE geocoder absent")
+                return@withContext null
+            }
+            val result = runCatching {
                 @Suppress("DEPRECATION")
                 Geocoder(applicationContext, Locale.getDefault())
                     .getFromLocation(lat, lng, 1)
                     ?.firstOrNull()
                     ?.let { address ->
-                        listOfNotNull(
+                        val lineTokens = address.getAddressLine(0)
+                            ?.split(',')?.map { it.trim() }.orEmpty()
+                        (listOfNotNull(
                             address.thoroughfare,
                             address.featureName,
                             address.locality,
                             address.subLocality,
                             address.adminArea,
-                        ).map { it.trim() }
+                        ) + lineTokens).map { it.trim() }
                             .firstOrNull {
                                 it.isNotBlank() && it.any(Char::isLetter) &&
                                     !isPlusCodeText(it)
                             }
                     }
-            }.getOrNull()
+            }
+            result.exceptionOrNull()?.let {
+                FrameLog.note("PLACE geocoder failed: ${it.message?.take(60) ?: "error"}")
+            }
+            result.getOrNull()
         }
+        if (android != null) return android
+        val osm = withContext(Dispatchers.IO) {
+            runCatching { TrafficClient.reversePlace(lat, lng) }.getOrNull()
+        }
+        FrameLog.note("PLACE android null -> OSM: ${osm ?: "null"}")
+        return osm
+    }
 
     /**
      * Readable place for the cluster's weather row. Uses the same location as
      * the weather fetch (fresh live fix, then parked spot, then fallback city)
      * so the dash shows a place rather than raw latitude/longitude. Rewritten
-     * on every weather show so stale coordinate text cannot survive.
+     * on every weather show so stale coordinate text cannot survive. The
+     * fallback city appears only when no proper name can be resolved at all
+     * (or a recently resolved nearby name is still valid).
      */
     private suspend fun clusterPlaceLabel(): String {
         val (lat, lng) = resolveWeatherLocation()
-        return ClusterPlace.label(
-            reverseGeocodePlace(lat, lng),
-            Cities.byName(ClusterRepository.weatherCity.value).name,
-        )
+        val fallback = Cities.byName(ClusterRepository.weatherCity.value).name
+        val name = reverseGeocodePlace(lat, lng)
+        if (name != null) {
+            lastGoodPlace = name
+            lastGoodPlaceLat = lat
+            lastGoodPlaceLng = lng
+            return ClusterPlace.label(name, fallback)
+        }
+        val nearby = lastGoodPlace?.takeIf {
+            kotlin.math.abs(lat - lastGoodPlaceLat) < 0.02 &&
+                kotlin.math.abs(lng - lastGoodPlaceLng) < 0.02
+        }
+        return ClusterPlace.label(nearby, fallback)
     }
 
     /**

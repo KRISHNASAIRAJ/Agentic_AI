@@ -210,7 +210,7 @@ internal fun reverseAddress(lat: Double, lng: Double): String? {
                         it.isNotBlank() && !com.jupiterconnect.protocol.isPlusCodeText(it)
                     } ?: place.locality?.takeIf {
                         !com.jupiterconnect.protocol.isPlusCodeText(it)
-                    }
+                    } ?: com.jupiterconnect.traffic.TrafficClient.reversePlace(lat, lng)
                 }
             }.getOrNull()
         }

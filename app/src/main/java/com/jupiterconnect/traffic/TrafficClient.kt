@@ -37,6 +37,28 @@ object TrafficClient {
         body
     }.getOrNull()
 
+    /**
+     * Proper locality name for coordinates from OpenStreetMap reverse
+     * geocoding (keyless). Used when Android's Geocoder returns nothing or
+     * only a Maps plus code, so the dash shows a real place instead of the
+     * hardcoded fallback city.
+     */
+    fun reversePlace(lat: Double, lon: Double): String? {
+        val body = get(
+            "https://nominatim.openstreetmap.org/reverse?format=jsonv2" +
+                "&lat=$lat&lon=$lon&zoom=14&addressdetails=1"
+        ) ?: return null
+        val addr = runCatching { JSONObject(body).getJSONObject("address") }.getOrNull()
+            ?: return null
+        val keys = listOf(
+            "suburb", "neighbourhood", "quarter", "city_district", "district",
+            "city", "town", "village", "hamlet", "state_district", "state",
+        )
+        return keys.firstNotNullOfOrNull { key ->
+            addr.optString(key, "").trim().takeIf { it.isNotBlank() }
+        }
+    }
+
     /** Open-Meteo current weather + US AQI, both keyless. */
     fun weather(lat: Double, lon: Double): Weather? {
         val w = get(
