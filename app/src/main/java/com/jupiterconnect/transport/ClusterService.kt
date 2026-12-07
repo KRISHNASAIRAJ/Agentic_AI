@@ -91,6 +91,8 @@ import com.jupiterconnect.protocol.buildMessageRow
 import com.jupiterconnect.protocol.decodeFrame
 import com.jupiterconnect.session.RideStore
 import com.jupiterconnect.traffic.Cities
+import com.jupiterconnect.traffic.LocationEvidence
+import com.jupiterconnect.traffic.WeatherLocationPicker
 import com.jupiterconnect.traffic.ClusterPlace
 import com.jupiterconnect.traffic.TrafficClient
 import com.jupiterconnect.traffic.TrafficScreen
@@ -116,6 +118,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -757,6 +762,12 @@ class ClusterService : Service() {
     private var lastNotificationKey = ""
     /** True only after a successful startForeground(), so we never stop one we never started. */
     @Volatile private var foregroundActive = false
+    /** FGS types currently applied (0 = not foreground). Tracked so the
+     *  location type can be ADDED later: a service promoted before the
+     *  location permission was granted keeps foregroundActive=true forever,
+     *  and without the location type Android stops delivering GPS fixes
+     *  with the screen off - which froze weather at the ride-start point. */
+    @Volatile private var foregroundTypes = 0
     @Volatile private var gpsSpeedMps = -1f
     @Volatile private var gpsAccuracyM = -1f
     // Latest fix while the bike is connected. Weather follows the rider rather
@@ -814,10 +825,12 @@ class ClusterService : Service() {
         val wanted = ClusterRepository.drivingMode.value && adapter?.isEnabled == true
         if (wanted) {
             if (!foregroundActive) startForegroundSafe(baseForegroundTypes())
+            else ensureLocationForegroundType()
             updateNotification()
         } else if (foregroundActive) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             foregroundActive = false
+            foregroundTypes = 0
             lastNotificationKey = ""
         }
     }
@@ -852,17 +865,39 @@ class ClusterService : Service() {
         try {
             ServiceCompat.startForeground(this, 1, buildNotification(), types)
             foregroundActive = true
+            foregroundTypes = types
         } catch (e: SecurityException) {
             FrameLog.note("FOREGROUND typed start denied - retrying connectedDevice")
             runCatching {
                 ServiceCompat.startForeground(
                     this, 1, buildNotification(),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-            }.onSuccess { foregroundActive = true }
+            }.onSuccess {
+                    foregroundActive = true
+                    foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                }
                 .onFailure { FrameLog.note("FOREGROUND fallback failed: ${it.message}") }
         } catch (e: Exception) {
             FrameLog.note("FOREGROUND start failed: ${e.message}")
         }
+    }
+
+    /**
+     * Add the location FGS type if the running foreground service lacks it.
+     * Permission may have been granted after the service was promoted
+     * (first-run request, or a Settings toggle): without this upgrade,
+     * Android 14+ withholds background/screen-off location delivery and
+     * the live fix freezes where the ride started, pinning weather and
+     * the place row there. Re-calling startForeground adds the type.
+     * Cheap no-op once applied, so callers may invoke it on any cadence.
+     */
+    private fun ensureLocationForegroundType() {
+        if (!foregroundActive || foregroundTypes == 0) return
+        if (foregroundTypes and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION != 0) return
+        if (!hasLocationPermission()) return
+        FrameLog.note("FOREGROUND adding location type (types=$foregroundTypes)")
+        val wanted = foregroundTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        startForegroundSafe(wanted)
     }
 
     /** Partial wake lock while linked, matching TVS Connect's BleClusterSync. */
@@ -1448,6 +1483,27 @@ class ClusterService : Service() {
         fireSpeedAlert(limit + 1, limit)
     }
 
+    /**
+     * Adopt [location] as the live fix when it is usable AND not older than
+     * the fix already held. The monotonic guard matters: providers replay
+     * cached fixes on registration, and without it a minutes-old cache
+     * landing after a fresh GPS fix rewound the rider to the ride start
+     * (weather then showed the starting neighbourhood all journey).
+     * A small future-skew allowance covers GPS-vs-wall-clock differences.
+     * Returns true when adopted.
+     */
+    private fun adoptLiveFix(location: Location): Boolean {
+        if (location.time <= 0L || location.time < liveFixTimeMs) return false
+        val age = System.currentTimeMillis() - location.time
+        if (age !in -60_000L..300_000L) return false
+        if (location.accuracy > 500f) return false
+        liveLatLng = location.latitude to location.longitude
+        liveFixAtMs = System.currentTimeMillis()
+        liveFixTimeMs = location.time
+        if (location.hasAccuracy()) gpsAccuracyM = location.accuracy
+        return true
+    }
+
     /** GPS speed for the Kalman fusion with the cluster speedometer. */
     @SuppressLint("MissingPermission")
     private fun startGpsSpeed() {
@@ -1462,15 +1518,8 @@ class ClusterService : Service() {
         val listener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
                 gpsSpeedMps = if (location.hasSpeed()) location.speed else -1f
-                gpsAccuracyM = location.accuracy
-                // Keep the freshest usable fix for weather. A stale GPS cache
-                // must not masquerade as the rider's current position.
-                val age = System.currentTimeMillis() - location.time
-                if (location.time > 0L && age in 0..300_000L && location.accuracy <= 500f) {
-                    liveLatLng = location.latitude to location.longitude
-                    liveFixAtMs = System.currentTimeMillis()
-                    liveFixTimeMs = location.time
-                }
+                if (location.hasAccuracy()) gpsAccuracyM = location.accuracy
+                adoptLiveFix(location)
             }
             override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
             override fun onProviderEnabled(provider: String) {}
@@ -1484,6 +1533,9 @@ class ClusterService : Service() {
                 manager.requestLocationUpdates(p, 2_000L, 0f, listener, thread.looper)
             }.onFailure { FrameLog.note("GPS updates unavailable for $p: ${it.message}") }
         }
+        // Seed from provider caches so weather/place have a point immediately,
+        // before the stream's first live fix lands.
+        refreshLiveLocationNow()
     }
 
     private fun stopGpsSpeed() {
@@ -2397,6 +2449,9 @@ class ClusterService : Service() {
             PackageManager.PERMISSION_GRANTED) return
         runCatching {
             ServiceCompat.startForeground(this, 1, buildNotification(), types)
+        }.onSuccess {
+            foregroundActive = true
+            foregroundTypes = types
         }.onFailure {
             FrameLog.note("VOICE foreground type update failed: ${it.message}")
             startForegroundSafe(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
@@ -2838,6 +2893,9 @@ class ClusterService : Service() {
                 // notification listener after updates/kills, which stops
                 // calls, messages AND navigation with no visible error.
                 if (++rebindTicks % 30 == 0) rebindNotificationListener()
+                // Upgrade the FGS to the location type if permission arrived
+                // after promotion (no-op once applied).
+                ensureLocationForegroundType()
                 // Silent link death (link frozen by the OEM while the screen
                 // was off, cluster powered down without a GATT callback):
                 // no frames for 30s while "connected" means force a redial
@@ -2857,17 +2915,27 @@ class ClusterService : Service() {
                 val now = System.currentTimeMillis()
                 if (now - lastAmbientFetchMs > 300_000L) {
                     lastAmbientFetchMs = now
-                    // Every 5-minute weather refresh starts from the newest
-                    // available GPS/network fix; never reuse an old cached point.
-                    refreshLiveLocationNow()
-                    val (lat, lon) = resolveWeatherLocation()
+                    // Every 5-minute weather refresh first hunts for a fix
+                    // NEWER than the one already held: screen-off delivery
+                    // can silently stop mid-ride (OEM throttling, missing
+                    // FGS location type), which used to pin weather to the
+                    // ride-start point because last-known caches froze too.
+                    huntFreshLocation()
+                    val spot = resolveWeatherSpot()
+                    val ageMin = if (spot.fixTimeMs > 0L)
+                        (now - spot.fixTimeMs) / 60_000L else -1L
+                    FrameLog.note(
+                        "WEATHER src=${spot.source} fixAgeMin=$ageMin " +
+                            "lat=${"%.4f".format(spot.lat)} lon=${"%.4f".format(spot.lon)} " +
+                            "acc=${spot.accuracyM.toInt()}m")
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        runCatching { TrafficClient.weather(lat, lon) }.getOrNull()
+                        runCatching { TrafficClient.weather(spot.lat, spot.lon) }.getOrNull()
                     }?.let {
                         // A single fetch feeds both the right-side ambient
                         // readout and the full "20 C OVERCAST" weather screen.
                         ClusterRepository.weather.value = it
                         ClusterRepository.ambientTempC.value = it.tempC
+                        FrameLog.note("WEATHER fetched ${it.tempC}C ${it.desc}")
                     }
                 }
                 acquireWakeLock()
@@ -3266,63 +3334,126 @@ class ClusterService : Service() {
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
     }
 
-    /** Refresh the newest available location for a weather update. */
+    /**
+     * All timed-fix evidence currently available: the live stream's latest
+     * fix plus each provider's last-known (passive included - Maps and other
+     * apps refresh it while navigating, which rescues weather when our own
+     * stream is throttled screen-off).
+     */
     @SuppressLint("MissingPermission")
+    private fun locationCandidates(): List<LocationEvidence> {
+        val out = mutableListOf<LocationEvidence>()
+        liveLatLng?.let { live ->
+            if (liveFixTimeMs > 0L) {
+                out += LocationEvidence(
+                    live.first, live.second, liveFixTimeMs, gpsAccuracyM, "live")
+            }
+        }
+        if (hasLocationPermission()) {
+            val manager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            if (manager != null) {
+                val providers = listOf(
+                    LocationManager.GPS_PROVIDER to "gps",
+                    LocationManager.NETWORK_PROVIDER to "network",
+                    LocationManager.PASSIVE_PROVIDER to "passive",
+                )
+                for ((provider, source) in providers) {
+                    val l = runCatching { manager.getLastKnownLocation(provider) }
+                        .getOrNull() ?: continue
+                    if (l.time > 0L) {
+                        out += LocationEvidence(
+                            l.latitude, l.longitude, l.time, l.accuracy, source)
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /** Adopt the newest provider-cached fix if it is newer than the live one. */
     private fun refreshLiveLocationNow() {
-        if (!hasLocationPermission()) return
-        val manager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
-        val providers = listOf(
-            LocationManager.GPS_PROVIDER,
-            LocationManager.NETWORK_PROVIDER,
-            LocationManager.PASSIVE_PROVIDER,
-        )
-        val freshest = providers
-            .mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
-            .filter { it.accuracy <= 500f }
-            .maxByOrNull { it.time }
+        val freshest = locationCandidates()
+            .filter { it.source != "live" }
+            .maxByOrNull { it.fixTimeMs }
             ?: return
         // Never let a provider cache older than the live stream rewind the
         // rider to the ride's starting point (the old code adopted it anyway
         // and stamped it "just received", pinning weather to one place).
-        if (freshest.time <= liveFixTimeMs) return
-        liveLatLng = freshest.latitude to freshest.longitude
-        liveFixTimeMs = freshest.time
+        if (freshest.fixTimeMs <= liveFixTimeMs) return
+        liveLatLng = freshest.lat to freshest.lon
+        liveFixTimeMs = freshest.fixTimeMs
         liveFixAtMs = System.currentTimeMillis()
-        gpsAccuracyM = freshest.accuracy
+        gpsAccuracyM = freshest.accuracyM
     }
 
     /**
-     * Weather/place follow the rider: freshest fix from the last 15 minutes
-     * wins — the live stream first (updated every 2 s while linked), then any
-     * provider fix other apps refreshed — then the parked spot, then a stale
-     * live fix, then the fallback city. Without the age checks a fix captured
-     * at ride start was returned for the whole journey.
+     * Actively hunt for a fix NEWER than the one already held (up to ~10 s):
+     * the provider caches and even a registered stream can go silent
+     * screen-off on aggressive OEMs, in which case only a fresh request
+     * (with the FGS location type held) produces a current point. Exits as
+     * soon as a newer fix lands; on timeout the newest evidence gathered
+     * by [WeatherLocationPicker] still applies.
      */
     @SuppressLint("MissingPermission")
-    private fun resolveWeatherLocation(): Pair<Double, Double> {
-        val now = System.currentTimeMillis()
-        val live = liveLatLng
-        if (live != null && liveFixTimeMs > 0L &&
-            now - liveFixTimeMs in 0L..(15 * 60_000L)
-        ) return live
-        if (hasLocationPermission()) {
-            val manager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-            val freshest = manager?.let { m ->
+    private suspend fun huntFreshLocation(timeoutMs: Long = 10_000L) {
+        if (!hasLocationPermission()) return
+        val manager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        val huntStartFixMs = liveFixTimeMs
+        val looper = gpsThread?.looper ?: Looper.getMainLooper()
+        withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                val listener = object : LocationListener {
+                    override fun onLocationChanged(location: Location) {
+                        if (adoptLiveFix(location) && location.time > huntStartFixMs &&
+                            cont.isActive
+                        ) {
+                            runCatching { manager.removeUpdates(this) }
+                            cont.resume(Unit)
+                        }
+                    }
+                    override fun onStatusChanged(
+                        provider: String?, status: Int, extras: android.os.Bundle?,
+                    ) {}
+                    override fun onProviderEnabled(provider: String) {}
+                    override fun onProviderDisabled(provider: String) {}
+                }
+                cont.invokeOnCancellation {
+                    runCatching { manager.removeUpdates(listener) }
+                }
                 listOf(
                     LocationManager.GPS_PROVIDER,
                     LocationManager.NETWORK_PROVIDER,
                     LocationManager.PASSIVE_PROVIDER,
-                ).mapNotNull { runCatching { m.getLastKnownLocation(it) }.getOrNull() }
-                    .filter { it.accuracy <= 500f && now - it.time in 0L..(15 * 60_000L) }
-                    .maxByOrNull { it.time }
+                ).forEach { p ->
+                    runCatching<Unit> {
+                        manager.requestLocationUpdates(p, 1_000L, 0f, listener, looper)
+                    }.onFailure {
+                        FrameLog.note("WEATHER hunt request denied for $p: ${it.message}")
+                    }
+                }
             }
-            if (freshest != null) return freshest.latitude to freshest.longitude
         }
-        RideStore.parkedLocation.value?.let { return it.lat to it.lng }
-        live?.let { return it }
-        val city = Cities.byName(ClusterRepository.weatherCity.value)
-        return city.lat to city.lon
+        // Also fold in anything the caches now hold (e.g. a passive fix
+        // other apps refreshed during the hunt window).
+        refreshLiveLocationNow()
     }
+
+    /**
+     * Weather/place follow the rider: the newest timed fix from any source
+     * (live stream, provider caches) wins via [WeatherLocationPicker];
+     * parked spot and the fallback city are only last resorts.
+     */
+    private fun resolveWeatherSpot(): LocationEvidence {
+        val parked = RideStore.parkedLocation.value?.let {
+            LocationEvidence(it.lat, it.lng, 0L, 0f, "parked")
+        }
+        val city = Cities.byName(ClusterRepository.weatherCity.value)
+        val fallback = LocationEvidence(city.lat, city.lon, 0L, 0f, "city")
+        return WeatherLocationPicker.pick(locationCandidates(), parked, fallback)
+    }
+
+    private fun resolveWeatherLocation(): Pair<Double, Double> =
+        resolveWeatherSpot().let { it.lat to it.lon }
 
     /** Rider greeting and last-known place, sent once when the link comes up. */
     private fun sendInitialClusterData() {

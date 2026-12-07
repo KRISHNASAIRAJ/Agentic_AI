@@ -229,6 +229,14 @@ class VoiceCommandProcessor(private val context: Context) {
     }
 
     suspend fun weatherReply(): String = withContext(Dispatchers.IO) {
+        // The 5-minute weather fetch already ran at the rider's current
+        // location; prefer it over the parked spot so voice answers follow
+        // the ride too. Fall back to a parked-spot fetch when no live
+        // reading exists yet (e.g. just after connecting).
+        ClusterRepository.weather.value?.let { w ->
+            val aqiText = if (w.aqi > 0) ", AQI ${w.aqi}" else ""
+            return@withContext "Weather ${w.tempC} degrees, ${w.desc.lowercase()}$aqiText"
+        }
         val parked = RideStore.parkedLocation.value
             ?: return@withContext "No parked location saved yet"
         val temp = getJson(

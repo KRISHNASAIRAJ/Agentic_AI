@@ -2,6 +2,8 @@ package com.jupiterconnect
 
 import com.jupiterconnect.protocol.buildScreenSwitch
 import com.jupiterconnect.traffic.Cities
+import com.jupiterconnect.traffic.LocationEvidence
+import com.jupiterconnect.traffic.WeatherLocationPicker
 import com.jupiterconnect.traffic.TrafficClient
 import com.jupiterconnect.traffic.TrafficScreen
 import com.jupiterconnect.traffic.buildCricketFrame
@@ -125,6 +127,94 @@ class TrafficTest {
         assertEquals(1, teamByte("IN-AW"))
         assertEquals(1, teamByte("India A Women"))
         assertEquals(1, teamByte("IN-U19"))
+    }
+
+    private fun ev(lat: Double, lon: Double, t: Long, acc: Float, src: String) =
+        LocationEvidence(lat, lon, t, acc, src)
+
+    private val parkedEv = LocationEvidence(17.3850, 78.4867, 0L, 0f, "parked")
+    private val fallbackEv = LocationEvidence(17.3850, 78.4867, 0L, 0f, "city")
+
+    @Test
+    fun weather_location_newest_fix_wins_over_frozen_live_stream() {
+        // Live stream froze at ride start (t=0); Maps' passive cache kept
+        // moving (t=10min). Weather must follow the newest fix, not the
+        // still-"fresh-enough" live one.
+        val picked = WeatherLocationPicker.pick(
+            listOf(
+                ev(17.40, 78.50, 0L, 20f, "live"),
+                ev(17.55, 78.65, 600_000L, 60f, "passive"),
+            ),
+            parkedEv, fallbackEv,
+        )
+        assertEquals("passive", picked.source)
+        assertEquals(17.55, picked.lat, 0.0001)
+    }
+
+    @Test
+    fun weather_location_blurry_now_beats_sharp_14_minutes_ago() {
+        val picked = WeatherLocationPicker.pick(
+            listOf(
+                ev(17.40, 78.50, 0L, 15f, "gps"),
+                ev(17.55, 78.65, 840_000L, 400f, "network"),
+            ),
+            parkedEv, fallbackEv,
+        )
+        assertEquals("network", picked.source)
+    }
+
+    @Test
+    fun weather_location_stale_fix_still_beats_parked_spot() {
+        val picked = WeatherLocationPicker.pick(
+            listOf(ev(17.45, 78.55, 100_000L, 25f, "live")),
+            parkedEv, fallbackEv,
+        )
+        assertEquals("live", picked.source)
+    }
+
+    @Test
+    fun weather_location_accuracy_only_breaks_near_ties() {
+        // Two fixes 5 s apart: the sharper one wins even though it is older.
+        val picked = WeatherLocationPicker.pick(
+            listOf(
+                ev(17.40, 78.50, 605_000L, 300f, "network"),
+                ev(17.41, 78.51, 600_000L, 30f, "gps"),
+            ),
+            parkedEv, fallbackEv,
+        )
+        assertEquals("gps", picked.source)
+    }
+
+    @Test
+    fun weather_location_no_timed_fix_falls_back_to_parked_then_city() {
+        assertEquals(
+            "parked",
+            WeatherLocationPicker.pick(
+                listOf(ev(0.0, 0.0, 0L, 0f, "live")), parkedEv, fallbackEv,
+            ).source,
+        )
+        assertEquals(
+            "city",
+            WeatherLocationPicker.pick(emptyList(), null, fallbackEv).source,
+        )
+    }
+
+    @Test
+    fun weather_location_absurd_accuracy_only_used_as_last_resort() {
+        val picked = WeatherLocationPicker.pick(
+            listOf(
+                ev(17.40, 78.50, 600_000L, 5000f, "network"),
+                ev(17.41, 78.51, 590_000L, 40f, "gps"),
+            ),
+            parkedEv, fallbackEv,
+        )
+        assertEquals("gps", picked.source)
+        // But a lone absurd-accuracy fix still beats the generic fallback.
+        val lone = WeatherLocationPicker.pick(
+            listOf(ev(17.40, 78.50, 600_000L, 5000f, "network")),
+            parkedEv, fallbackEv,
+        )
+        assertEquals("network", lone.source)
     }
 
     @Test
