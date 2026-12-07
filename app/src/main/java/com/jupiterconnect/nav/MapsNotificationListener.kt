@@ -9,7 +9,11 @@ import android.os.Bundle
 import android.provider.ContactsContract.PhoneLookup
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.RemoteViews
+import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.jupiterconnect.debug.FrameLog
 import com.jupiterconnect.session.RideStore
@@ -48,7 +52,12 @@ class MapsNotificationListener : NotificationListenerService() {
         if (n.packageName !in MAP_PACKAGES) return
         // Promoted/live-update navigation posts may not carry the ongoing
         // flag; a navigation-category post from a known maps app still counts.
-        if (!n.isOngoing && n.notification.category != Notification.CATEGORY_NAVIGATION) return
+        val promotedOngoing = runCatching {
+            extras.getBoolean("android.promotedOngoing", false)
+        }.getOrDefault(false)
+        if (!n.isOngoing && n.notification.category != Notification.CATEGORY_NAVIGATION &&
+            !promotedOngoing
+        ) return
 
         // Maps remove + re-post their ongoing notification on every update.
         // ANY post from a maps app proves the route is still alive - cancel a
@@ -67,13 +76,26 @@ class MapsNotificationListener : NotificationListenerService() {
         val isGoogleMaps = n.packageName == GOOGLE_MAPS_PKG
         var googleRemoteTexts: List<String> = emptyList()
         if (isGoogleMaps) {
-            googleRemoteTexts = collectRemoteViewTexts(n.notification)
-            val candidates = buildList {
+            val actionTitles = n.notification?.actions
+                ?.mapNotNull { it.title?.toString() }.orEmpty()
+            val extrasCandidates = buildList {
                 add(subText); add(bigText); add(text)
+                addAll(actionTitles)
                 addAll(collectExtraTexts(extras).asIterable())
-                addAll(googleRemoteTexts)
             }
-            val stashed = NavParsing.findGoogleRemaining(*candidates.toTypedArray())
+            var stashed = NavParsing.findGoogleRemaining(*extrasCandidates.toTypedArray())
+            if (stashed < 0) {
+                // Trip line may live only inside Maps' custom-view ETA card
+                // (RemoteViews): harvest its texts (reflection, then view
+                // inflation) and scan again before giving up on this post.
+                googleRemoteTexts = collectRemoteViewTexts(n.notification, inflate = true)
+                if (googleRemoteTexts.isNotEmpty()) {
+                    stashed = NavParsing.findGoogleRemaining(
+                        *(extrasCandidates + googleRemoteTexts).toTypedArray())
+                }
+            } else {
+                googleRemoteTexts = collectRemoteViewTexts(n.notification, inflate = false)
+            }
             if (stashed >= 0) {
                 val odoNow = runCatching { ClusterRepository.telemetry.value.odometerKm }
                     .getOrDefault(0.0)
@@ -143,6 +165,7 @@ class MapsNotificationListener : NotificationListenerService() {
         val foundRemaining = if (isGoogleMaps) {
             val googleCandidates = buildList {
                 add(subText); add(bigText); add(text)
+                addAll(n.notification?.actions?.mapNotNull { it.title?.toString() }.orEmpty())
                 addAll(extraTexts.asIterable())
                 addAll(googleRemoteTexts)
             }
@@ -259,6 +282,18 @@ class MapsNotificationListener : NotificationListenerService() {
         if (navLogLine != lastLoggedNavLine) {
             lastLoggedNavLine = navLogLine
             FrameLog.note("NAV ${n.packageName} '$maneuver' dist=$effectiveDistance eta=$effectiveEta rem=$effectiveRemaining")
+        }
+        // While Google remaining is unresolved, mirror exactly what this
+        // build of Maps published (fields + harvested custom-view texts)
+        // into the FrameLog - one deduped line per distinct shape, so a
+        // single Rides-diagnostics screenshot diagnoses the next fix.
+        if (isGoogleMaps && effectiveRemaining < 0) {
+            val dbgLine = "NAVDBG sub='$subText' big='$bigText' txt='$text' " +
+                "rv=${googleRemoteTexts.take(8)}"
+            if (dbgLine != lastNavDebugLogLine) {
+                lastNavDebugLogLine = dbgLine
+                FrameLog.note(dbgLine.take(240))
+            }
         }
     }
 
@@ -597,12 +632,20 @@ class MapsNotificationListener : NotificationListenerService() {
      * RemoteViews action list; every failure path returns what we have and
      * can never crash the listener.
      */
-    private fun collectRemoteViewTexts(notification: Notification?): List<String> {
+    private fun collectRemoteViewTexts(
+        notification: Notification?,
+        inflate: Boolean,
+    ): List<String> {
         if (notification == null) return emptyList()
+        val headsUp = runCatching {
+            notification.javaClass.getField("headsUpContentView")
+                .get(notification) as? RemoteViews
+        }.getOrNull()
         val views = listOfNotNull(
             runCatching { notification.contentView }.getOrNull(),
             runCatching { notification.bigContentView }.getOrNull(),
-        )
+            headsUp,
+        ).distinct()
         if (views.isEmpty()) return emptyList()
         val out = mutableListOf<String>()
         for (rv in views) {
@@ -631,7 +674,41 @@ class MapsNotificationListener : NotificationListenerService() {
                 }
             }
         }
-        return out.distinct()
+        // Reflection into RemoteViews internals is hidden-API blocked on
+        // recent Android releases (the live-update ETA card then never
+        // reaches the extras). When reflection yields no trip distance,
+        // inflate the custom view through the public API and read its
+        // TextViews directly - the same route other people's apps use for
+        // Maps notifications. Still fully guarded; failure = empty list.
+        if (inflate && NavParsing.findGoogleRemaining(*out.toTypedArray()) < 0) {
+            for (rv in views) {
+                val inflated = runCatching {
+                    rv.apply(this, FrameLayout(this))
+                }.getOrNull() ?: continue
+                out += collectViewTexts(inflated)
+                if (NavParsing.findGoogleRemaining(*out.toTypedArray()) >= 0) break
+            }
+        }
+        return out.filter { it.length <= 120 }.distinct()
+    }
+
+    /** Every TextView/contentDescription text in an inflated view tree. */
+    private fun collectViewTexts(root: View?): List<String> {
+        if (root == null) return emptyList()
+        val out = mutableListOf<String>()
+        val stack = mutableListOf<View>(root)
+        while (stack.isNotEmpty()) {
+            val v = stack.removeAt(stack.lastIndex)
+            val text = (v as? TextView)?.text?.toString()
+            if (!text.isNullOrBlank() && text.length <= 120) out += text
+            val desc = v.contentDescription?.toString()
+            if (!desc.isNullOrBlank() && desc != text && desc.length <= 120) out += desc
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) stack += v.getChildAt(i)
+            }
+            if (out.size >= 60) break
+        }
+        return out
     }
 
     /** Every readable string from a notification's extras, chip text first. */
@@ -664,6 +741,7 @@ class MapsNotificationListener : NotificationListenerService() {
     private var pendingCallText = ""
     private var pendingCallAtMs = 0L
     private var lastLoggedNavLine = ""
+    private var lastNavDebugLogLine = ""
     // Last distance Maps actually published; reused when a notification omits it.
     private var lastKnownDistance: Int = -1
     private var lastDistanceAtMs: Long = 0L

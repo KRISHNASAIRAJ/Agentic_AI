@@ -318,6 +318,14 @@ class ProtocolTest {
             "120 m · Turn right after Sri Devi Medical"))
         // Clock only, no distance anywhere.
         assertEquals(-1, NavParsing.findGoogleRemaining("Arrive 5:58 pm", "", ""))
+        // Trip line split across separate custom-view TextViews (the
+        // RemoteViews harvest): each piece alone carries no metrics line,
+        // the bare km figure among them is the remaining distance.
+        assertEquals(2_300, NavParsing.findGoogleRemaining("17 min", "2.3 km", "7:31 pm"))
+        assertEquals(2_300, NavParsing.findGoogleRemaining(
+            "60 m", "Head towards Goldcrest", "2.3 km", "17 min", "7:31 pm"))
+        // ...but a bare metres turn distance among clock texts is not.
+        assertEquals(-1, NavParsing.findGoogleRemaining("60 m", "7:31 pm"))
     }
 
     @Test
