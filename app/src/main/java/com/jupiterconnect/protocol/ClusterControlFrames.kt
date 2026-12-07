@@ -213,21 +213,25 @@ object ClusterControlFrames {
 
     /**
      * 5A F1 trip select or reset (core BluetoothUtil.createVehicleDataArray).
-     * Select: byte[3]=trip, byte[12]=0. Reset: byte[3]=0xFF, byte[12]=trip.
-     * Byte 12 on a select made the dash treat it as a reset of that trip
-     * instead of switching the displayed trip meter (device symptom:
-     * Trip A/B would not change properly).
+     * New-protocol trip IDs (TVS DashboardFragment.onTripClick): select
+     * A=11, B=27 in byte 3 with byte 12 = 0; reset puts byte 3 = 0xFF and
+     * the reset ID (A=2, B=3) in byte 12. The legacy 0/1 select and 0/1
+     * reset IDs were device-verified IGNORED by the rider's Jupiter 125
+     * dash on 2026-12-07 (tripMeter unchanged 2310 -> 2310 on every
+     * select and reset attempt).
      */
     fun buildTripFrame(trip: Int, reset: Boolean = false): ByteArray {
         val c = cal
+        val selectId = if (trip == 0) 11 else 27
+        val resetId = if (trip == 0) 2 else 3
         return controlFrame(0xF1).apply {
             this[2] = 0
-            this[3] = if (reset) 0xFF.toByte() else b(trip)
+            this[3] = if (reset) 0xFF.toByte() else b(selectId)
             this[5] = 2
             this[9] = b(c.get(Calendar.DAY_OF_MONTH))
             this[10] = b(c.get(Calendar.MONTH) + 1)
             this[11] = b(c.get(Calendar.YEAR) % 100)
-            this[12] = if (reset) b(trip) else 0
+            this[12] = if (reset) b(resetId) else 0
             this[14] = 1
         }
     }

@@ -75,6 +75,7 @@ data class Telemetry(
     val isgBlinkCode: Int = 0,
     val turnIndicator: Int = 0,
     val connectorStatus: Int = 0,
+    /** 0x11 byte 16: dash theme selector, 0..3 (four themes, device-verified). */
     val clusterTheme: Int = 0,
 
     // 0x18 engine telemetry

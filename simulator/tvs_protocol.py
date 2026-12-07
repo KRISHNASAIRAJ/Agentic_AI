@@ -145,10 +145,14 @@ def decode_inbound(frame, current: Optional[Telemetry] = None) -> Optional[Telem
         t.fuel_bars = {0: 0, 1: 1, 2: 1, 3: 2, 4: 3, 5: 4}.get(u8(frame, 6) & 0x0F, 5)
         t.rpm = u16(frame, 17)
         t.avg_speed_kmh = u8(frame, 7)
-        t.power_mode = u8(frame, 8) == 1
+        # Official: byte8 0=Eco, 1=Power, anything else keeps previous mode.
+        if u8(frame, 8) == 0:
+            t.power_mode = False
+        elif u8(frame, 8) == 1:
+            t.power_mode = True
         t.cluster_top_kmh = u8(frame, 9)
         t.throttle = u8(frame, 10)
-        t.backlight = u8(frame, 11) & 0x0F
+        t.backlight = (u8(frame, 11) >> 4) & 0x0F
         # 0x80 in 0x10 byte 12 means vehicle OFF, so ignition is its inverse.
         t.ignition_on = (u8(frame, 12) & 0x80) == 0
         t.zero_to_sixty = u8(frame, 13)
@@ -165,7 +169,7 @@ def decode_inbound(frame, current: Optional[Telemetry] = None) -> Optional[Telem
         t.isg_blink = u8(frame, 11)
         t.turn_signal = u8(frame, 12)
         t.connector = u8(frame, 13)
-        t.cluster_theme = u8(frame, 14)
+        t.cluster_theme = u8(frame, 16)
     elif ident == ID_ENGINE:
         t.engine_load = u8(frame, 2)
         t.injection_time = u16(frame, 3)
@@ -209,7 +213,7 @@ def encode_speedometer(speed=0, odo_km=0.0, fuel_bars=0, avg_speed=0, power=Fals
     b[8] = 1 if power else 0
     b[9] = max(0, min(255, int(top)))
     b[10] = max(0, min(255, int(throttle)))
-    b[11] = max(0, min(15, int(backlight)))
+    b[11] = (max(0, min(15, int(backlight))) << 4)
     b[12] = 0x40 if ignition else 0x80
     b[13] = max(0, min(255, int(zero60)))
     put24(b, 14, int(round(trip_km * 10)))
@@ -232,7 +236,7 @@ def encode_service(fuel_fault=False, vehicle_state=0, service_due=False, iss_mod
     b[11] = isg_blink & 0xFF
     b[12] = turn_signal & 0xFF
     b[13] = connector & 0xFF
-    b[14] = theme & 0xFF
+    b[16] = theme & 0xFF
     return bytes(b)
 
 

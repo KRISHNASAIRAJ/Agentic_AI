@@ -253,7 +253,7 @@ class ProtocolTest {
         fun frame(hex: String) = hex.split(" ").map { it.toInt(16).toByte() }.toByteArray()
 
         val speed = decodeFrame(
-            frame("5A 10 2A 00 D6 C8 04 0C 01 44 12 02 40 37 00 3B F0 0D FA FF"),
+            frame("5A 10 2A 00 D6 C8 04 0C 01 44 12 20 40 37 00 3B F0 0D FA FF"),
             Telemetry())!!
         assertEquals(42, speed.speedKmh)
         assertEquals(5498.4, speed.odometerKm, 0.01)
@@ -261,6 +261,7 @@ class ProtocolTest {
         assertEquals(3578, speed.rpm)
         assertEquals(12, speed.averageSpeedKmh)
         assertEquals(true, speed.powerMode)
+        assertEquals(2, speed.backlightMode) // high nibble of byte 11
         assertEquals(68, speed.clusterTopSpeedKmh)
         assertEquals(1534.4, speed.tripMeterKm, 0.01)
         assertEquals(true, speed.ignitionOn) // simulator encodes ignition on as 0x40
@@ -281,7 +282,7 @@ class ProtocolTest {
         assertEquals(48, economy.instantEconomy)
 
         val service = decodeFrame(
-            frame("5A 11 00 00 01 00 00 07 00 A3 04 00 00 00 01 00 00 00 00 FF"),
+            frame("5A 11 00 00 01 00 00 07 00 A3 04 00 00 00 00 00 01 00 00 FF"),
             economy)!!
         assertEquals(true, service.serviceDue)
         assertEquals(7, service.softwareVersion)

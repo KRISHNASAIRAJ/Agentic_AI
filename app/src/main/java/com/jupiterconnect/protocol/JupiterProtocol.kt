@@ -46,10 +46,19 @@ fun decodeFrame(raw: ByteArray, current: Telemetry): Telemetry? {
                 },
                 rpm = u16(raw, 17),
                 averageSpeedKmh = u8(raw[7]),
-                powerMode = u8(raw[8]) == 1, // 0 = Economy, 1 = Power
+                // Official receivers: byte8 0 = Economy, 1 = Power, anything
+                // else (e.g. 0x70 at idle) leaves the previous mode untouched.
+                powerMode = when (u8(raw[8])) {
+                    0 -> false
+                    1 -> true
+                    else -> current.powerMode
+                },
                 clusterTopSpeedKmh = u8(raw[9]),
                 throttlePosition = u8(raw[10]),
-                backlightMode = u8(raw[11]) and 0x0F,
+                // Illumination level is the HIGH nibble of byte 11 (official
+                // receivers read it x10 as a percentage); the low nibble is
+                // the ride-mode echo. Ours previously read the low nibble.
+                backlightMode = (u8(raw[11]) shr 4) and 0x0F,
                 ignitionOn = ignOn,
                 averageFuelEconomy = if (ignOffEdge) 0 else base.averageFuelEconomy,
                 instantEconomy = if (ignOffEdge) 0 else base.instantEconomy,
@@ -74,7 +83,10 @@ fun decodeFrame(raw: ByteArray, current: Telemetry): Telemetry? {
             isgBlinkCode = u8(raw[11]),
             turnIndicator = u8(raw[12]),
             connectorStatus = u8(raw[13]),
-            clusterTheme = u8(raw[14]),
+            // Dash theme 0..3 is byte 16 - device-verified 2026-12-07 while
+            // the rider cycled all four themes (byte 16 stepped 0/1/2/3;
+            // byte 14 stayed constant and is not the theme).
+            clusterTheme = u8(raw[16]),
         )
 
         InboundId.ENGINE -> base.copy(
