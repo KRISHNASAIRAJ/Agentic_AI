@@ -185,7 +185,11 @@ successful cloud pull replaces it with the real Meridian fills.
   + `effectiveRemaining`, wired in `MapsNotificationListener` for
   `com.google.android.apps.maps` only). The trip line
   ("6 hr 21 min · 307 km · 4:34 AM ETA" in subText, or the ETA live-update
-  post / RemoteViews texts on newer builds) is merged from every Google post
+  post / RemoteViews texts on newer builds — views rebuilt via
+  `Notification.Builder.recoverBuilder`, inflated + `reapply()`ed in a
+  Maps-package context and read by entry name (`nav_time`) when reflection
+  is hidden-API blocked, plus a scan of all live Google notifications)
+  is merged from every Google post
   before the maneuver guard, decreases between updates by odometer
   travelled, and is sent to the cluster in `0x4E` bytes 6–8.
 
