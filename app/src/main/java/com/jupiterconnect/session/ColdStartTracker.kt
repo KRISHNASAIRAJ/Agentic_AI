@@ -60,6 +60,13 @@ class ColdStartTracker(
     fun getLastRunMs(): Long = lastRunMs
 
     private var completedDay = ""
+    /**
+     * Day whose completion was invalidated this session because the engine
+     * cooled below target again (rider-reported: card showed 100% READY at
+     * 40°C with a 57°C target). The persisted day must not be re-applied
+     * within this session once invalidated.
+     */
+    private var invalidatedDay = ""
 
     /** Restored from local prefs / cloud app-state at startup. */
     fun setCompletedDay(value: String) { completedDay = value }
@@ -89,18 +96,27 @@ class ColdStartTracker(
         // Re-check the persisted day live (see completedDayProvider) so a
         // tracker seeded too early still picks up today's completion.
         val today = todayIst(now)
-        if (completedDay != today) {
+        if (completedDay != today && invalidatedDay != today) {
             val persistedDay = completedDayProvider()
             if (persistedDay.isNotBlank()) completedDay = persistedDay
         }
         if (completedDay == today && today.isNotBlank()) {
-            phase = WarmupPhase.READY
-            cold = false
-            target = TARGET_C
-            ambient = t.intakeTempC
-            startTemp = t.engineTempC
-            lastRunMs = now
-            return snapshot(t, engineOn = true)
+            if (t.engineTempC >= TARGET_C) {
+                // Still hot: today's completion stands (update/restart safe).
+                phase = WarmupPhase.READY
+                cold = false
+                target = TARGET_C
+                ambient = t.intakeTempC
+                startTemp = t.engineTempC
+                lastRunMs = now
+                return snapshot(t, engineOn = true)
+            }
+            // Engine has cooled below target again since completion: the
+            // card must not claim 100% READY. Invalidate today for this
+            // session and fall through to a fresh warm-up from the current
+            // temperature.
+            invalidatedDay = today
+            completedDay = ""
         }
 
         val gap = if (lastRunMs == 0L) null else now - lastRunMs
@@ -128,7 +144,10 @@ class ColdStartTracker(
         // "warm start -> instant READY" shortcut showed ready at 38°C with a
         // 57°C target and sent "READY TO GO" to the cluster prematurely.
         phase = if (startTemp >= target) WarmupPhase.READY else WarmupPhase.STARTING
-        if (phase == WarmupPhase.READY) completedDay = todayIst(now)
+        if (phase == WarmupPhase.READY) {
+            completedDay = todayIst(now)
+            invalidatedDay = ""
+        }
     }
 
     private fun advance(t: Telemetry, now: Long) {
@@ -149,6 +168,7 @@ class ColdStartTracker(
             phase = WarmupPhase.READY
             val today = todayIst(now)
             if (completedDay != today) completedDay = today
+            invalidatedDay = ""
         }
     }
 

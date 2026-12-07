@@ -723,15 +723,23 @@ class ProtocolTest {
         assertEquals(WarmupPhase.READY, done.phase)
         assertTrue(done.completedDay.isNotBlank())
 
-        // Simulated restart later the same day (update/reinstall): the
-        // restored completion day suppresses a fresh cold-start sequence
-        // even though the engine has cooled below target again.
+        // Simulated restart later the same day (update/reinstall) while the
+        // engine is still hot: the restored completion day suppresses a
+        // fresh sequence. But if the engine has cooled below target again,
+        // the card must NOT claim 100% READY (rider-reported at 40°C).
         val restarted = ColdStartTracker { now }
         restarted.setCompletedDay(done.completedDay)
         now += 3_600_000L
-        val later = restarted.update(base.copy(engineTempC = 40))
+        val later = restarted.update(base.copy(engineTempC = 62))
         assertEquals(WarmupPhase.READY, later.phase)
         assertEquals(done.completedDay, later.completedDay)
+
+        val cooled = ColdStartTracker { now }
+        cooled.setCompletedDay(done.completedDay)
+        val fresh = cooled.update(base.copy(engineTempC = 40))
+        assertEquals(WarmupPhase.STARTING, fresh.phase)
+        assertEquals(0, fresh.progress)
+        assertEquals(40, fresh.startTemp)
     }
 
     @Test
@@ -757,9 +765,17 @@ class ProtocolTest {
         )
         // Deliberately NO setCompletedDay() call on the restarted tracker.
         now += 3_600_000L
-        val later = restarted.update(base.copy(engineTempC = 40))
+        val later = restarted.update(base.copy(engineTempC = 62))
         assertEquals(WarmupPhase.READY, later.phase)
         assertEquals(doneDay, later.completedDay)
+        // Cooled below target again: fresh warm-up, not instant READY.
+        val cooled = ColdStartTracker(
+            completedDayProvider = { persistedDay },
+            nowMs = { now },
+        )
+        val fresh = cooled.update(base.copy(engineTempC = 40))
+        assertEquals(WarmupPhase.STARTING, fresh.phase)
+        assertEquals(0, fresh.progress)
         persistedDay = ""
     }
 

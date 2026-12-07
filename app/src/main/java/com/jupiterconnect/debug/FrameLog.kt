@@ -1,5 +1,6 @@
 package com.jupiterconnect.debug
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.os.Build
@@ -51,11 +52,48 @@ object FrameLog {
         appContext = context.applicationContext
     }
 
+    /**
+     * Keep only the newest few captures in Downloads (the rider asked for
+     * the pile of per-connection files to stop accumulating). Called at
+     * session start, before the new file is created.
+     */
+    private fun pruneOldFrameLogs(ctx: Context) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val uri = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                val rel = "${Environment.DIRECTORY_DOWNLOADS}/JupiterConnect"
+                ctx.contentResolver.query(
+                    uri,
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND " +
+                        "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+                    arrayOf(rel, "jupiter_frames_%.txt"),
+                    "${MediaStore.MediaColumns.DATE_ADDED} DESC",
+                )?.use { c ->
+                    var kept = 0
+                    while (c.moveToNext()) {
+                        if (kept++ < 2) continue
+                        ctx.contentResolver.delete(
+                            ContentUris.withAppendedId(uri, c.getLong(0)), null, null)
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "JupiterConnect")
+                dir.listFiles { f -> f.name.startsWith("jupiter_frames_") }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.drop(2)
+                    ?.forEach { it.delete() }
+            }
+        }
+    }
+
     /** Start a new per-connection capture in Downloads/JupiterConnect. */
     fun startSession(address: String = "") {
         synchronized(lock) {
             closeWriter()
             val ctx = appContext ?: return
+            pruneOldFrameLogs(ctx)
             val name = "jupiter_frames_${fileStamp.format(Date())}.txt"
             val out = try {
                 openDownload(ctx, name)

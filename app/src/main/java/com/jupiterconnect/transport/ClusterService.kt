@@ -2578,12 +2578,21 @@ class ClusterService : Service() {
                 return@launch
             }
             val (wa, fb, ig) = ClusterRepository.socialCounts.value
-            write(buildSocialCounts(wa, fb, ig, byte))
-            delay(1_200L)
+            // Single send only: repeated 0x9C frames pop the dash's social
+            // bar each time (rider-reported). One frame latches the value.
             write(buildSocialCounts(wa, fb, ig, byte))
             lastCarbonSentByte = byte
+            // Literal-kg readout on text row 1: probe-verified the Carbon
+            // card itself renders grams only (25000 wide value capped at
+            // "999g", no kg conversion), so the rider-requested "25 KG"
+            // text goes on the message row once at connect - unless a call,
+            // message or warm-up notice currently owns that row.
+            val kgText = "CO2 SAVED $byte KG"
+            if (phoneEventJob?.isActive != true && warmupNoticeJob?.isActive != true) {
+                write(buildMessageRow(kgText))
+            }
             FrameLog.note(
-                "CARBON -> cluster byte10=$byte (kg=${"%.1f".format(RideStore.carbonSavedKg)})")
+                "CARBON -> cluster byte10=$byte (kg=${"%.1f".format(RideStore.carbonSavedKg)}), text='$kgText'")
         }
     }
 
@@ -3283,18 +3292,13 @@ class ClusterService : Service() {
                     weatherRefreshJob = scope.launch { refreshWeatherNow() }
                 }
                 acquireWakeLock()
-                // Carbon figure changed mid-ride (odometer/ISS/economy moved
-                // the rounded kg): re-latch it on the dash straight away
-                // instead of waiting for the next connect or notification.
-                val carbonNow = carbonClusterByte()
-                if (carbonNow > 0 && carbonNow != lastCarbonSentByte) {
-                    val (waNow, fbNow, igNow) = ClusterRepository.socialCounts.value
-                    write(buildSocialCounts(waNow, fbNow, igNow, carbonNow))
-                    lastCarbonSentByte = carbonNow
-                    FrameLog.note(
-                        "CARBON -> cluster byte10=$carbonNow " +
-                            "(kg=${"%.1f".format(RideStore.carbonSavedKg)}, mid-ride update)")
-                }
+                // NOTE: no mid-ride carbon re-sends here. Every 0x9C frame
+                // pops the dash's social/missed-call bar, and the kg figure
+                // (derived from the live economy byte) flips back and forth
+                // while riding - re-sending on each flip made the social bar
+                // pop continuously (rider-reported). The dash latches the
+                // connect-time value; official TVS Connect likewise sends
+                // carbon only on connect / voice ask, never cyclically.
                 // Real phone values stop the cluster flipping between
                 // "full signal / full battery" and "no signal / low battery"
                 // every time our keepalive arrived with zeros.

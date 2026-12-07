@@ -33,6 +33,40 @@ object CarbonLog {
 
     fun init(context: Context) {
         appContext = context.applicationContext
+        pruneDuplicateLogs(context.applicationContext)
+    }
+
+    /**
+     * Older builds queried MediaStore by display name only, so every append
+     * created a new "jupiter_carbon_log (n).txt". Delete those duplicates,
+     * keeping the canonical file.
+     */
+    private fun pruneDuplicateLogs(ctx: Context) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val uri = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                ctx.contentResolver.query(
+                    uri,
+                    arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
+                    "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? AND " +
+                        "${MediaStore.MediaColumns.DISPLAY_NAME} != ?",
+                    arrayOf("jupiter_carbon_log%.txt", FILE),
+                    null,
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        ctx.contentResolver.delete(
+                            android.content.ContentUris.withAppendedId(uri, c.getLong(0)),
+                            null, null)
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "JupiterConnect")
+                dir.listFiles { f ->
+                    f.name.startsWith("jupiter_carbon_log") && f.name != FILE
+                }?.forEach { it.delete() }
+            }
+        }
     }
 
     /**
@@ -68,8 +102,9 @@ object CarbonLog {
             val uri = resolver.query(
                 MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                 arrayOf(MediaStore.MediaColumns._ID),
-                "${MediaStore.MediaColumns.DISPLAY_NAME}=?",
-                arrayOf(FILE),
+                "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND " +
+                    "${MediaStore.MediaColumns.RELATIVE_PATH}=?",
+                arrayOf(FILE, "${Environment.DIRECTORY_DOWNLOADS}/JupiterConnect"),
                 null,
             )?.use { c ->
                 if (c.moveToFirst()) {
