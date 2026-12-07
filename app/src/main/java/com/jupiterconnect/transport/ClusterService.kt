@@ -300,6 +300,9 @@ object ClusterRepository {
     /** Fire one alert now, for the "Test" button in Settings. */
     fun testSpeedAlert() = service?.testSpeedAlert()
 
+    /** Show the carbon figure on the dash text row now (Carbon card tap). */
+    fun showCarbonOnDash() = service?.showCarbonOnDash()
+
     /** When overspeed settings were last changed on THIS device (0 = never). */
     fun speedAlertLocalAt(): Long = prefs?.getLong(KEY_SPEED_ALERT_AT, 0L) ?: 0L
 
@@ -2593,6 +2596,28 @@ class ClusterService : Service() {
             }
             FrameLog.note(
                 "CARBON -> cluster byte10=$byte (kg=${"%.1f".format(RideStore.carbonSavedKg)}), text='$kgText'")
+        }
+    }
+
+    /**
+     * On-demand carbon display (Carbon card tap): the Carbon card itself
+     * cannot be forced (no screen-select ID exists for it - verified live),
+     * so the literal-kg text goes on text row 1 immediately, plus the
+     * latched card byte refresh. Single frames only (each 0x9C pops the
+     * dash social bar).
+     */
+    fun showCarbonOnDash() {
+        scope.launch {
+            val byte = carbonClusterByte()
+            if (byte == 0) {
+                FrameLog.note("CARBON on-demand skip: no estimate yet")
+                return@launch
+            }
+            val (wa, fb, ig) = ClusterRepository.socialCounts.value
+            write(buildSocialCounts(wa, fb, ig, byte))
+            lastCarbonSentByte = byte
+            write(buildMessageRow("CO2 SAVED $byte KG"))
+            FrameLog.note("CARBON on-demand -> dash text 'CO2 SAVED $byte KG'")
         }
     }
 
