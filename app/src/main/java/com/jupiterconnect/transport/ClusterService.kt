@@ -300,9 +300,6 @@ object ClusterRepository {
     /** Fire one alert now, for the "Test" button in Settings. */
     fun testSpeedAlert() = service?.testSpeedAlert()
 
-    /** Show the carbon figure on the dash text row now (Carbon card tap). */
-    fun showCarbonOnDash() = service?.showCarbonOnDash()
-
     /** When overspeed settings were last changed on THIS device (0 = never). */
     fun speedAlertLocalAt(): Long = prefs?.getLong(KEY_SPEED_ALERT_AT, 0L) ?: 0L
 
@@ -2555,6 +2552,10 @@ class ClusterService : Service() {
      * The dash renders the byte raw with a "g" suffix, so the only scale
      * that fits a lifetime total in one byte - and matches the figure the
      * app shows - is whole kilograms: our estimate rounded, capped 255.
+     * Rider decision (2026-12-08): send the kg number as-is and read the
+     * dash's "25g" as 25 kg. Do NOT convert to grams (25000 was capped at
+     * the dash's "999g" in probes). The value is sent automatically at
+     * connect only - there is no tap-to-show action in the app.
      * A zero estimate (no ride/cloud data yet) never overwrites the last
      * real value sent.
      */
@@ -2591,33 +2592,6 @@ class ClusterService : Service() {
             // page, cannot be forced) shows the latched byte when viewed.
             FrameLog.note(
                 "CARBON -> cluster byte10=$byte (kg=${"%.1f".format(RideStore.carbonSavedKg)})")
-        }
-    }
-
-    /**
-     * Carbon card tap: silently refresh the latched Carbon-card byte.
-     * The card itself cannot be forced (no screen-select ID exists for
-     * it - verified live with IDs 122-127) and its unit is fixed "g" in
-     * firmware (wide 25000 probe capped at 999g), so no text-row display
-     * is attempted - the 0x4C+0x53 pair renders as an unwanted SMS
-     * envelope card. Single 0x9C frame only (each pops the social bar).
-     */
-    @Volatile private var lastCarbonTapMs = 0L
-
-    fun showCarbonOnDash() {
-        val now = System.currentTimeMillis()
-        if (now - lastCarbonTapMs < 2_000L) return
-        lastCarbonTapMs = now
-        scope.launch {
-            val byte = carbonClusterByte()
-            if (byte == 0) {
-                FrameLog.note("CARBON on-demand skip: no estimate yet")
-                return@launch
-            }
-            val (wa, fb, ig) = ClusterRepository.socialCounts.value
-            write(buildSocialCounts(wa, fb, ig, byte))
-            lastCarbonSentByte = byte
-            FrameLog.note("CARBON refresh -> cluster byte10=$byte")
         }
     }
 

@@ -1056,16 +1056,11 @@ fun RidesScreenV2(
         }
         Spacer(Modifier.height(10.dp))
         // Compact estimate with no explanation copy; uses cloud odo when the
-        // bike has not been linked today. Tap shows it on the dash text row
-        // (the Carbon card itself cannot be forced - dash-menu page only).
-        RedCard(modifier = Modifier.clickable {
-            ClusterRepository.showCarbonOnDash()
-        }) {
+        // bike has not been linked today.
+        RedCard {
             Text("CARBON ESTIMATE  ${"%.1f".format(RideStore.carbonSavedKg)} kg",
                 fontSize = 13.sp, fontWeight = FontWeight.Medium,
                 color = JupiterColors.OnSurface)
-            Text("Tap to show on cluster",
-                fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
         }
         // Eco Saver is logged from the cluster's own Eco/Power telemetry and
         // backed up with the other metrics; there is no BLE frame to decode.
