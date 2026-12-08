@@ -61,6 +61,7 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Notifications
@@ -143,7 +144,7 @@ private val MoreChipBg = Color(0xFF1C1C22)
 
 private enum class MoreRoute {
     Main, ClusterDisplay, Notifications, Overspeed, Greeting,
-    ServiceIssues, Permissions, CloudSync,
+    ServiceIssues, Permissions, CloudSync, Manual,
 }
 
 /**
@@ -250,6 +251,10 @@ fun MoreScreenV2(
                 MoreRoute.CloudSync -> MoreSubScreen(
                     "CLOUD SYNC", "Cloud sync", { route = MoreRoute.Main }) {
                     CloudSyncSubScreen(onSync, email)
+                }
+                MoreRoute.Manual -> MoreSubScreen(
+                    "USER MANUAL", "Manual", { route = MoreRoute.Main }) {
+                    ManualScreen()
                 }
             }
         }
@@ -888,6 +893,11 @@ private fun SettingsListCard(
         SettingsRow(
             Icons.Rounded.CloudSync, "Cloud sync", cloudSubtitle, null,
         ) { onRoute(MoreRoute.CloudSync) }
+        SettingsDivider()
+        SettingsRow(
+            Icons.Rounded.MenuBook, "User manual",
+            "Setup, every feature, troubleshooting and the technology", null,
+        ) { onRoute(MoreRoute.Manual) }
     }
 }
 
