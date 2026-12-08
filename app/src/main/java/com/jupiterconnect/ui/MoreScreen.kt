@@ -1,5 +1,6 @@
 package com.jupiterconnect.ui
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -1421,6 +1422,15 @@ private fun PermissionsSubScreen(
         (batteryContext.getSystemService(Context.POWER_SERVICE) as? PowerManager)
             ?.isIgnoringBatteryOptimizations(batteryContext.packageName) == true
     }
+    // Android's own app-standby kill switch. OxygenOS can also revert the
+    // battery/setting toggles after an OS update, so this is re-read every
+    // time this screen composes rather than cached at first launch.
+    val bgRestricted = remember {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            (batteryContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
+                ?.isBackgroundRestricted == true
+        } else false
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         MoreCard(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1526,6 +1536,64 @@ private fun PermissionsSubScreen(
                         Text("Fix", fontSize = 12.sp, fontWeight = FontWeight.Medium,
                             color = MoreRed, maxLines = 1)
                     }
+                }
+            }
+        }
+        if (bgRestricted) {
+            MoreCard(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape).background(MoreRedTint),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Warning, "Background restricted",
+                            Modifier.size(17.dp), MoreRed)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("App is background-restricted", fontSize = 14.sp,
+                            color = Color.White, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                        Text("Android can freeze the cluster link with the screen off",
+                            fontSize = 12.sp, color = MoreGrey, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis)
+                    }
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(50.dp))
+                            .border(1.dp, MoreRed, RoundedCornerShape(50.dp))
+                            .clickable {
+                                runCatching {
+                                    batteryContext.startActivity(
+                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                            .setData(Uri.parse("package:${batteryContext.packageName}")))
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("Fix", fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                            color = MoreRed, maxLines = 1)
+                    }
+                }
+            }
+        }
+        if (!ignoringBattery || bgRestricted) {
+            // Steps no app can toggle for itself on OxygenOS. OS updates are
+            // known to silently revert them, so re-check after every update.
+            MoreCard(Modifier.fillMaxWidth()) {
+                Column {
+                    Text("OnePlus / OxygenOS checklist", fontSize = 14.sp, color = Color.White,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "1. Battery > App battery management > Jupiter Connect: " +
+                            "Allow background activity on, Auto-launch on.\n" +
+                            "2. Turn off \"Pause app activity if unused\" for the app.\n" +
+                            "3. Lock Jupiter Connect in the recent-apps list.\n" +
+                            "4. Recheck all three after an OxygenOS update - " +
+                            "updates silently revert them.",
+                        fontSize = 12.sp, color = MoreGrey)
                 }
             }
         }

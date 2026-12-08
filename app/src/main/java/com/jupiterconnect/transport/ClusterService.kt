@@ -1,5 +1,6 @@
 package com.jupiterconnect.transport
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -769,6 +770,14 @@ class ClusterService : Service() {
     private var bondWaiter: BroadcastReceiver? = null
     private var reconnectAttempts = 0
     private var writeFailures = 0
+    // True while [gatt] is a pending autoConnect: the controller is scanning
+    // for the cluster and will deliver STATE_CONNECTED when it reappears.
+    // No app-side watchdog or wake lock applies in this state (see
+    // ReconnectPolicy) - only the long recycle watchdog below.
+    @Volatile private var autoPending = false
+    private var autoWatchdog: Job? = null
+    /** Last RSSI read on the live link (dBm); 0 = never read this session. */
+    @Volatile private var lastRssiDbm = 0
     /** Set by an explicit disconnect so the auto-retry never fights the user. */
     @Volatile private var manualDisconnect = false
     private var disconnectedAtMs = 0L
@@ -871,12 +880,39 @@ class ClusterService : Service() {
             bluetoothReceiverRegistered = true
         }
         registerNetworkCallback()
+        logLinkEnvironment()
         // Foreground promotion happens in onStartCommand, only when this start
         // was requested as a foreground service (driving mode on). Calling
         // stopForeground here when we were started with a plain startService()
         // used to kill the app as soon as Bluetooth was off.
         // Keep rides, fuel logs and app state synced even with no bike linked.
         startRideSync()
+    }
+
+    /**
+     * One line per service start describing the conditions that silently
+     * kill BLE on this phone: battery optimisation, background restriction
+     * (both can reset after an OS/app update on OxygenOS), bond state and
+     * driving mode. Read alongside the LINK DOWN line of any mystery drop.
+     */
+    private fun logLinkEnvironment() {
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val ignoringBattery = pm?.isIgnoringBatteryOptimizations(packageName) == true
+            val bgRestricted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                (getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
+                    ?.isBackgroundRestricted == true
+            } else false
+            val bonded = lastAddress?.let { addr ->
+                runCatching {
+                    adapter?.getRemoteDevice(addr)?.bondState == BluetoothDevice.BOND_BONDED
+                }.getOrDefault(false)
+            } == true
+            FrameLog.note(
+                "LINK ENV batteryOptIgnored=$ignoringBattery bgRestricted=$bgRestricted " +
+                    "bonded=$bonded driving=${ClusterRepository.drivingMode.value} " +
+                    "btOn=${adapter?.isEnabled == true}")
+        }
     }
 
     /** Foreground only while driving mode is on AND Bluetooth is powered. */
@@ -1229,7 +1265,19 @@ class ClusterService : Service() {
             .apply()
         reconnectJob?.cancel()
         reconnectJob = null
+        cancelAutoWatchdog()
         reconnectAttempts = 0
+        // A pending auto connect (or any unestablished attempt) must be torn
+        // down first: attemptConnect would otherwise bail on gatt != null
+        // and the rider's tap would do nothing while the controller waits.
+        if (gatt != null && !connectionEstablished) {
+            val pending = gatt
+            gatt = null
+            autoPending = false
+            writeChar = null
+            closeGattSafely(pending, disconnectFirst = true)
+            FrameLog.note("CONNECT tap - dropped pending attempt for a direct try")
+        }
         attemptConnect(target)
     }
 
@@ -1247,8 +1295,12 @@ class ClusterService : Service() {
             .apply()
     }
 
-    /** Low-level connect used by both user taps and the retry loop. */
-    private fun attemptConnect(address: String) {
+    /**
+     * Low-level connect used by user taps (direct) and the retry loop.
+     * [auto] requests a pending autoConnect: the controller scans for the
+     * cluster with no timeout and connects when it reappears.
+     */
+    private fun attemptConnect(address: String, auto: Boolean = false) {
         // The bike icon is the only permission to touch BLE. Auto or manual
         // connects are both refused while it is off.
         if (!ClusterRepository.drivingMode.value) {
@@ -1283,12 +1335,12 @@ class ClusterService : Service() {
             connectWhenBonded(device, address)
             return
         }
-        doConnect(device, address)
+        doConnect(device, address, auto)
     }
 
-    private fun doConnect(device: BluetoothDevice, address: String) {
+    private fun doConnect(device: BluetoothDevice, address: String, auto: Boolean = false) {
         if (gatt != null) return
-        FrameLog.note("CONNECT GATT $address")
+        FrameLog.note("CONNECT GATT $address mode=${if (auto) "auto" else "direct"}")
         Log.i(TAG, "connectGatt -> $address")
         // On redial attempts, clear the framework's cached GATT table first:
         // after repeated drops the stack can wedge on a stale cache and
@@ -1300,13 +1352,13 @@ class ClusterService : Service() {
             }.onFailure { FrameLog.note("GATT cache refresh skipped: ${it.message}") }
         }
         val newGatt = try {
-            device.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            device.connectGatt(this, auto, gattCallback, BluetoothDevice.TRANSPORT_LE)
         } catch (e: Exception) {
             // A throw here (permission revoked mid-flight, stack busy)
             // previously escaped into the reconnect coroutine and silently
             // ended all retrying.
             FrameLog.note("CONNECT GATT threw for $address: ${e.message} - retrying")
-            scheduleReconnect()
+            if (auto) scheduleAutoRetry(address) else scheduleReconnect()
             return
         }
         if (newGatt == null) {
@@ -1314,11 +1366,65 @@ class ClusterService : Service() {
             // would bail on gatt==null without scheduling anything, leaving
             // the link dead until the user intervened. Retry via backoff.
             FrameLog.note("CONNECT GATT returned null for $address - retrying")
-            scheduleReconnect()
+            if (auto) scheduleAutoRetry(address) else scheduleReconnect()
             return
         }
         gatt = newGatt
-        armConnectWatchdog()
+        autoPending = auto
+        // A pending auto connect has no app-side deadline: the controller
+        // keeps scanning (screen off included) until the cluster appears.
+        // Only a long recycle watchdog guards a wedged stack. A direct
+        // attempt keeps the 35 s stall watchdog.
+        if (auto) armAutoWatchdog() else armConnectWatchdog()
+    }
+
+    private fun cancelAutoWatchdog() {
+        autoWatchdog?.cancel()
+        autoWatchdog = null
+    }
+
+    /**
+     * An auto connect that could not even be started (stack busy, permission
+     * revoked mid-flight) must not re-enter scheduleReconnect synchronously -
+     * that would spin connectGatt in a hot loop. Wait, then re-pend.
+     */
+    private fun scheduleAutoRetry(address: String) {
+        if (manualDisconnect || reconnectJob?.isActive == true) return
+        FrameLog.note("AUTO RETRY in ${AUTO_RETRY_DELAY_MS / 1000}s")
+        reconnectJob = scope.launch {
+            delay(AUTO_RETRY_DELAY_MS)
+            reconnectJob = null
+            if (manualDisconnect || !ClusterRepository.drivingMode.value || gatt != null) {
+                return@launch
+            }
+            if (adapter?.isEnabled != true) return@launch
+            attemptConnect(address, auto = true)
+        }
+    }
+
+    /**
+     * A pending auto connect that never links up in ~10 minutes is recycled
+     * (close + fresh pending auto connect) so a wedged GATT client cannot
+     * sit deaf forever. It deliberately does NOT fall back to direct
+     * attempts - the controller scan is the whole point of this state.
+     */
+    private fun armAutoWatchdog() {
+        cancelAutoWatchdog()
+        autoWatchdog = scope.launch {
+            delay(ReconnectPolicy.AUTO_RECYCLE_MS)
+            if (!autoPending || connectionEstablished || gatt == null) return@launch
+            val address = lastAddress
+            FrameLog.note("AUTO CONNECT recycle after ${ReconnectPolicy.AUTO_RECYCLE_MS / 1000}s - re-pending")
+            val stale = gatt
+            gatt = null
+            autoPending = false
+            writeChar = null
+            closeGattSafely(stale, disconnectFirst = true)
+            if (address != null && !manualDisconnect &&
+                ClusterRepository.drivingMode.value) {
+                attemptConnect(address, auto = true)
+            }
+        }
     }
 
     /** Wait for the pairing broadcast, with a hard timeout so we never stall. */
@@ -1415,6 +1521,8 @@ class ClusterService : Service() {
         closeGattSafely(g, disconnectFirst = true)
         connectWatchdog?.cancel()
         connectWatchdog = null
+        cancelAutoWatchdog()
+        autoPending = false
         keepaliveJob?.cancel()
         keepaliveJob = null
         weatherRefreshJob?.cancel()
@@ -1433,14 +1541,24 @@ class ClusterService : Service() {
     }
 
     /**
-     * Retry a lost link with capped exponential backoff. A failed attempt
-     * (status 147) and a real drop (status 8) both land here, but a manual
-     * disconnect or Bluetooth-off never does - no endless retry loop.
+     * Recover a lost link. A failed attempt (status 147) and a real drop
+     * (status 8) both land here, but a manual disconnect or Bluetooth-off
+     * never does - no endless retry loop.
+     *
+     * Hybrid strategy (see [ReconnectPolicy]): the first two retries are
+     * quick direct connects (they cover the common transient fade in
+     * seconds); after that a single pending autoConnect is handed to the
+     * Bluetooth controller, which scans with the screen off and reconnects
+     * the instant the cluster reappears - no wake lock, no coroutine timer
+     * for Doze to freeze, no 30 s timeout burning radio while parked.
      */
     private fun scheduleReconnect() {
         val address = lastAddress ?: return
         if (!ClusterRepository.drivingMode.value) return
         if (manualDisconnect || reconnectJob?.isActive == true) return
+        // Already waiting on the controller: a second pending attempt (or a
+        // timer racing it) would only fight the live one.
+        if (autoPending && gatt != null && !connectionEstablished) return
         val adapter = adapter
         if (adapter == null || !adapter.isEnabled) {
             ClusterRepository.telemetry.value = ClusterRepository.telemetry.value.copy(
@@ -1453,20 +1571,35 @@ class ClusterService : Service() {
         if (gatt != null && !connectionEstablished) {
             val stale = gatt
             gatt = null
+            autoPending = false
             writeChar = null
             closeGattSafely(stale, disconnectFirst = true)
             FrameLog.note("Dropped stale unconnected GATT before redial")
         }
         connectWatchdog?.cancel()
         connectWatchdog = null
-        // Keep the CPU awake across the backoff. Without this, a screen-off
-        // Doze freeze pauses the coroutine delay and the bike is only redialled
-        // after the user opens the app again.
-        acquireWakeLock()
-        val idx = reconnectAttempts.coerceIn(0, RECONNECT_DELAYS.lastIndex)
-        val delayMs = RECONNECT_DELAYS[idx]
+        cancelAutoWatchdog()
+        val attempt = reconnectAttempts
         reconnectAttempts++
-        FrameLog.note("RECONNECT in ${delayMs / 1000}s (attempt $reconnectAttempts)")
+        val delayMs = ReconnectPolicy.directDelayMs(attempt)
+        if (delayMs == null) {
+            // AUTO: hand the search to the controller. Release the wake lock
+            // (the controller scan runs screen-off without it) and keep the
+            // foreground service + notification alive so the process - and
+            // its GATT client registration - stay put while waiting.
+            releaseWakeLock()
+            FrameLog.note("RECONNECT mode=auto attempt=$reconnectAttempts (waiting for cluster)")
+            ClusterRepository.telemetry.value = ClusterRepository.telemetry.value.copy(
+                error = "Waiting for cluster - out of range or bike off")
+            updateNotification()
+            attemptConnect(address, auto = true)
+            return
+        }
+        // DIRECT retries: keep the CPU awake across the short delay. Without
+        // this, a screen-off Doze freeze pauses the coroutine delay and the
+        // bike is only redialled after the user opens the app again.
+        acquireWakeLock()
+        FrameLog.note("RECONNECT mode=direct in ${delayMs / 1000}s (attempt $reconnectAttempts)")
         reconnectJob = scope.launch {
             delay(delayMs)
             reconnectJob = null
@@ -2811,6 +2944,8 @@ class ClusterService : Service() {
         if (!fromDestroy) linkPrefs.edit().putBoolean(KEY_USER_DISCONNECTED, true).apply()
         connectWatchdog?.cancel()
         connectWatchdog = null
+        cancelAutoWatchdog()
+        autoPending = false
         reconnectJob?.cancel()
         reconnectJob = null
         reconnectAttempts = 0
@@ -2923,7 +3058,13 @@ class ClusterService : Service() {
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     Log.i(TAG, "GATT connected, status=$status - requesting MTU")
-                    FrameLog.note("LINK UP status=$status addr=${g.device.address}")
+                    val wasAuto = autoPending
+                    autoPending = false
+                    cancelAutoWatchdog()
+                    lastRssiDbm = 0
+                    FrameLog.note(
+                        "LINK UP status=$status mode=${if (wasAuto) "auto" else "direct"} " +
+                            "addr=${g.device.address}")
                     // Mirror the connected bike to a durable app-private file as
                     // well as SharedPreferences, with its human-readable name.
                     DeviceMemory.save(applicationContext, g.device.address, g.device.name)
@@ -2978,7 +3119,11 @@ class ClusterService : Service() {
                     val lastFrameAgeS = if (lastFrameAtMs > 0) (nowMs - lastFrameAtMs) / 1000L else -1L
                     FrameLog.note(
                         "LINK DOWN status=$status established=$wasEstablished " +
-                            "uptime=${uptimeS}s lastFrameAge=${lastFrameAgeS}s")
+                            "uptime=${uptimeS}s lastFrameAge=${lastFrameAgeS}s " +
+                            "rssi=${if (lastRssiDbm != 0) "$lastRssiDbm" else "?"}dBm " +
+                            "mode=${if (autoPending) "auto-pending" else "direct"}")
+                    autoPending = false
+                    cancelAutoWatchdog()
                     connectedAtMs = 0L
                     connectionEstablished = false
                     if (wasEstablished) {
@@ -3052,6 +3197,13 @@ class ClusterService : Service() {
                 FrameLog.note("MTU status=$status mtu=$mtu - discovering anyway")
             }
             startDiscovery(g)
+        }
+
+        @Deprecated("Still delivered on all API levels; kept for the RSSI trend log")
+        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
+            if (g !== gatt || status != BluetoothGatt.GATT_SUCCESS) return
+            lastRssiDbm = rssi
+            FrameLog.note("RSSI $rssi dBm")
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
@@ -3225,19 +3377,23 @@ class ClusterService : Service() {
         if (ClusterRepository.highSpeedAlert.value) ClusterRepository.highSpeedAlertSpeed.value else 0
 
     /** One keepalive with the current phone values and saved speed-alert limit. */
-    private suspend fun writeKeepalive() {
-        write(buildKeepalive(
+    private suspend fun writeKeepalive(): Boolean = write(buildKeepalive(
             batteryPct = phoneBatteryPct(),
             signalBars = phoneSignalBars(),
             missedCalls = currentMissedCalls(),
             ambientTempC = clusterAmbientTempC(),
             overspeedLimitKm = currentOverspeedLimit(),
         ))
-    }
 
     /** Push a changed speed-alert setting to the dash without waiting 2 s. */
     fun refreshClusterSettings() {
         scope.launch { writeKeepalive() }
+    }
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun readRssiQuietly() {
+        runCatching { gatt?.readRemoteRssi() }
     }
 
     private fun startKeepalive() {
@@ -3245,6 +3401,7 @@ class ClusterService : Service() {
         keepaliveJob = scope.launch {
             var rebindTicks = 0
             var keepaliveErrors = 0
+            var consecutiveTxFailures = 0
             while (isActive) {
               try {
                 // Periodic listener rebind: OxygenOS silently unbinds the
@@ -3301,7 +3458,27 @@ class ClusterService : Service() {
                 // Real phone values stop the cluster flipping between
                 // "full signal / full battery" and "no signal / low battery"
                 // every time our keepalive arrived with zeros.
-                writeKeepalive()
+                if (writeKeepalive()) {
+                    consecutiveTxFailures = 0
+                } else {
+                    consecutiveTxFailures++
+                }
+                // Half-dead link: RX frames may still arrive while every TX
+                // write is rejected (no-response writes fail silently).
+                // ~16 s of straight TX failures means the dash is hearing
+                // nothing - force the same clean redial as a stale RX link.
+                if (ReconnectPolicy.txDead(consecutiveTxFailures)) {
+                    FrameLog.note(
+                        "TX DEAD x$consecutiveTxFailures - forcing reconnect")
+                    recoverStalledConnect()
+                    break
+                }
+                // Signal strength once a minute: a fading RSSI trend in
+                // FrameLog is the difference between "walked away" and a
+                // mystery drop, and it lands in the LINK DOWN line too.
+                if (rebindTicks % 30 == 0) {
+                    readRssiQuietly()
+                }
                 delay(2000)
               } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -4169,10 +4346,17 @@ class ClusterService : Service() {
         }
     }
 
-    private suspend fun write(bytes: ByteArray) = writeLock.withLock {
+    /**
+     * Write one frame. Returns false only when a live link rejected the
+     * write twice in a row; with no link up it returns true (nothing to
+     * escalate - the reconnect loop owns that case). The keepalive loop
+     * counts consecutive falses: a link that still delivers RX frames but
+     * rejects every TX write is half-dead, and only this signal sees it.
+     */
+    private suspend fun write(bytes: ByteArray): Boolean = writeLock.withLock {
         val g = gatt
         val ch = writeChar
-        if (g == null || ch == null) return@withLock
+        if (g == null || ch == null) return@withLock true
         // Pacing: bursts (call frames every 500 ms, traffic screens, photo
         // chunks) can overflow the stack's write queue, whose rejections were
         // previously dropped silently. Keep >=25 ms between ATT writes.
@@ -4201,18 +4385,17 @@ class ClusterService : Service() {
             false
         }
         lastWriteAtMs = System.currentTimeMillis()
-        if (!attempt()) {
-            // One paced retry: transient stack back-pressure is common when
-            // keepalive/nav/call writes collide.
-            delay(60L)
-            lastWriteAtMs = System.currentTimeMillis()
-            if (!attempt()) {
-                writeFailures++
-                if (writeFailures % 5 == 0) {
-                    FrameLog.note("TX failures=$writeFailures")
-                }
-            }
+        if (attempt()) return@withLock true
+        // One paced retry: transient stack back-pressure is common when
+        // keepalive/nav/call writes collide.
+        delay(60L)
+        lastWriteAtMs = System.currentTimeMillis()
+        if (attempt()) return@withLock true
+        writeFailures++
+        if (writeFailures % 5 == 0) {
+            FrameLog.note("TX failures=$writeFailures")
         }
+        false
     }
 
     private fun createChannel() {
@@ -4391,10 +4574,10 @@ class ClusterService : Service() {
         // Android 15+: a direct connect attempt timed out (never connected).
         private const val GATT_CONNECTION_TIMEOUT = 147
         private const val GATT_CONN_TERMINATE_PEER_USER = 19
-        /** Backoff for auto-reconnect: 5s, 10s, 20s, then 30s between tries. */
-        private val RECONNECT_DELAYS = longArrayOf(5_000L, 10_000L, 20_000L, 30_000L)
         /** A direct connect with no callback for this long is stuck, not slow. */
         private const val CONNECT_WATCHDOG_MS = 35_000L
+        /** Pause before re-pending an auto connect that failed to start. */
+        private const val AUTO_RETRY_DELAY_MS = 10_000L
         private const val KEY_LINK_ADDRESS = "address"
         private const val KEY_USER_DISCONNECTED = "user_disconnected"
         /** TVS Connect lists the Jupiter cluster as `TVS BT...` / `TVSBT...`.
