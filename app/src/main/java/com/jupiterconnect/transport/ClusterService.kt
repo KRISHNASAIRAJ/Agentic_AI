@@ -827,6 +827,12 @@ class ClusterService : Service() {
     private val linkPrefs by lazy { getSharedPreferences("jupiter_device", MODE_PRIVATE) }
     private var speedAlertActive = false
     private var lastSpeedAlertMs = 0L
+    // The dash latches the first text it gets on a row and ignores identical
+    // rewrites, so after another card (call, message, speed alert) wrote the
+    // navigation row the bridge must blank it once before the nav text again.
+    @Volatile private var navRowDirty = true
+    // True only during the short over-speed alert burst that owns the dash.
+    @Volatile private var speedAlertBurst = false
     private var lastNotificationKey = ""
     /** True only after a successful startForeground(), so we never stop one we never started. */
     @Volatile private var foregroundActive = false
@@ -1680,15 +1686,24 @@ class ClusterService : Service() {
         speedAlertJob?.cancel()
         val frame = ClusterControlFrames.buildHighSpeedAlertFrame()
         speedAlertJob = scope.launch {
-            // Repeat while latched: the navigation bridge rewrites the text
-            // row every 1.5 s, so a one-shot burst is overwritten before the
-            // rider can read it while navigating. The bridge also yields
-            // the row while speedAlertActive (see startNavigationBridge).
-            while (isActive && speedAlertActive) {
-                write(frame)
-                delay(700L)
+            // The dash renders the alert card only while the navigation bridge
+            // is not re-asserting the nav screen, so the alert owns the dash for
+            // a short burst and the bridge resumes immediately afterwards.
+            speedAlertBurst = true
+            navRowDirty = true
+            val me = coroutineContext[Job]
+            try {
+                repeat(5) {
+                    write(frame)
+                    delay(700L)
+                }
+            } finally {
+                speedAlertBurst = false
+                if (speedAlertJob === me) speedAlertJob = null
+                // Release the latched alert row so navigation renders again.
+                // Runs even when the burst is cancelled (limit changed/off).
+                withContext(NonCancellable) { write(buildNavText("")) }
             }
-            speedAlertJob = null
         }
         FrameLog.note("SPEED ALERT $speed >= $limit -> cluster HIGH SPEED ALERT frame")
         FeatureVerification.log("Speed alert", Status.APPLIED,
@@ -1700,6 +1715,8 @@ class ClusterService : Service() {
         speedAlertActive = false
         speedAlertJob?.cancel()
         speedAlertJob = null
+        // The row may still hold the alert text - let the bridge release it.
+        navRowDirty = true
         runCatching {
             getSystemService(NotificationManager::class.java)?.cancel(NOTIF_SPEED_ALERT)
         }
@@ -2271,65 +2288,79 @@ class ClusterService : Service() {
             FrameLog.note("PHONE EVENT suppressed by DND: '$text'")
             return
         }
+        // The dash latches this card's rows; the nav bridge must blank-release
+        // the navigation row once the card is gone.
+        navRowDirty = true
         // The warm-up notice yields to the active phone card via phoneEventJob
         // instead of being cancelled, so it resumes automatically afterwards.
         phoneEventJob?.cancel()
         phoneEventJob = scope.launch {
-            if (isCall) {
-                // Missed calls are read from the call log into 0x4A byte 10,
-                // not derived from caller cards. Keep the log entry for debugging.
-                FrameLog.note("CALL trigger '$text' - missedCalls=${currentMissedCalls()}")
-            }
-            val pages = if (isCall) listOf(text)
-                else com.jupiterconnect.nav.PhoneEventFormat.pages(text)
-            val started = System.currentTimeMillis()
-            // Keep every 17-byte page on screen long enough; no message content
-            // is dropped just because a notification is long.
-            val messageHoldMs = maxOf(holdMs, pages.size * 1_200L)
-            val until = started + if (isCall) holdMs else messageHoldMs
-            if (isCall) {
-                // TVS Connect's Jupiter branch writes one 20-byte frame. The
-                // legacy 21-byte sub-ID sequence is kept behind a debug flag
-                // for A/B testing against the dash.
-                val packets = if (ClusterRepository.legacyCallerPackets.value) {
-                    buildCallerPackets(text, contactName = text)
-                } else listOf(buildCallerFrame(text))
-                // An incoming call stays on the dash until its notification is
-                // removed (answered, rejected or missed), not just for 5 s.
-                while (isActive && (untilDismissed || System.currentTimeMillis() < until)) {
-                    packets.forEach { write(it) }
-                    delay(500L)
+            val me = coroutineContext[Job]
+            try {
+                if (isCall) {
+                    // Missed calls are read from the call log into 0x4A byte 10,
+                    // not derived from caller cards. Keep the log entry for debugging.
+                    FrameLog.note("CALL trigger '$text' - missedCalls=${currentMissedCalls()}")
                 }
-            } else {
-                // 0x53 carries the sender NAME only (official
-                // createSendSMSNameArray), sent statically at the start.
-                // Paging body chunks through 0x53 made the card's icon cell
-                // flicker per chunk (blank envelope / smile glyph), so body
-                // paging stays on the Jupiter 0x4C row only.
-                if (senderName.isNotBlank()) {
-                    repeat(3) {
-                        write(buildMessageFrame(senderName.take(17)))
-                        delay(120L)
+                val pages = if (isCall) listOf(text)
+                    else com.jupiterconnect.nav.PhoneEventFormat.pages(text)
+                val started = System.currentTimeMillis()
+                // Keep every 17-byte page on screen long enough; no message content
+                // is dropped just because a notification is long.
+                val messageHoldMs = maxOf(holdMs, pages.size * 1_200L)
+                // A call card waits for its notification to go away, but never
+                // forever: WhatsApp keeps an ongoing-call notification alive for
+                // the whole call, which used to hide navigation until it ended.
+                val until = started + when {
+                    isCall && untilDismissed -> CALL_CARD_MAX_MS
+                    isCall -> holdMs
+                    else -> messageHoldMs
+                }
+                if (isCall) {
+                    // TVS Connect's Jupiter branch writes one 20-byte frame. The
+                    // legacy 21-byte sub-ID sequence is kept behind a debug flag
+                    // for A/B testing against the dash.
+                    val packets = if (ClusterRepository.legacyCallerPackets.value) {
+                        buildCallerPackets(text, contactName = text)
+                    } else listOf(buildCallerFrame(text))
+                    // An incoming call stays on the dash until its notification is
+                    // removed (answered, rejected or missed), capped above.
+                    while (isActive && System.currentTimeMillis() < until) {
+                        packets.forEach { write(it) }
+                        delay(500L)
+                    }
+                } else {
+                    // 0x53 carries the sender NAME only (official
+                    // createSendSMSNameArray), sent statically at the start.
+                    // Paging body chunks through 0x53 made the card's icon cell
+                    // flicker per chunk (blank envelope / smile glyph), so body
+                    // paging stays on the Jupiter 0x4C row only.
+                    if (senderName.isNotBlank()) {
+                        repeat(3) {
+                            write(buildMessageFrame(senderName.take(17)))
+                            delay(120L)
+                        }
+                    }
+                    while (isActive && System.currentTimeMillis() < until) {
+                        val elapsed = System.currentTimeMillis() - started
+                        val slot = (elapsed * pages.size / messageHoldMs).toInt().coerceIn(0, pages.lastIndex)
+                        val page = pages[slot]
+                        write(buildMessageRow(page))
+                        delay(500L)
                     }
                 }
-                while (isActive && System.currentTimeMillis() < until) {
-                    val elapsed = System.currentTimeMillis() - started
-                    val slot = (elapsed * pages.size / messageHoldMs).toInt().coerceIn(0, pages.lastIndex)
-                    val page = pages[slot]
-                    write(buildMessageRow(page))
-                    delay(500L)
+                if (!isActive) return@launch
+                if (isCall) finishCallCard() else {
+                    // Clear ONLY the 0x4C row (twice, nav blank-release style).
+                    // An empty 0x53 frame reopens a blank envelope card that
+                    // then sits on the dash with nothing displayed in it.
+                    write(buildMessageRow(""))
+                    delay(150L)
+                    write(buildMessageRow(""))
                 }
+            } finally {
+                if (phoneEventJob === me) phoneEventJob = null
             }
-            if (!isActive) return@launch
-            if (isCall) finishCallCard() else {
-                // Clear ONLY the 0x4C row (twice, nav blank-release style).
-                // An empty 0x53 frame reopens a blank envelope card that
-                // then sits on the dash with nothing displayed in it.
-                write(buildMessageRow(""))
-                delay(150L)
-                write(buildMessageRow(""))
-            }
-            phoneEventJob = null
         }
     }
 
@@ -2542,9 +2573,13 @@ class ClusterService : Service() {
 
     /** The call notification disappeared: stop re-sending 0x43 and clear the card. */
     fun clearPhoneEvent() {
-        phoneEventJob?.cancel()
+        val job = phoneEventJob
         phoneEventJob = null
         scope.launch {
+            // Wait for the card loop to actually stop first: its last 0x43 frame
+            // could otherwise land after the clear and leave the call screen
+            // latched, hiding navigation until the next call.
+            job?.cancelAndJoin()
             write(buildCallerFrame(""))
             finishCallCard()
         }
@@ -3806,6 +3841,7 @@ class ClusterService : Service() {
         navJob = scope.launch {
             var scrollOffset = 0
             var lastLine = ""
+            var lastReply: String? = null
             while (isActive) {
                 // Personal correction from real rides; neutral until 5 rides
                 // carry a Maps ETA, and always bounded.
@@ -3814,13 +3850,19 @@ class ClusterService : Service() {
                 // A voice reply owns the cluster text row even when no route is
                 // active, so answers appear on the bike and not only on the phone.
                 val reply = ClusterRepository.currentReplyText()
-                // While an over-speed alert is latched it owns the text row:
-                // nav/reply text every 1.5 s would overwrite the alert
-                // before the rider reads it. The control frame (turn
-                // distance / ETA / remaining) still goes out below.
-                val alertActive = speedAlertActive
-                if (reply != null && !alertActive) write(buildNavText(reply))
-                if (ClusterRepository.mirroring.value) {
+                // The over-speed alert burst owns the dash while it runs: nav
+                // frames written then would replace the alert before it is read.
+                val alertActive = speedAlertBurst
+                // A call/message card owns the text area while it shows. Keep
+                // the control frame flowing, skip the text row, and mark the row
+                // dirty so it is blank-released before the nav text returns.
+                val phoneActive = phoneEventJob?.isActive == true
+                if (reply != null && !alertActive && !phoneActive) write(buildNavText(reply))
+                // The reply owned the row; release it once it expires so the
+                // nav text is not ignored as an identical rewrite.
+                if (lastReply != null && reply == null) navRowDirty = true
+                lastReply = reply
+                if (ClusterRepository.mirroring.value && !alertActive) {
                     ClusterRepository.navInstruction.value?.let { step ->
                         val distance = step.distanceMeters.coerceAtLeast(0)
                         val remaining = step.remainingMeters.coerceAtLeast(0)
@@ -3836,21 +3878,27 @@ class ClusterService : Service() {
                             step.pictogram,
                             lines = if (long) 2 else 1,
                         ))
-                        if (reply == null && !alertActive) {
+                        if (reply == null) {
                             if (line != lastLine) {
                                 lastLine = line
                                 scrollOffset = 0
                             }
-                            val window = com.jupiterconnect.nav.NavScroll.window(line, scrollOffset)
-                            // The dash latches the first text of a frame pair and
-                            // ignores later writes. A blank frame releases it so
-                            // each scrolled window is rendered as a fresh line.
-                            if (long && scrollOffset > 0) {
-                                write(buildNavText(""))
-                                delay(120L)
+                            if (!phoneActive) {
+                                val window = com.jupiterconnect.nav.NavScroll.window(line, scrollOffset)
+                                // The dash latches the first text of a frame pair
+                                // and ignores later identical writes. A blank
+                                // frame releases it - needed for each scrolled
+                                // window and once after any other card.
+                                if (navRowDirty || (long && scrollOffset > 0)) {
+                                    write(buildNavText(""))
+                                    delay(120L)
+                                    navRowDirty = false
+                                }
+                                write(buildNavText(window))
+                                if (long) scrollOffset += 2
+                            } else {
+                                navRowDirty = true
                             }
-                            write(buildNavText(window))
-                            if (long) scrollOffset += 2
                         }
                     }
                 }
@@ -4276,21 +4324,18 @@ class ClusterService : Service() {
                             c.runs2, c.wickets2, c.overs2, c.state,
                         ))
                         // The score frame only carries numeric team IDs, so the
-                        // dash cannot print "IND VS NZ" by itself. Put the team
-                        // line on text row 2, then the full score line.
-                        val head = buildString {
-                            if (c.match.isNotBlank()) append(c.match.take(7)).append(' ')
-                            append(c.team1).append(" VS ").append(c.team2)
-                        }.take(17)
-                        // Row 1 (0x4C) is the visible match-name line; row 2
-                        // carries the live score.
-                        write(buildNavText(head, 0x4C))
+                        // dash cannot print "IND VS SA" by itself. Row 1 is the
+                        // match line, row 2 the live score. Never prefix ESPN's
+                        // own match label: it already contains the teams, and
+                        // "IND vs " + "IND VS SA" truncated into overlapping
+                        // nonsense that hid which match it was.
+                        write(buildNavText("${c.team1} VS ${c.team2}".take(17), 0x4C))
                         delay(1500L)
-                        val scoreLine = buildString {
-                            append(c.team1).append(' ').append(c.runs1).append('/').append(c.wickets1)
-                            append(' ').append(c.team2).append(' ').append(c.runs2).append('/').append(c.wickets2)
-                        }.take(17)
-                        write(buildNavText(scoreLine, 0x63))
+                        val fullScore = "${c.team1} ${c.runs1}/${c.wickets1} " +
+                            "${c.team2} ${c.runs2}/${c.wickets2}"
+                        val scoreLine = if (fullScore.length <= 17) fullScore
+                            else "${c.runs1}/${c.wickets1} VS ${c.runs2}/${c.wickets2}"
+                        write(buildNavText(scoreLine.take(17), 0x63))
                         val holdUntil = lastCricketShownAt + cricketHoldMs
                         while (isActive && System.currentTimeMillis() < holdUntil &&
                             !(ClusterRepository.mirroring.value &&
@@ -4567,6 +4612,10 @@ class ClusterService : Service() {
         private const val NOTIF_SERVICE_REMINDER = 3
         /** Prevent flicker at the limit: re-arm only a few km/h below it. */
         private const val SPEED_ALERT_HYSTERESIS = 3
+        // How long a caller card may own the dash waiting for its notification
+        // to go away. Ringing calls end far sooner; this only bounds cards that
+        // a VOIP app keeps alive for the whole call.
+        private const val CALL_CARD_MAX_MS = 90_000L
         private const val SCAN_TIMEOUT_MS = 20_000L
         private const val RUNNING_RPM = 500
         // HCI supervision timeout: an established link really dropped.

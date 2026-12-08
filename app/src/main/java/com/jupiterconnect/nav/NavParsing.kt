@@ -182,9 +182,38 @@ object NavParsing {
     }
 
     /**
+     * The trip total implied by the last known total and the odometer: while
+     * Maps is quiet the remaining distance falls by exactly the kilometres
+     * ridden. Returns [anchorMeters] itself when no ride has happened since
+     * the anchor, -1 when nothing is anchored.
+     */
+    fun anchoredRemaining(anchorMeters: Int, anchorOdoKm: Double, odoKm: Double): Int {
+        if (anchorMeters < 0) return -1
+        if (anchorOdoKm < 0.0 || odoKm <= anchorOdoKm) return anchorMeters
+        return (anchorMeters - ((odoKm - anchorOdoKm) * 1000).toInt()).coerceAtLeast(0)
+    }
+
+    /**
+     * True when [foundMeters] is the NEXT-TURN distance leaking into a
+     * remaining-distance source (a title/chip, a RemoteViews text, a per-leg
+     * progress bar) while a trip total is already known: the total can never
+     * be below the distance to the next turn, and a value that merely repeats
+     * it is the turn figure. With nothing anchored yet the value is accepted -
+     * a wrong-but-plausible seed is corrected by the next real total, while
+     * rejecting it would blank the cluster's "km left".
+     */
+    fun looksLikeTurnDistance(foundMeters: Int, turnMeters: Int, anchoredMeters: Int): Boolean {
+        if (foundMeters < 0 || turnMeters < 0) return false
+        if (anchoredMeters < 0) return false
+        if (foundMeters < turnMeters) return true
+        return foundMeters - turnMeters <= maxOf(100, turnMeters / 20)
+    }
+
+    /**
      * Merge a freshly found remaining distance with the odometer anchor and
      * the last held value. Pure logic (unit-tested): a found value wins (the
-     * caller re-anchors it at the current odometer); between Maps updates
+     * caller re-anchors it at the current odometer) unless it is just the
+     * next-turn distance ([turnMeters]) leaking in; between Maps updates
      * the anchor decreases by exactly the kilometres ridden; otherwise the
      * last value is held for [holdMs] so one partial post cannot blank the
      * cluster's "km left".
@@ -198,12 +227,18 @@ object NavParsing {
         lastAtMs: Long,
         nowMs: Long,
         holdMs: Long = 60_000L,
-    ): Int = when {
-        foundMeters >= 0 -> foundMeters
-        anchorMeters >= 0 && anchorOdoKm >= 0.0 && odoKm > anchorOdoKm ->
-            (anchorMeters - ((odoKm - anchorOdoKm) * 1000).toInt()).coerceAtLeast(0)
-        lastMeters >= 0 && nowMs - lastAtMs <= holdMs -> lastMeters
-        else -> -1
+        turnMeters: Int = -1,
+    ): Int {
+        val anchored = anchoredRemaining(anchorMeters, anchorOdoKm, odoKm)
+        val found =
+            if (looksLikeTurnDistance(foundMeters, turnMeters, anchored)) -1 else foundMeters
+        return when {
+            found >= 0 -> found
+            anchorMeters >= 0 && anchorOdoKm >= 0.0 && odoKm > anchorOdoKm ->
+                (anchorMeters - ((odoKm - anchorOdoKm) * 1000).toInt()).coerceAtLeast(0)
+            lastMeters >= 0 && nowMs - lastAtMs <= holdMs -> lastMeters
+            else -> -1
+        }
     }
 
     /**

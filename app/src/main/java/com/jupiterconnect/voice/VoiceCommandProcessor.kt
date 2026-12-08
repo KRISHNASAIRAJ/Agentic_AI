@@ -52,10 +52,9 @@ class VoiceCommandProcessor(private val context: Context) {
             isVolumeDown(text) -> adjustVolume(AudioManager.ADJUST_LOWER, "Volume decreased")
             isCurrentLocation(text) -> currentLocationReply()
             isSaveLocation(text) -> saveLocationReply()
-            isAutoSms(text) -> toggleReply(text, "auto sms", ClusterRepository.autoSms,
+            isAutoSms(text) -> toggleReply(text, ClusterRepository.autoSms,
                 "Auto SMS reply enabled", "Auto SMS reply disabled")
-            isDnd(text) -> toggleReply(text, "dnd", ClusterRepository.dnd,
-                "Do not disturb enabled", "Do not disturb disabled")
+            isDnd(text) -> dndReply(text)
             isSpeedAlert(text) -> {
                 // Go through the setter so the switch is persisted and a disabled
                 // alert clears its one-shot flag and status-bar notification.
@@ -129,29 +128,43 @@ class VoiceCommandProcessor(private val context: Context) {
 
     private fun toggleReply(
         text: String,
-        key: String,
         flow: kotlinx.coroutines.flow.MutableStateFlow<Boolean>,
         on: String,
         off: String,
     ): String {
         val disable = text.contains("disable") || text.contains("off") || text.contains("stop")
         flow.value = !disable
-        if (key == "dnd") applyDnd(!disable)
         return if (disable) off else on
     }
 
-    private fun applyDnd(enable: Boolean) {
-        runCatching {
-            val nm = context.getSystemService(NotificationManager::class.java)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M &&
-                nm?.isNotificationPolicyAccessGranted == true
-            ) {
-                nm.setInterruptionFilter(
-                    if (enable) NotificationManager.INTERRUPTION_FILTER_NONE
-                    else NotificationManager.INTERRUPTION_FILTER_ALL,
-                )
-            }
+    /**
+     * Do Not Disturb is a system state, not an app flag: read the real
+     * interruption filter, toggle from it, and only claim success when the
+     * app actually has policy access. The old reply said "enabled" even when
+     * nothing changed because the access grant was missing.
+     */
+    private fun dndReply(text: String): String {
+        val nm = context.getSystemService(NotificationManager::class.java)
+            ?: return "Do not disturb unavailable"
+        if (!nm.isNotificationPolicyAccessGranted) {
+            ClusterRepository.dnd.value = false
+            return "Do not disturb needs access"
         }
+        val currentlyOn =
+            nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        val target = when {
+            text.contains("disable") || text.contains("off") || text.contains("stop") -> false
+            text.contains("enable") || text.contains(" on") || text.endsWith("on") -> true
+            else -> !currentlyOn
+        }
+        runCatching {
+            nm.setInterruptionFilter(
+                if (target) NotificationManager.INTERRUPTION_FILTER_NONE
+                else NotificationManager.INTERRUPTION_FILTER_ALL,
+            )
+        }
+        ClusterRepository.dnd.value = target
+        return if (target) "Do not disturb enabled" else "Do not disturb disabled"
     }
 
     private fun adjustVolume(direction: Int, reply: String): String {

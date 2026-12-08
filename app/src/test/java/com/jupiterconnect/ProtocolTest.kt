@@ -432,6 +432,51 @@ class ProtocolTest {
     }
 
     @Test
+    fun remaining_rejects_turn_distance_leak() {
+        // A source that only repeats the next-turn distance (title/chip/leg
+        // progress) must not replace the trip total while the anchored total
+        // says much more is left - that was the km-left field flip-flopping.
+        assertEquals(9_000, NavParsing.effectiveRemaining(
+            foundMeters = 550, anchorMeters = 10_000, anchorOdoKm = 42.0,
+            odoKm = 43.0, lastMeters = 9_500, lastAtMs = 0L, nowMs = 1_000L,
+            turnMeters = 550))
+        // The real trip total still wins outright.
+        assertEquals(8_800, NavParsing.effectiveRemaining(
+            foundMeters = 8_800, anchorMeters = 10_000, anchorOdoKm = 42.0,
+            odoKm = 43.0, lastMeters = 9_000, lastAtMs = 0L, nowMs = 1_000L,
+            turnMeters = 550))
+        // Near the destination the turn figure is rejected too - the known
+        // total (anchored, still decreasing with riding) keeps the field.
+        assertEquals(300, NavParsing.effectiveRemaining(
+            foundMeters = 350, anchorMeters = 500, anchorOdoKm = 42.0,
+            odoKm = 42.2, lastMeters = 350, lastAtMs = 0L, nowMs = 1_000L,
+            turnMeters = 350))
+        // No anchor yet: nothing can contradict the value.
+        assertEquals(550, NavParsing.effectiveRemaining(
+            foundMeters = 550, anchorMeters = -1, anchorOdoKm = -1.0,
+            odoKm = 0.0, lastMeters = -1, lastAtMs = 0L, nowMs = 1_000L,
+            turnMeters = 550))
+        // Without a turn distance the old behaviour is unchanged.
+        assertEquals(550, NavParsing.effectiveRemaining(
+            foundMeters = 550, anchorMeters = 10_000, anchorOdoKm = 42.0,
+            odoKm = 43.0, lastMeters = 9_500, lastAtMs = 0L, nowMs = 1_000L))
+        // Anchored total decreases with riding and never goes below zero.
+        assertEquals(10_000, NavParsing.anchoredRemaining(10_000, 42.0, 42.0))
+        assertEquals(7_500, NavParsing.anchoredRemaining(10_000, 42.0, 44.5))
+        assertEquals(0, NavParsing.anchoredRemaining(1_000, 42.0, 45.0))
+        assertEquals(-1, NavParsing.anchoredRemaining(-1, -1.0, 45.0))
+        // Turn-leak test: strict whenever a total is known - a value at or
+        // below the turn distance, or repeating it, is never the trip total.
+        assertEquals(true, NavParsing.looksLikeTurnDistance(550, 550, 9_000))
+        assertEquals(true, NavParsing.looksLikeTurnDistance(550, 550, 900))
+        assertEquals(true, NavParsing.looksLikeTurnDistance(300, 550, 9_000))
+        assertEquals(false, NavParsing.looksLikeTurnDistance(2_800, 550, 9_000))
+        assertEquals(false, NavParsing.looksLikeTurnDistance(550, -1, 9_000))
+        // Nothing anchored yet: accept rather than blank the field.
+        assertEquals(false, NavParsing.looksLikeTurnDistance(550, 550, -1))
+    }
+
+    @Test
     fun ride_distance_falls_back_to_speed_integral_when_odometer_is_stuck() {
         // Real bug: a 12 km journey was saved as 0.1 km because the cluster's
         // odometer frame barely advanced during the ride.

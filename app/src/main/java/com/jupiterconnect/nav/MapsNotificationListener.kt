@@ -109,6 +109,9 @@ class MapsNotificationListener : NotificationListenerService() {
         // and the live cluster instruction - always carry a real "km left".
         // Google Maps only: other providers keep their existing paths.
         val isGoogleMaps = n.packageName == GOOGLE_MAPS_PKG
+        // The title and the live-update chip are next-turn figures, never the
+        // trip total - keep them out of every remaining-distance scan.
+        val turnOnly = turnOnlyTexts(title, extras)
         var googleRemoteTexts: List<String> = emptyList()
         if (isGoogleMaps) {
             val actionTitles = n.notification?.actions
@@ -116,7 +119,7 @@ class MapsNotificationListener : NotificationListenerService() {
             val extrasCandidates = buildList {
                 add(subText); add(bigText); add(text)
                 addAll(actionTitles)
-                addAll(collectExtraTexts(extras).asIterable())
+                addAll(collectExtraTexts(extras).filterNot { it in turnOnly })
             }
             var stashed = NavParsing.findGoogleRemaining(*extrasCandidates.toTypedArray())
             if (stashed < 0) {
@@ -156,9 +159,17 @@ class MapsNotificationListener : NotificationListenerService() {
                     }
                 }
             }
-            if (stashed >= 0) {
-                val odoNow = runCatching { ClusterRepository.telemetry.value.odometerKm }
-                    .getOrDefault(0.0)
+            val odoNow = runCatching { ClusterRepository.telemetry.value.odometerKm }
+                .getOrDefault(0.0)
+            val anchoredNow = NavParsing.anchoredRemaining(
+                remainingAnchorMeters, remainingAnchorOdoKm, odoNow)
+            // Title distance, else the last real turn distance, is the turn
+            // figure the total is never allowed to collapse into.
+            val turnNow = NavParsing.findDistance(title)
+                .let { if (it >= 0) it else lastKnownDistance }
+            if (stashed >= 0 && !NavParsing.looksLikeTurnDistance(
+                    stashed, turnNow, anchoredNow)
+            ) {
                 lastRemaining = stashed
                 lastRemainingAtMs = System.currentTimeMillis()
                 remainingAnchorMeters = stashed
@@ -226,7 +237,7 @@ class MapsNotificationListener : NotificationListenerService() {
             val googleCandidates = buildList {
                 add(subText); add(bigText); add(text)
                 addAll(n.notification?.actions?.mapNotNull { it.title?.toString() }.orEmpty())
-                addAll(extraTexts.asIterable())
+                addAll(extraTexts.filterNot { it in turnOnly })
                 addAll(googleRemoteTexts)
             }
             val fromTexts = NavParsing.findGoogleRemaining(*googleCandidates.toTypedArray())
@@ -292,16 +303,23 @@ class MapsNotificationListener : NotificationListenerService() {
         // anchor it to the odometer and decrease it as the bike moves - that
         // gives Google Maps a live "km left" instead of a stuck 0.0 km.
         val odoKm = runCatching { ClusterRepository.telemetry.value.odometerKm }.getOrDefault(0.0)
-        if (foundRemaining >= 0) {
-            remainingAnchorMeters = foundRemaining
+        // A found value that merely matches the next-turn distance is the turn
+        // figure leaking in from some text/progress source - never anchor the
+        // trip total (or the live field) on it.
+        val anchoredKm = NavParsing.anchoredRemaining(
+            remainingAnchorMeters, remainingAnchorOdoKm, odoKm)
+        val usableRemaining =
+            if (NavParsing.looksLikeTurnDistance(foundRemaining, effectiveDistance, anchoredKm))
+                -1
+            else foundRemaining
+        if (usableRemaining >= 0) {
+            remainingAnchorMeters = usableRemaining
             remainingAnchorOdoKm = odoKm
-        }
-        if (foundRemaining >= 0) {
-            lastRemaining = foundRemaining
+            lastRemaining = usableRemaining
             lastRemainingAtMs = now
         }
         val effectiveRemaining = NavParsing.effectiveRemaining(
-            foundMeters = foundRemaining,
+            foundMeters = usableRemaining,
             anchorMeters = remainingAnchorMeters,
             anchorOdoKm = remainingAnchorOdoKm,
             odoKm = odoKm,
@@ -309,6 +327,7 @@ class MapsNotificationListener : NotificationListenerService() {
             lastAtMs = lastRemainingAtMs,
             nowMs = now,
             holdMs = VALUE_HOLD_MS,
+            turnMeters = effectiveDistance,
         )
 
         // Diagnostic snapshot so one screenshot on the Rides tab shows exactly
@@ -829,12 +848,14 @@ class MapsNotificationListener : NotificationListenerService() {
             val notif = sbn.notification ?: continue
             if (!sbn.isOngoing && notif.category != Notification.CATEGORY_NAVIGATION) continue
             val ex = notif.extras ?: continue
+            val turnOnly = turnOnlyTexts(
+                ex.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(), ex)
             val candidates = buildList {
                 add(ex.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty())
                 add(ex.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty())
                 add(ex.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty())
                 addAll(notif.actions?.mapNotNull { it.title?.toString() }.orEmpty())
-                addAll(collectExtraTexts(ex).asIterable())
+                addAll(collectExtraTexts(ex).filterNot { it in turnOnly })
             }
             var found = NavParsing.findGoogleRemaining(*candidates.toTypedArray())
             if (found < 0) {
@@ -1037,6 +1058,19 @@ class MapsNotificationListener : NotificationListenerService() {
         }
         runCatching { walk(extras, 0) }
         return values.filter { it.isNotBlank() }.distinct().toTypedArray()
+    }
+
+    /**
+     * The fields that carry the next-TURN distance - the notification title and
+     * the live-update chip - never the trip total. The bare-km rule in
+     * [NavParsing.findGoogleRemaining] would otherwise read a "1.2 km" turn
+     * distance as kilometres left, making the cluster's total-remaining field
+     * flip between the turn distance and the real total.
+     */
+    private fun turnOnlyTexts(title: String, extras: Bundle): Set<String> = buildSet {
+        add(title)
+        runCatching { extras.get("android.shortCriticalText")?.toString() }
+            .getOrNull()?.let { add(it) }
     }
 
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())

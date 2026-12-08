@@ -122,7 +122,10 @@ object TrafficClient {
         val names = team.optString("displayName") + " " + team.optString("name") +
             " " + team.optString("location") + " " + team.optString("abbreviation")
         val code = if (names.contains("India", true)) "IND"
-            else team.optString("abbreviation").ifBlank { "IND" }
+            else team.optString("abbreviation").ifBlank {
+                team.optString("shortDisplayName").ifBlank { team.optString("displayName") }
+                    .trim().take(3).uppercase().ifBlank { "UNK" }
+            }
         val lines = competitor.optJSONArray("linescores")
         var current: JSONObject? = null
         if (lines != null) {
