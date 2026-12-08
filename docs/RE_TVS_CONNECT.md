@@ -76,15 +76,22 @@ Legacy SPP-era prefix constants in the same class confirm the semantics:
 
 ### Definitive answer
 
-1. **The phone app has no BLE command that writes a carbon value to the dash.**
-   There is no carbon data ID in `SampleGattAttributes`, and no builder that emits
-   one. `BluetoothUtil.convertCO2(double)` is a **display/formatter** helper, not
-   a wire encoder. `[APK-8.14.3]`
-2. TVS Connect computes and stores CO₂ saved locally, and the cluster derives its
-   own figure from ISS (idle start-stop) data. The app's Carbon UI is backed by
-   persisted ride/cumulative models and analytics, not by a BLE write. `[APK-8.14.3]`
-3. JupiterConnect's decision to keep its carbon estimate **app-only** is therefore
-   correct; its formula is an independent estimate, not a recovered TVS formula.
+1. **Correction (2026-12-07, device-verified): for U566 vehicles the phone DOES
+   write carbon to the dash** — `carbonEmission(int)` puts the cumulative
+   `co2Saved` (fetched from the TVS cloud on dashboard connect,
+   `U532LiveDashboardActivity`, U566-gated) into byte 10 of the `0x9C` frame
+   (byte 6 on the non-U566 layout). A probe byte of 100 from Jupiter Connect
+   displayed as "100g" on the rider's Jupiter 125 Carbon Emission card,
+   latched across a Bluetooth disconnect; repeated frames set, not add.
+   There is still no dedicated carbon DATA_ID — the value rides in the
+   social frame. `[APK-8.14.3]` + device test
+2. For the legacy stacks TVS Connect computes and stores CO₂ saved locally,
+   and the cluster derives its own figure from ISS (idle start-stop) data.
+   The app's Carbon UI is backed by persisted ride/cumulative models and
+   analytics. `[APK-8.14.3]`
+3. JupiterConnect now sends its estimate the same U566 way (whole kg, cap
+   255, on connect and in every `0x9C` frame); its formula remains an
+   independent estimate, not a recovered TVS formula.
 
 ### First-party evidence
 
@@ -255,7 +262,9 @@ Change C3 below.
 - **byte 3 Facebook**: `getFBByte()` (`:1075-1080`) low 4 bits, max **15**.
 - **byte 4 Instagram**: `getInstaByte()` (`:1086-1090`) raw count byte.
 - **byte 5** delivery-alert type (`sendDeliveryAlert()`, `:1250-1252`).
-- **byte 10** "carbonEmission"/alert parameter (`carbonEmission(int)`, `:1063-1065`).
+- **byte 10** carbon figure (`carbonEmission(int)`, `:1063-1065`; cumulative
+  `co2Saved` from the cloud, U566-gated fetch in `U532LiveDashboardActivity`).
+  Device-verified 2026-12-07: byte 100 → dash Carbon Emission card "100g".
 - Counts live in `localdatabaseSQLite/SocialMediaCountHelper.java`: increments per
   notification, serialised as JSON under preference key `SocialMediaCount`,
   with `clearRecords()` to reset.
@@ -272,7 +281,8 @@ correct**. What is missing:
 - no Facebook or Instagram trigger (only WhatsApp increments,
   `ClusterService.kt:156-161`),
 - no reset path (`SocialMediaCountHelper.clearRecords()` equivalent),
-- bytes 5 and 10 always zero.
+- byte 5 always zero (correct); byte 10 was always zero — now carries the
+  carbon estimate on every frame (see §2 correction).
 
 ### 4.3 Verdict table
 

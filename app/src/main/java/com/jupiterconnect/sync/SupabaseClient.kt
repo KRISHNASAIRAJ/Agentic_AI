@@ -1,6 +1,7 @@
 ﻿package com.jupiterconnect.sync
 
 import android.content.Context
+import com.jupiterconnect.BuildConfig
 import com.jupiterconnect.session.Ride
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -14,12 +15,15 @@ import java.net.URL
 /**
  * Minimal Supabase REST + Auth client for Jupiter Connect. Uses the same
  * project and the same Supabase Auth users as Meridian. Only the publishable
- * anon key is embedded - Row Level Security, never a service key, protects data.
+ * anon key is used - Row Level Security, never a service key, protects data.
+ * The key comes from BuildConfig (gitignored local.properties locally, the
+ * SUPABASE_ANON_KEY CI secret in GitHub) so no credential-shaped literal
+ * lives in source - see docs/APPDOCTOR.md.
  * Plain HttpURLConnection/organization json keeps this dependency-free.
  */
 object SupabaseClient {
     private const val URL_BASE = "https://rkmouoglorsnijmemmcd.supabase.co"
-    private const val ANON_KEY = "sb_publishable_5QZUkFFNl0fCdj5peFruNA_4NEZ0H7f"
+    private val ANON_KEY = BuildConfig.SUPABASE_ANON_KEY
 
     private const val PREFS = "jupiter_supabase"
     private const val KEY_TOKEN = "access_token"
@@ -183,6 +187,39 @@ object SupabaseClient {
             lastError ?: "Could not save issue" else null
     }
 
+    /** Delete one issue row by server id. Null on success, else a short error. */
+    suspend fun deleteServiceIssue(token: String, id: String): String? =
+        withContext(Dispatchers.IO) {
+            if (id.isBlank()) return@withContext "Issue has no server id yet"
+            val response = request(
+                "$URL_BASE/rest/v1/vehicle_service_issues?id=eq.$id", "DELETE",
+                authenticated = true, token = token, prefer = "return=minimal",
+            )
+            if (response == null || response.has("error"))
+                lastError ?: "Could not resolve issue" else null
+        }
+
+    /**
+     * Fallback when the delete policy silently matches no row: mark the issue
+     * resolved (status + fixed_at). The garage pull filters resolved rows out,
+     * so the issue still disappears everywhere.
+     */
+    suspend fun resolveServiceIssue(token: String, id: String): String? =
+        withContext(Dispatchers.IO) {
+            if (id.isBlank()) return@withContext "Issue has no server id yet"
+            val body = JSONObject().apply {
+                put("status", "resolved")
+                put("fixed_at", java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC)
+                    .format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME))
+            }
+            val response = request(
+                "$URL_BASE/rest/v1/vehicle_service_issues?id=eq.$id", "PATCH", body,
+                authenticated = true, token = token, prefer = "return=minimal",
+            )
+            if (response == null || response.has("error"))
+                lastError ?: "Could not resolve issue" else null
+        }
+
     /**
      * Pull this user's ride history back from `jc_rides`. Rides are uploaded on
      * the bike, but a phone reset/reinstall would otherwise lose every trip —
@@ -224,6 +261,9 @@ object SupabaseClient {
                     speedSamples = intArray("speed_samples"),
                     throttleSamples = intArray("throttle_samples"),
                     mapsEtaMinutes = if (o.has("maps_eta_min")) o.optInt("maps_eta_min") else -1,
+                    // No cloud column yet: reads 0 (UI hides it) until one is
+                    // added; safe to read now so a future column just works.
+                    tripMileageKmpl = o.optInt("trip_mileage_kmpl", 0),
                 )
             }.getOrNull()
         }

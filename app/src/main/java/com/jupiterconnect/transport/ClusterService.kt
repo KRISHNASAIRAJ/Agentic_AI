@@ -1,5 +1,6 @@
 package com.jupiterconnect.transport
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,6 +13,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.content.BroadcastReceiver
@@ -77,8 +79,8 @@ import com.jupiterconnect.widget.WidgetUpdater
 import com.jupiterconnect.nav.NavInstruction
 import com.jupiterconnect.profile.ClusterImageTransfer
 import com.jupiterconnect.protocol.buildKeepalive
-import com.jupiterconnect.protocol.buildBrightnessFrame
 import com.jupiterconnect.protocol.buildLocationFrame
+import com.jupiterconnect.protocol.isPlusCodeText
 import com.jupiterconnect.protocol.buildNavControl
 import com.jupiterconnect.protocol.buildScreenSwitch
 import com.jupiterconnect.protocol.buildSocialCounts
@@ -90,6 +92,8 @@ import com.jupiterconnect.protocol.buildMessageRow
 import com.jupiterconnect.protocol.decodeFrame
 import com.jupiterconnect.session.RideStore
 import com.jupiterconnect.traffic.Cities
+import com.jupiterconnect.traffic.LocationEvidence
+import com.jupiterconnect.traffic.WeatherLocationPicker
 import com.jupiterconnect.traffic.ClusterPlace
 import com.jupiterconnect.traffic.TrafficClient
 import com.jupiterconnect.traffic.TrafficScreen
@@ -115,6 +119,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -133,13 +140,17 @@ object ClusterRepository {
     private const val KEY_WEATHER_NOTIFICATIONS = "cluster_weather"
     private const val KEY_SPORTS_NOTIFICATIONS = "cluster_sports"
     private const val KEY_ILLUMINATION = "cluster_illumination"
+    private const val KEY_BRIGHTNESS = "voice_brightness"
     private const val KEY_TSL = "cluster_tsl"
     private const val KEY_REGEN = "cluster_regen"
     private const val KEY_RIDE_MODE = "cluster_ride_mode"
     private const val KEY_SPEED_ALERT = "high_speed_alert"
     private const val KEY_SPEED_ALERT_LIMIT = "high_speed_alert_limit"
+    /** Last local change time (ms) for overspeed settings - cloud LWW guard. */
+    private const val KEY_SPEED_ALERT_AT = "high_speed_alert_at"
     private const val KEY_DRIVING_MODE = "driving_mode"
     private const val KEY_AUTO_SYNC = "auto_sync"
+    private const val KEY_COACH_COMMENTS = "coach_comments"
     private var prefs: SharedPreferences? = null
     private var appContext: Context? = null
 
@@ -161,6 +172,7 @@ object ClusterRepository {
         instagramNotifications.value = prefs?.getBoolean(KEY_INSTAGRAM_NOTIFICATIONS, true) ?: true
         weatherNotifications.value = prefs?.getBoolean(KEY_WEATHER_NOTIFICATIONS, true) ?: true
         sportsNotifications.value = prefs?.getBoolean(KEY_SPORTS_NOTIFICATIONS, true) ?: true
+        coachComments.value = prefs?.getBoolean(KEY_COACH_COMMENTS, true) ?: true
         FeatureVerification.init(context)
         riderName.value = prefs?.getString(KEY_RIDER_NAME, "Rider") ?: "Rider"
         riderNameEnabled.value = prefs?.getBoolean(KEY_RIDER_NAME_ON, true) ?: true
@@ -180,7 +192,8 @@ object ClusterRepository {
         regenSetting.value = applied.regen
         rideMode.value = applied.rideMode
         highSpeedAlert.value = prefs?.getBoolean(KEY_SPEED_ALERT, false) ?: false
-        highSpeedAlertSpeed.value = prefs?.getInt(KEY_SPEED_ALERT_LIMIT, 60) ?: 60
+        highSpeedAlertSpeed.value = (prefs?.getInt(KEY_SPEED_ALERT_LIMIT, 60) ?: 60).coerceIn(40, 80)
+        brightness.value = (prefs?.getInt(KEY_BRIGHTNESS, 3) ?: 3).coerceIn(2, 5)
         drivingMode.value = prefs?.getBoolean(KEY_DRIVING_MODE, false) ?: false
         ClusterImageTransfer.restore(context)
         riderPhotoReady.value = ClusterImageTransfer.hasImage
@@ -212,9 +225,12 @@ object ClusterRepository {
      */
     val weather = MutableStateFlow<TrafficClient.Weather?>(null)
     val riderPhotoReady = MutableStateFlow(false)
+    /** Bumped whenever the saved rider photo changes so previews reload it. */
+    val riderPhotoVersion = MutableStateFlow(0)
 
     fun setRiderPhotoReady(ready: Boolean) {
         riderPhotoReady.value = ready
+        if (ready) riderPhotoVersion.value += 1
         // A newly prepared photo is announced immediately; no manual button.
         sendRiderGreeting()
     }
@@ -261,9 +277,11 @@ object ClusterRepository {
      */
     fun setHighSpeedAlert(enabled: Boolean) {
         highSpeedAlert.value = enabled
-        prefs?.edit()?.putBoolean(KEY_SPEED_ALERT, enabled)?.apply()
+        prefs?.edit()?.putBoolean(KEY_SPEED_ALERT, enabled)
+            ?.putLong(KEY_SPEED_ALERT_AT, System.currentTimeMillis())?.apply()
         if (!enabled) service?.clearSpeedAlert()
         service?.refreshClusterSettings()
+        service?.scheduleAppStateBackup()
     }
 
     /** Persist the threshold (40-80 km/h) and update the cluster's saved limit. */
@@ -272,14 +290,19 @@ object ClusterRepository {
         // are meaningless. The slider moves one km/h at a time.
         val v = limit.coerceIn(40, 80)
         highSpeedAlertSpeed.value = v
-        prefs?.edit()?.putInt(KEY_SPEED_ALERT_LIMIT, v)?.apply()
+        prefs?.edit()?.putInt(KEY_SPEED_ALERT_LIMIT, v)
+            ?.putLong(KEY_SPEED_ALERT_AT, System.currentTimeMillis())?.apply()
         service?.refreshClusterSettings()
         // Re-evaluate in case the new limit is below the current speed.
         service?.rearmSpeedAlert()
+        service?.scheduleAppStateBackup()
     }
 
     /** Fire one alert now, for the "Test" button in Settings. */
     fun testSpeedAlert() = service?.testSpeedAlert()
+
+    /** When overspeed settings were last changed on THIS device (0 = never). */
+    fun speedAlertLocalAt(): Long = prefs?.getLong(KEY_SPEED_ALERT_AT, 0L) ?: 0L
 
     /**
      * Off by default: BLE scanning, connecting and the foreground notification
@@ -399,12 +422,47 @@ object ClusterRepository {
             ?.putInt(KEY_REGEN, draft.regen)
             ?.putInt(KEY_RIDE_MODE, draft.rideMode)
             ?.apply()
+        service?.scheduleAppStateBackup()
+    }
+
+    /**
+     * Adopt display settings restored from the account (app update /
+     * reinstall). Drafts, applied state and prefs move together so the UI,
+     * the next Apply and the cloud copy can never disagree. Returns true
+     * when anything actually changed (caller re-sends it to the cluster).
+     */
+    fun restoreDisplaySettings(
+        illuminationLevel: Int,
+        tslCode: Int,
+        regenLevel: Int,
+        rideModeCode: Int,
+    ): Boolean {
+        val next = AppliedSettings(
+            illuminationLevel.coerceIn(1, 5), tslCode,
+            regenLevel.coerceIn(0, 3), rideModeCode)
+        if (next == appliedSettings.value) return false
+        illumination.value = next.illumination
+        tslSetting.value = next.tsl
+        regenSetting.value = next.regen
+        rideMode.value = next.rideMode
+        appliedSettings.value = next
+        prefs?.edit()
+            ?.putInt(KEY_ILLUMINATION, next.illumination)
+            ?.putInt(KEY_TSL, next.tsl)
+            ?.putInt(KEY_REGEN, next.regen)
+            ?.putInt(KEY_RIDE_MODE, next.rideMode)
+            ?.apply()
+        return true
     }
 
     fun setBrightness(level: Int) {
         val next = level.coerceIn(2, 5)
         brightness.value = next
+        // Persist + back up: voice brightness used to live only in memory,
+        // so every restart/update silently reset it to the default 3.
+        prefs?.edit()?.putInt(KEY_BRIGHTNESS, next)?.apply()
         service?.sendBrightness(next)
+        service?.scheduleAppStateBackup()
     }
     // Recent live speeds for the speedometer graph (oldest first).
     val speedHistory = MutableStateFlow<List<Int>>(emptyList())
@@ -488,6 +546,8 @@ object ClusterRepository {
     val instagramNotifications = MutableStateFlow(true)
     val weatherNotifications = MutableStateFlow(true)
     val sportsNotifications = MutableStateFlow(true)
+    /** AI coach comments on ride cards and the latest fuel fill (local templates). */
+    val coachComments = MutableStateFlow(true)
 
     fun setClusterDnd(enabled: Boolean) {
         clusterDnd.value = enabled
@@ -512,6 +572,11 @@ object ClusterRepository {
     fun setSportsNotifications(enabled: Boolean) {
         sportsNotifications.value = enabled
         prefs?.edit()?.putBoolean(KEY_SPORTS_NOTIFICATIONS, enabled)?.apply()
+    }
+
+    fun setCoachComments(enabled: Boolean) {
+        coachComments.value = enabled
+        prefs?.edit()?.putBoolean(KEY_COACH_COMMENTS, enabled)?.apply()
     }
 
     /** Persist the rider's last choice so it survives a killed service. */
@@ -542,12 +607,13 @@ object ClusterRepository {
         holdMs: Long = 5_000L,
         sourcePackage: String? = null,
         untilDismissed: Boolean = false,
+        senderName: String = "",
     ) {
         // Do NOT bump the 0x9C unread counters here: the dash then pops a
         // second "N NEW MESSAGES" banner right after the message card. The
         // dedicated 0x4C/0x53 card already announces every new message from
         // the same or a different sender, so it stays untouched.
-        service?.sendPhoneEvent(isCall, text, holdMs, untilDismissed)
+        service?.sendPhoneEvent(isCall, text, holdMs, untilDismissed, senderName)
     }
 
     /** End the caller card when the incoming-call notification goes away. */
@@ -609,7 +675,8 @@ class ClusterService : Service() {
     // applicationContext is null in a field initializer (before attachBaseContext),
     // so create the bridge in onCreate once the Service has a real Context.
     private lateinit var voiceBridge: VoiceAssistantBridge
-    private val coldStartTracker = ColdStartTracker()
+    private val coldStartTracker = ColdStartTracker(
+        completedDayProvider = { RideStore.warmupCompletedDay })
     /** Set at 100% warm-up; cleared only after the dash actually shows it. */
     @Volatile private var warmupReadyPending = false
     private val writeLock = Mutex()
@@ -666,6 +733,11 @@ class ClusterService : Service() {
     @Volatile private var parkingEpoch = 0
     @Volatile private var writeChar: BluetoothGattCharacteristic? = null
     @Volatile private var discoveryStarted = false
+    // Consecutive discovery failures on the current attempt (retry once,
+    // then tear down and redial instead of sitting in a zombie link).
+    private var discoveryFailures = 0
+    private var cccdRetryDone = false
+    @Volatile private var lastWriteAtMs = 0L
     @Volatile private var lastAddress: String? = null
     private var keepaliveJob: Job? = null
     private var navJob: Job? = null
@@ -698,6 +770,14 @@ class ClusterService : Service() {
     private var bondWaiter: BroadcastReceiver? = null
     private var reconnectAttempts = 0
     private var writeFailures = 0
+    // True while [gatt] is a pending autoConnect: the controller is scanning
+    // for the cluster and will deliver STATE_CONNECTED when it reappears.
+    // No app-side watchdog or wake lock applies in this state (see
+    // ReconnectPolicy) - only the long recycle watchdog below.
+    @Volatile private var autoPending = false
+    private var autoWatchdog: Job? = null
+    /** Last RSSI read on the live link (dBm); 0 = never read this session. */
+    @Volatile private var lastRssiDbm = 0
     /** Set by an explicit disconnect so the auto-retry never fights the user. */
     @Volatile private var manualDisconnect = false
     private var disconnectedAtMs = 0L
@@ -720,7 +800,12 @@ class ClusterService : Service() {
                 this, android.Manifest.permission.READ_CALL_LOG
             ) != PackageManager.PERMISSION_GRANTED
         ) return 0
-        return runCatching {
+        // The keepalive runs every 2 s; a provider query that often only
+        // churns the loop thread. The missed count changes on human time
+        // scales, so a 30 s cache is plenty fresh for the dash byte.
+        val now = System.currentTimeMillis()
+        if (now - missedCallsCacheAtMs < 30_000L) return missedCallsCache
+        val value = runCatching {
             contentResolver.query(
                 CallLog.Calls.CONTENT_URI,
                 arrayOf(CallLog.Calls._ID),
@@ -729,22 +814,43 @@ class ClusterService : Service() {
                 null,
             )?.use { it.count.coerceAtMost(99) } ?: 0
         }.getOrDefault(0)
+        missedCallsCache = value
+        missedCallsCacheAtMs = now
+        return value
     }
+
+    @Volatile private var missedCallsCache = 0
+    @Volatile private var missedCallsCacheAtMs = 0L
     // Remembered bike survives a service/process restart (OEM battery optimisers
     // love to kill background BLE services). Shares MainActivity's prefs so the
     // UI and the service always agree on the last linked cluster.
     private val linkPrefs by lazy { getSharedPreferences("jupiter_device", MODE_PRIVATE) }
     private var speedAlertActive = false
     private var lastSpeedAlertMs = 0L
+    // The dash latches the first text it gets on a row and ignores identical
+    // rewrites, so after another card (call, message, speed alert) wrote the
+    // navigation row the bridge must blank it once before the nav text again.
+    @Volatile private var navRowDirty = true
+    // True only during the short over-speed alert burst that owns the dash.
+    @Volatile private var speedAlertBurst = false
     private var lastNotificationKey = ""
     /** True only after a successful startForeground(), so we never stop one we never started. */
     @Volatile private var foregroundActive = false
+    /** FGS types currently applied (0 = not foreground). Tracked so the
+     *  location type can be ADDED later: a service promoted before the
+     *  location permission was granted keeps foregroundActive=true forever,
+     *  and without the location type Android stops delivering GPS fixes
+     *  with the screen off - which froze weather at the ride-start point. */
+    @Volatile private var foregroundTypes = 0
     @Volatile private var gpsSpeedMps = -1f
     @Volatile private var gpsAccuracyM = -1f
     // Latest fix while the bike is connected. Weather follows the rider rather
     // than the parked spot, so a long ride still shows the right city.
     @Volatile private var liveLatLng: Pair<Double, Double>? = null
     @Volatile private var liveFixAtMs = 0L
+    /** Fix time (Location.time) of [liveLatLng]; receipt time alone cannot
+     *  tell a fresh fix from a stale cache being replayed minutes later. */
+    @Volatile private var liveFixTimeMs = 0L
     private var gpsListener: LocationListener? = null
     // BLE callbacks are delivered on the main looper. Keep GPS callbacks on a
     // separate thread so a burst of fixes cannot delay them.
@@ -767,6 +873,7 @@ class ClusterService : Service() {
         RideStore.init(applicationContext)
         SupabaseClient.init(applicationContext)
         coldStartTracker.setLastRunMs(RideStore.warmupLastRunMs)
+        coldStartTracker.setCompletedDay(RideStore.warmupCompletedDay)
         createChannel()
         ClusterRepository.service = this
         // Restore the last linked bike so a killed service can redial it on
@@ -779,6 +886,7 @@ class ClusterService : Service() {
             bluetoothReceiverRegistered = true
         }
         registerNetworkCallback()
+        logLinkEnvironment()
         // Foreground promotion happens in onStartCommand, only when this start
         // was requested as a foreground service (driving mode on). Calling
         // stopForeground here when we were started with a plain startService()
@@ -787,15 +895,43 @@ class ClusterService : Service() {
         startRideSync()
     }
 
+    /**
+     * One line per service start describing the conditions that silently
+     * kill BLE on this phone: battery optimisation, background restriction
+     * (both can reset after an OS/app update on OxygenOS), bond state and
+     * driving mode. Read alongside the LINK DOWN line of any mystery drop.
+     */
+    private fun logLinkEnvironment() {
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val ignoringBattery = pm?.isIgnoringBatteryOptimizations(packageName) == true
+            val bgRestricted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                (getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
+                    ?.isBackgroundRestricted == true
+            } else false
+            val bonded = lastAddress?.let { addr ->
+                runCatching {
+                    adapter?.getRemoteDevice(addr)?.bondState == BluetoothDevice.BOND_BONDED
+                }.getOrDefault(false)
+            } == true
+            FrameLog.note(
+                "LINK ENV batteryOptIgnored=$ignoringBattery bgRestricted=$bgRestricted " +
+                    "bonded=$bonded driving=${ClusterRepository.drivingMode.value} " +
+                    "btOn=${adapter?.isEnabled == true}")
+        }
+    }
+
     /** Foreground only while driving mode is on AND Bluetooth is powered. */
     private fun updateForegroundForBluetooth() {
         val wanted = ClusterRepository.drivingMode.value && adapter?.isEnabled == true
         if (wanted) {
-            if (!foregroundActive) startForegroundSafe(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            if (!foregroundActive) startForegroundSafe(baseForegroundTypes())
+            else ensureLocationForegroundType()
             updateNotification()
         } else if (foregroundActive) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             foregroundActive = false
+            foregroundTypes = 0
             lastNotificationKey = ""
         }
     }
@@ -805,21 +941,72 @@ class ClusterService : Service() {
      * only when an OEM rejects the requested type. We do the same so the link
      * survives devices that enforce foreground-service types strictly.
      */
+    private fun hasLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /**
+     * Types for the always-on driving foreground service. Android 14+ only
+     * delivers location to a background foreground service that declares the
+     * location type — without it the live GPS stream behind the parked spot,
+     * weather and GPS speed silently stops with the screen off. Requesting
+     * the type without the grant throws, so it is added only when held.
+     */
+    private fun baseForegroundTypes(): Int {
+        var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        if (hasLocationPermission()) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        }
+        return types
+    }
+
     private fun startForegroundSafe(types: Int) {
         try {
             ServiceCompat.startForeground(this, 1, buildNotification(), types)
             foregroundActive = true
+            foregroundTypes = types
         } catch (e: SecurityException) {
             FrameLog.note("FOREGROUND typed start denied - retrying connectedDevice")
             runCatching {
                 ServiceCompat.startForeground(
                     this, 1, buildNotification(),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-            }.onSuccess { foregroundActive = true }
+            }.onSuccess {
+                    foregroundActive = true
+                    foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                }
                 .onFailure { FrameLog.note("FOREGROUND fallback failed: ${it.message}") }
         } catch (e: Exception) {
             FrameLog.note("FOREGROUND start failed: ${e.message}")
         }
+    }
+
+    /**
+     * Add the location FGS type if the running foreground service lacks it.
+     * Permission may have been granted after the service was promoted
+     * (first-run request, or a Settings toggle): without this upgrade,
+     * Android 14+ withholds background/screen-off location delivery and
+     * the live fix freezes where the ride started, pinning weather and
+     * the place row there. Re-calling startForeground adds the type.
+     * Cheap no-op once applied, so callers may invoke it on any cadence.
+     */
+    @Volatile private var lastLocationTypeAttemptMs = 0L
+
+    private fun ensureLocationForegroundType() {
+        if (!foregroundActive || foregroundTypes == 0) return
+        if (foregroundTypes and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION != 0) return
+        if (!hasLocationPermission()) return
+        // Called every keepalive tick (~2 s): if the typed start keeps
+        // falling back (OEM rejecting the type), don't churn startForeground
+        // constantly - retry at most once a minute.
+        val now = System.currentTimeMillis()
+        if (now - lastLocationTypeAttemptMs < 60_000L) return
+        lastLocationTypeAttemptMs = now
+        FrameLog.note("FOREGROUND adding location type (types=$foregroundTypes)")
+        val wanted = foregroundTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        startForegroundSafe(wanted)
     }
 
     /** Partial wake lock while linked, matching TVS Connect's BleClusterSync. */
@@ -831,13 +1018,45 @@ class ClusterService : Service() {
                 ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "JupiterConnect::BleClusterSync")
                 ?.apply { setReferenceCounted(false) }
         }
-        // Renewing the timeout each keepalive makes the lock self-healing.
-        runCatching { wakeLock?.acquire(300_000L) }
+        // Held indefinitely while linked/driving (released on disconnect,
+        // reconnect-abort and destroy): a timed lock that lapses while the
+        // screen is off lets Doze freeze the keepalive loop mid-ride, which
+        // is the "disconnects when the screen is closed" failure.
+        runCatching { wakeLock?.acquire() }
+    }
+
+    /** Ask the system to rebind our notification listener if the OEM unbound it. */
+    private fun rebindNotificationListener() {
+        runCatching {
+            android.service.notification.NotificationListenerService.requestRebind(
+                android.content.ComponentName(
+                    this, com.jupiterconnect.nav.MapsNotificationListener::class.java))
+        }
     }
 
     private fun releaseWakeLock() {
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         wakeLock = null
+    }
+
+    /**
+     * Separate ref-counted lock for the post-disconnect parking-fix hunt. The
+     * BLE lock above is released the moment the link drops, which let Doze
+     * starve the fresh-fix wait; this one lives from hunt start to finish.
+     */
+    private var parkingWakeLock: PowerManager.WakeLock? = null
+
+    private fun acquireParkingWakeLock() {
+        if (parkingWakeLock == null) {
+            parkingWakeLock = (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "JupiterConnect::ParkedFix")
+                ?.apply { setReferenceCounted(true) }
+        }
+        runCatching { parkingWakeLock?.acquire(60_000L) }
+    }
+
+    private fun releaseParkingWakeLock() {
+        runCatching { if (parkingWakeLock?.isHeld == true) parkingWakeLock?.release() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -848,9 +1067,14 @@ class ClusterService : Service() {
             ClusterRepository.drivingMode.value
         ) {
             if (!foregroundActive) {
-                startForegroundSafe(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                startForegroundSafe(baseForegroundTypes())
             }
         }
+        // OxygenOS sometimes unbinds the notification listener after an app
+        // update or process kill, which silently stops BOTH call mirroring
+        // and navigation mirroring. Ask the system to rebind ours (a no-op
+        // when it is already bound or the user never granted access).
+        rebindNotificationListener()
         if (!hasBluetoothPermission()) return START_STICKY
         // Always handle the requested action HERE, in onStartCommand, which is
         // guaranteed to run after onCreate has set ClusterRepository.service.
@@ -1047,7 +1271,19 @@ class ClusterService : Service() {
             .apply()
         reconnectJob?.cancel()
         reconnectJob = null
+        cancelAutoWatchdog()
         reconnectAttempts = 0
+        // A pending auto connect (or any unestablished attempt) must be torn
+        // down first: attemptConnect would otherwise bail on gatt != null
+        // and the rider's tap would do nothing while the controller waits.
+        if (gatt != null && !connectionEstablished) {
+            val pending = gatt
+            gatt = null
+            autoPending = false
+            writeChar = null
+            closeGattSafely(pending, disconnectFirst = true)
+            FrameLog.note("CONNECT tap - dropped pending attempt for a direct try")
+        }
         attemptConnect(target)
     }
 
@@ -1065,8 +1301,12 @@ class ClusterService : Service() {
             .apply()
     }
 
-    /** Low-level connect used by both user taps and the retry loop. */
-    private fun attemptConnect(address: String) {
+    /**
+     * Low-level connect used by user taps (direct) and the retry loop.
+     * [auto] requests a pending autoConnect: the controller scans for the
+     * cluster with no timeout and connects when it reappears.
+     */
+    private fun attemptConnect(address: String, auto: Boolean = false) {
         // The bike icon is the only permission to touch BLE. Auto or manual
         // connects are both refused while it is off.
         if (!ClusterRepository.drivingMode.value) {
@@ -1101,15 +1341,96 @@ class ClusterService : Service() {
             connectWhenBonded(device, address)
             return
         }
-        doConnect(device, address)
+        doConnect(device, address, auto)
     }
 
-    private fun doConnect(device: BluetoothDevice, address: String) {
+    private fun doConnect(device: BluetoothDevice, address: String, auto: Boolean = false) {
         if (gatt != null) return
-        FrameLog.note("CONNECT GATT $address")
+        FrameLog.note("CONNECT GATT $address mode=${if (auto) "auto" else "direct"}")
         Log.i(TAG, "connectGatt -> $address")
-        gatt = device.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-        armConnectWatchdog()
+        // On redial attempts, clear the framework's cached GATT table first:
+        // after repeated drops the stack can wedge on a stale cache and
+        // every connectGatt fails with status 133 (GATT_ERROR) until the
+        // cache is flushed. Reflection-only, best-effort, retries only.
+        if (reconnectAttempts > 0) {
+            runCatching {
+                device.javaClass.getMethod("refresh").invoke(device)
+            }.onFailure { FrameLog.note("GATT cache refresh skipped: ${it.message}") }
+        }
+        val newGatt = try {
+            device.connectGatt(this, auto, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        } catch (e: Exception) {
+            // A throw here (permission revoked mid-flight, stack busy)
+            // previously escaped into the reconnect coroutine and silently
+            // ended all retrying.
+            FrameLog.note("CONNECT GATT threw for $address: ${e.message} - retrying")
+            if (auto) scheduleAutoRetry(address) else scheduleReconnect()
+            return
+        }
+        if (newGatt == null) {
+            // Stack busy: connectGatt refused outright. The connect watchdog
+            // would bail on gatt==null without scheduling anything, leaving
+            // the link dead until the user intervened. Retry via backoff.
+            FrameLog.note("CONNECT GATT returned null for $address - retrying")
+            if (auto) scheduleAutoRetry(address) else scheduleReconnect()
+            return
+        }
+        gatt = newGatt
+        autoPending = auto
+        // A pending auto connect has no app-side deadline: the controller
+        // keeps scanning (screen off included) until the cluster appears.
+        // Only a long recycle watchdog guards a wedged stack. A direct
+        // attempt keeps the 35 s stall watchdog.
+        if (auto) armAutoWatchdog() else armConnectWatchdog()
+    }
+
+    private fun cancelAutoWatchdog() {
+        autoWatchdog?.cancel()
+        autoWatchdog = null
+    }
+
+    /**
+     * An auto connect that could not even be started (stack busy, permission
+     * revoked mid-flight) must not re-enter scheduleReconnect synchronously -
+     * that would spin connectGatt in a hot loop. Wait, then re-pend.
+     */
+    private fun scheduleAutoRetry(address: String) {
+        if (manualDisconnect || reconnectJob?.isActive == true) return
+        FrameLog.note("AUTO RETRY in ${AUTO_RETRY_DELAY_MS / 1000}s")
+        reconnectJob = scope.launch {
+            delay(AUTO_RETRY_DELAY_MS)
+            reconnectJob = null
+            if (manualDisconnect || !ClusterRepository.drivingMode.value || gatt != null) {
+                return@launch
+            }
+            if (adapter?.isEnabled != true) return@launch
+            attemptConnect(address, auto = true)
+        }
+    }
+
+    /**
+     * A pending auto connect that never links up in ~10 minutes is recycled
+     * (close + fresh pending auto connect) so a wedged GATT client cannot
+     * sit deaf forever. It deliberately does NOT fall back to direct
+     * attempts - the controller scan is the whole point of this state.
+     */
+    private fun armAutoWatchdog() {
+        cancelAutoWatchdog()
+        autoWatchdog = scope.launch {
+            delay(ReconnectPolicy.AUTO_RECYCLE_MS)
+            if (!autoPending || connectionEstablished || gatt == null) return@launch
+            val address = lastAddress
+            FrameLog.note("AUTO CONNECT recycle after ${ReconnectPolicy.AUTO_RECYCLE_MS / 1000}s - re-pending")
+            val stale = gatt
+            gatt = null
+            autoPending = false
+            writeChar = null
+            closeGattSafely(stale, disconnectFirst = true)
+            if (address != null && !manualDisconnect &&
+                ClusterRepository.drivingMode.value) {
+                attemptConnect(address, auto = true)
+            }
+        }
     }
 
     /** Wait for the pairing broadcast, with a hard timeout so we never stall. */
@@ -1200,12 +1521,18 @@ class ClusterService : Service() {
         val g = gatt
         gatt = null
         writeChar = null
+        discoveryStarted = false
+        discoveryFailures = 0
         connectionEstablished = false
         closeGattSafely(g, disconnectFirst = true)
         connectWatchdog?.cancel()
         connectWatchdog = null
+        cancelAutoWatchdog()
+        autoPending = false
         keepaliveJob?.cancel()
         keepaliveJob = null
+        weatherRefreshJob?.cancel()
+        weatherRefreshJob = null
         navJob?.cancel()
         navJob = null
         trafficJob?.cancel()
@@ -1220,14 +1547,24 @@ class ClusterService : Service() {
     }
 
     /**
-     * Retry a lost link with capped exponential backoff. A failed attempt
-     * (status 147) and a real drop (status 8) both land here, but a manual
-     * disconnect or Bluetooth-off never does - no endless retry loop.
+     * Recover a lost link. A failed attempt (status 147) and a real drop
+     * (status 8) both land here, but a manual disconnect or Bluetooth-off
+     * never does - no endless retry loop.
+     *
+     * Hybrid strategy (see [ReconnectPolicy]): the first two retries are
+     * quick direct connects (they cover the common transient fade in
+     * seconds); after that a single pending autoConnect is handed to the
+     * Bluetooth controller, which scans with the screen off and reconnects
+     * the instant the cluster reappears - no wake lock, no coroutine timer
+     * for Doze to freeze, no 30 s timeout burning radio while parked.
      */
     private fun scheduleReconnect() {
         val address = lastAddress ?: return
         if (!ClusterRepository.drivingMode.value) return
         if (manualDisconnect || reconnectJob?.isActive == true) return
+        // Already waiting on the controller: a second pending attempt (or a
+        // timer racing it) would only fight the live one.
+        if (autoPending && gatt != null && !connectionEstablished) return
         val adapter = adapter
         if (adapter == null || !adapter.isEnabled) {
             ClusterRepository.telemetry.value = ClusterRepository.telemetry.value.copy(
@@ -1240,21 +1577,46 @@ class ClusterService : Service() {
         if (gatt != null && !connectionEstablished) {
             val stale = gatt
             gatt = null
+            autoPending = false
             writeChar = null
             closeGattSafely(stale, disconnectFirst = true)
             FrameLog.note("Dropped stale unconnected GATT before redial")
         }
         connectWatchdog?.cancel()
         connectWatchdog = null
-        val idx = reconnectAttempts.coerceIn(0, RECONNECT_DELAYS.lastIndex)
-        val delayMs = RECONNECT_DELAYS[idx]
+        cancelAutoWatchdog()
+        val attempt = reconnectAttempts
         reconnectAttempts++
-        FrameLog.note("RECONNECT in ${delayMs / 1000}s (attempt $reconnectAttempts)")
+        val delayMs = ReconnectPolicy.directDelayMs(attempt)
+        if (delayMs == null) {
+            // AUTO: hand the search to the controller. Release the wake lock
+            // (the controller scan runs screen-off without it) and keep the
+            // foreground service + notification alive so the process - and
+            // its GATT client registration - stay put while waiting.
+            releaseWakeLock()
+            FrameLog.note("RECONNECT mode=auto attempt=$reconnectAttempts (waiting for cluster)")
+            ClusterRepository.telemetry.value = ClusterRepository.telemetry.value.copy(
+                error = "Waiting for cluster - out of range or bike off")
+            updateNotification()
+            attemptConnect(address, auto = true)
+            return
+        }
+        // DIRECT retries: keep the CPU awake across the short delay. Without
+        // this, a screen-off Doze freeze pauses the coroutine delay and the
+        // bike is only redialled after the user opens the app again.
+        acquireWakeLock()
+        FrameLog.note("RECONNECT mode=direct in ${delayMs / 1000}s (attempt $reconnectAttempts)")
         reconnectJob = scope.launch {
             delay(delayMs)
             reconnectJob = null
-            if (manualDisconnect || gatt != null) return@launch
-            if (adapter?.isEnabled != true) return@launch
+            if (manualDisconnect || !ClusterRepository.drivingMode.value || gatt != null) {
+                releaseWakeLock()
+                return@launch
+            }
+            if (adapter?.isEnabled != true) {
+                releaseWakeLock()
+                return@launch
+            }
             attemptConnect(address)
         }
     }
@@ -1266,6 +1628,7 @@ class ClusterService : Service() {
             "Out of range - searching for cluster"
         status == GATT_CONN_TIMEOUT -> "Link lost - reconnecting"
         status == GATT_CONN_TERMINATE_PEER_USER -> "Cluster switched off - searching"
+        status == 133 -> "Bluetooth stack busy (133) - reconnecting"
         else -> "Link lost (status $status) - reconnecting"
     }
 
@@ -1323,14 +1686,25 @@ class ClusterService : Service() {
         speedAlertJob?.cancel()
         val frame = ClusterControlFrames.buildHighSpeedAlertFrame()
         speedAlertJob = scope.launch {
-            repeat(3) {
-                write(frame)
-                delay(120L)
+            // The dash renders the alert card only while the navigation bridge
+            // is not re-asserting the nav screen, so the alert owns the dash for
+            // a short burst and the bridge resumes immediately afterwards.
+            speedAlertBurst = true
+            navRowDirty = true
+            val me = coroutineContext[Job]
+            try {
+                repeat(5) {
+                    write(frame)
+                    delay(700L)
+                }
+            } finally {
+                speedAlertBurst = false
+                if (speedAlertJob === me) speedAlertJob = null
+                // Release the latched alert row so navigation renders again.
+                // Runs even when the burst is cancelled (limit changed/off).
+                withContext(NonCancellable) { write(buildNavText("")) }
             }
-            speedAlertJob = null
         }
-        buzz(180)
-        postSpeedAlertNotification(speed, limit)
         FrameLog.note("SPEED ALERT $speed >= $limit -> cluster HIGH SPEED ALERT frame")
         FeatureVerification.log("Speed alert", Status.APPLIED,
             "$speed >= $limit km/h", "5B 4C HIGH SPEED ALERT")
@@ -1341,6 +1715,8 @@ class ClusterService : Service() {
         speedAlertActive = false
         speedAlertJob?.cancel()
         speedAlertJob = null
+        // The row may still hold the alert text - let the bridge release it.
+        navRowDirty = true
         runCatching {
             getSystemService(NotificationManager::class.java)?.cancel(NOTIF_SPEED_ALERT)
         }
@@ -1355,7 +1731,31 @@ class ClusterService : Service() {
     /** Settings "Test" button: fire the alert without waiting for a crossing. */
     fun testSpeedAlert() {
         val limit = ClusterRepository.highSpeedAlertSpeed.value
+        speedAlertActive = true
         fireSpeedAlert(limit + 1, limit)
+    }
+
+    /**
+     * Adopt [location] as the live fix when it is usable AND not older than
+     * the fix already held. The monotonic guard matters: providers replay
+     * cached fixes on registration, and without it a minutes-old cache
+     * landing after a fresh GPS fix rewound the rider to the ride start
+     * (weather then showed the starting neighbourhood all journey).
+     * A small future-skew allowance covers GPS-vs-wall-clock differences.
+     * Returns true when adopted.
+     */
+    private fun adoptLiveFix(location: Location): Boolean {
+        if (location.time <= 0L || location.time < liveFixTimeMs) return false
+        val age = System.currentTimeMillis() - location.time
+        if (age !in -60_000L..300_000L) return false
+        // 1 km cap matches WeatherLocationPicker: urban-canyon fixes at
+        // 500-1000 m accuracy are still far better than ride-start stale.
+        if (location.accuracy > 1000f) return false
+        liveLatLng = location.latitude to location.longitude
+        liveFixAtMs = System.currentTimeMillis()
+        liveFixTimeMs = location.time
+        if (location.hasAccuracy()) gpsAccuracyM = location.accuracy
+        return true
     }
 
     /** GPS speed for the Kalman fusion with the cluster speedometer. */
@@ -1372,14 +1772,8 @@ class ClusterService : Service() {
         val listener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
                 gpsSpeedMps = if (location.hasSpeed()) location.speed else -1f
-                gpsAccuracyM = location.accuracy
-                // Keep the freshest usable fix for weather. A stale GPS cache
-                // must not masquerade as the rider's current position.
-                val age = System.currentTimeMillis() - location.time
-                if (location.time > 0L && age in 0..300_000L && location.accuracy <= 500f) {
-                    liveLatLng = location.latitude to location.longitude
-                    liveFixAtMs = System.currentTimeMillis()
-                }
+                if (location.hasAccuracy()) gpsAccuracyM = location.accuracy
+                adoptLiveFix(location)
             }
             override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
             override fun onProviderEnabled(provider: String) {}
@@ -1388,11 +1782,18 @@ class ClusterService : Service() {
         gpsListener = listener
         val thread = HandlerThread("JupiterGps").also { it.start() }
         gpsThread = thread
-        listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).forEach { p ->
+        listOf(
+            LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER,
+        ).forEach { p ->
             runCatching<Unit> {
                 manager.requestLocationUpdates(p, 2_000L, 0f, listener, thread.looper)
-            }
+            }.onFailure { FrameLog.note("GPS updates unavailable for $p: ${it.message}") }
         }
+        // Seed from provider caches so weather/place have a point immediately,
+        // before the stream's first live fix lands.
+        refreshLiveLocationNow()
     }
 
     private fun stopGpsSpeed() {
@@ -1493,6 +1894,14 @@ class ClusterService : Service() {
             wasEcoMode = ecoNow
         }
         lastEcoFrameAtMs = if (t.ignitionOn) nowMs else 0L
+        // Per-trip cluster values: trip distance (0x10) + selected trip's
+        // average economy (0x19) belong to whichever trip the dash is
+        // currently showing - the one last selected from the app.
+        if (t.connected && t.ignitionOn) {
+            RideStore.captureTrip(
+                ClusterRepository.selectedTrip.value,
+                t.tripMeterKm, t.averageFuelEconomy)
+        }
         if ((raw[1].toInt() and 0xFF) == 0x10) {
             voiceBridge.onSwitchAction(raw[12].toInt() and 0x3F)
         }
@@ -1509,7 +1918,7 @@ class ClusterService : Service() {
         checkSpeedAlert(t)
         // Speed fusion was removed: the cluster's own speed is authoritative,
         // and the GPS-derived estimate never updated reliably on the bike.
-        RideStore.onFrame(t, primary)
+        RideStore.onFrame(t, primary, ClusterRepository.highSpeedAlertSpeed.value)
         // Back up a new odometer reading as soon as it arrives instead of
         // waiting for the next five-minute sync pass (or an app open).
         if (t.odometerKm > 0 && t.odometerKm != lastSeenOdoKm) {
@@ -1519,6 +1928,10 @@ class ClusterService : Service() {
         if (!t.ignitionOn && RideStore.activeRideStartMs() != 0L) {
             // Do not wait for a separate BLE disconnect. Fold this ignition-off
             // frame into the ride, persist the complete snapshot, then upload.
+            // Remember Range/Avg Economy from this last riding moment first:
+            // the off frame itself carries economy 0.
+            RideStore.rememberLastConnected(
+                ClusterRepository.telemetry.value.copy(frameCount = maxOf(t.frameCount, 1L)))
             RideStore.onDisconnected()
             RideStore.discardResumableRide()
             scope.launch { uploadPendingRides() }
@@ -1533,6 +1946,16 @@ class ClusterService : Service() {
         val state = coldStartTracker.update(t)
         ClusterRepository.warmup.value = state
         RideStore.warmupLastRunMs = coldStartTracker.getLastRunMs()
+        // First completion today: persist locally and push app-state to the
+        // cloud right away, so an app update/restart today cannot restart
+        // the cold-start sequence (the tracker also suppresses it in-memory).
+        if (state.completedDay.isNotBlank() &&
+            state.completedDay != RideStore.warmupCompletedDay
+        ) {
+            RideStore.warmupCompletedDay = state.completedDay
+            FrameLog.note("WARMUP completed ${state.completedDay} - backing up to cloud")
+            scheduleAppStateBackup()
+        }
         // Fire as soon as the Home card shows a completed warm-up. Waiting for
         // a STARTING->READY edge lost the notice when the app connected after
         // the warm-up had already finished, or when a call owned the row at
@@ -1647,11 +2070,19 @@ class ClusterService : Service() {
     }
 
     /**
-     * Capture the parking spot the instant the link drops. Save the best cached
-     * fix immediately (so a drop always leaves a spot), then try to improve it
-     * with a fresh fix for up to 5 s. The saved time is the disconnect time, not
-     * the GPS fix time, so "Saved" stays accurate. [connectionEstablished] keeps
-     * the spot frozen until the next real connect/disconnect cycle.
+     * Capture the parking spot the instant the link drops. The best fix already
+     * held is stored immediately (so a drop always leaves a spot), then a live
+     * fix is hunted for up to 30 s and replaces it only if better. The saved
+     * time is the disconnect time, not the GPS fix time, so "Saved" stays
+     * accurate. [connectionEstablished] keeps the spot frozen until the next
+     * real connect/disconnect cycle.
+     *
+     * Candidates are the live fix this service records every 2 s while linked
+     * (snapshotted by callers BEFORE stopGpsSpeed clears its accuracy) plus
+     * each provider's last-known fix. The previous picker took simply the
+     * newest last-known by timestamp with no age/accuracy sanity, so a stale
+     * cache from another place was saved as "parked here now" and the spot
+     * appeared to never update.
      */
     @SuppressLint("MissingPermission")
     private fun saveParkedLocation(
@@ -1666,16 +2097,18 @@ class ClusterService : Service() {
             FrameLog.note("PARKED $msg")
             if (reportStatus) ClusterRepository.parkedStatus.value = msg
         }
-        val locationAllowed =
-            ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_FINE_LOCATION) ==
-                PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
-                PackageManager.PERMISSION_GRANTED
-        if (!locationAllowed) {
+        if (!hasLocationPermission()) {
             report("no location permission")
             return
         }
         val manager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        val now = System.currentTimeMillis()
+        // Refresh keeps the original parking time: only the coordinates may be
+        // corrected, never the moment the scooter was parked.
+        val savedAt = if (preserveAtMs > 0) preserveAtMs else now
+
+        data class Cand(val lat: Double, val lng: Double, val acc: Float,
+                        val time: Long, val live: Boolean)
         // PASSIVE_PROVIDER aggregates fixes other apps (Maps, etc.) already took
         // and is often far fresher than GPS/NETWORK's own last-known values.
         val knownProviders = listOf(
@@ -1683,42 +2116,102 @@ class ClusterService : Service() {
             LocationManager.NETWORK_PROVIDER,
             LocationManager.PASSIVE_PROVIDER,
         )
+        val cands = mutableListOf<Cand>()
+        val liveFix = liveLatLng
+        if (liveFix != null && liveFixTimeMs > 0L) {
+            cands += Cand(liveFix.first, liveFix.second,
+                if (gpsAccuracyM > 0f) gpsAccuracyM else 0f, liveFixTimeMs, live = true)
+        }
+        for (p in knownProviders) {
+            val l = runCatching { manager.getLastKnownLocation(p) }.getOrNull() ?: continue
+            cands += Cand(l.latitude, l.longitude, l.accuracy, l.time, live = false)
+        }
+        val usable = cands.filter {
+            (it.lat != 0.0 || it.lng != 0.0) && (it.acc <= 0f || it.acc <= 500f)
+        }
+        // Prefer fixes taken in the last 15 minutes; among those the newest
+        // wins, with accuracy breaking ties within 15 s (all are the same
+        // stopped scooter, so a sharper fix beats a marginally newer blurry one).
+        val freshPool = usable.filter { now - it.time in 0L..(15 * 60_000L) }
+        val pool = if (freshPool.isNotEmpty()) freshPool else usable
+        val chosen: Cand? = if (pool.isEmpty()) null else {
+            val newest = pool.maxOf { it.time }
+            pool.filter { newest - it.time <= 15_000L }
+                .minByOrNull { if (it.acc > 0f) it.acc else Float.MAX_VALUE }
+                ?: pool.maxByOrNull { it.time }
+        }
+        fun storeCand(c: Cand, fresh: Boolean) {
+            ParkingRepository.save(c.lat, c.lng, c.acc, savedAt,
+                approximate = !fresh || c.acc > 50f)
+            // Back the spot up to the cloud NOW, not at the next 5-minute
+            // pass: parking is often followed by the app being frozen or
+            // killed, and the spot must survive an update/reinstall too.
+            scheduleAppStateBackup()
+            report("${if (fresh) "fresh fix" else "cached fix"} " +
+                "${"%.5f,%.5f".format(c.lat, c.lng)} acc=${c.acc.toInt()}m" +
+                if (c.live) " (recorded while linked)" else "")
+        }
+        // Never wait for a fresh fix before the Find tab has a spot.
+        if (chosen != null) {
+            val fresh = pool === freshPool && now - chosen.time < 60_000L
+            storeCand(chosen, fresh)
+        }
+
         val activeProviders = knownProviders.filter {
             runCatching { manager.isProviderEnabled(it) }.getOrDefault(false)
         }
-        if (activeProviders.isEmpty()) report("no location provider enabled")
-
-        val fallback = knownProviders
-            .mapNotNull { runCatching { manager.getLastKnownLocation(it) }.getOrNull() }
-            .maxByOrNull { it.time }
-        // Refresh keeps the original parking time: only the coordinates may be
-        // corrected, never the moment the scooter was parked.
-        val savedAt = if (preserveAtMs > 0) preserveAtMs else System.currentTimeMillis()
-        fun store(l: Location, fresh: Boolean) {
-            ParkingRepository.save(
-                l.latitude, l.longitude, l.accuracy, savedAt, approximate = !fresh)
-            report("${if (fresh) "fresh fix" else "cached fix"} " +
-                "${"%.5f,%.5f".format(l.latitude, l.longitude)}")
+        if (activeProviders.isEmpty()) {
+            if (chosen == null) report("no location fix available")
+            else report("no location provider enabled - kept cached fix")
+            return
         }
-        // Never wait for a fresh fix before the Find tab has a spot.
-        fallback?.let { store(it, fresh = false) }
 
-        var saved = fallback != null
+        // Hunt for a better live fix. A cold GPS fix with the screen off can
+        // take far longer than the old 5 s, so the window is 30 s and a
+        // dedicated wake lock keeps Doze from starving it. The best fix seen
+        // (by accuracy) wins — the first delivered fix used to overwrite a
+        // good fallback even when it was a kilometre-wide network fix.
+        acquireParkingWakeLock()
+        var finished = false
+        var bestSeen: Location? = null
         lateinit var timeout: Runnable
         lateinit var listenerRef: LocationListener
         fun stopUpdates() {
             activeProviders.forEach { p -> runCatching { manager.removeUpdates(listenerRef) } }
         }
+        fun finish() {
+            if (finished) return
+            finished = true
+            main.removeCallbacks(timeout)
+            stopUpdates()
+            releaseParkingWakeLock()
+            val b = bestSeen ?: return
+            val beats = chosen == null || b.time > chosen.time ||
+                (b.accuracy > 0f && (chosen.acc <= 0f || b.accuracy < chosen.acc))
+            if (epoch == parkingEpoch && beats) {
+                storeCand(
+                    Cand(b.latitude, b.longitude, b.accuracy, b.time, live = false),
+                    fresh = System.currentTimeMillis() - b.time < 60_000L)
+            }
+        }
         listenerRef = object : LocationListener {
             override fun onLocationChanged(location: Location) {
-                if (saved || epoch != parkingEpoch) return
-                // LocationManager can replay a cached fix immediately. Never let
-                // an older replay replace the best fix we already captured.
-                if (fallback != null && location.time <= fallback.time) return
-                saved = true
-                main.removeCallbacks(timeout)
-                stopUpdates()
-                store(location, fresh = savedAt - location.time < 60_000L)
+                if (finished) return
+                if (epoch != parkingEpoch) { finish(); return }
+                // LocationManager can replay a cached fix immediately. Never
+                // let a replay at or before the stored fix replace it.
+                if (chosen != null && location.time <= chosen.time) return
+                val cur = bestSeen
+                val accOf = { l: Location ->
+                    if (l.hasAccuracy() && l.accuracy > 0f) l.accuracy else Float.MAX_VALUE
+                }
+                val better = cur == null || accOf(location) < accOf(cur) ||
+                    (accOf(location) == accOf(cur) && location.time > cur.time)
+                if (better) bestSeen = location
+                // Sharp enough: stop the hunt now instead of burning battery.
+                if (location.hasAccuracy() && location.accuracy <= 25f &&
+                    System.currentTimeMillis() - location.time < 60_000L
+                ) finish()
             }
             override fun onStatusChanged(provider: String?, status: Int,
                                          extras: android.os.Bundle?) {}
@@ -1726,19 +2219,22 @@ class ClusterService : Service() {
             override fun onProviderDisabled(provider: String) {}
         }
         timeout = Runnable {
-            if (saved || epoch != parkingEpoch) return@Runnable
-            saved = true
-            stopUpdates()
-            report("no location fix available")
+            val hadCandidate = chosen != null || bestSeen != null
+            finish()
+            // Nothing stored and nothing better arrived: say so. When a
+            // fallback was stored it simply stays.
+            if (!hadCandidate && epoch == parkingEpoch) {
+                report("no location fix available")
+            }
         }
         // requestLocationUpdates is more reliable than requestSingleUpdate on
-        // OEM stacks that silently drop one-shot requests. First fix wins.
+        // OEM stacks that silently drop one-shot requests.
         activeProviders.forEach { p ->
             runCatching<Unit> {
                 manager.requestLocationUpdates(p, 1_000L, 0f, listenerRef, Looper.getMainLooper())
-            }
+            }.onFailure { FrameLog.note("PARKED fix request denied for $p: ${it.message}") }
         }
-        main.postDelayed(timeout, 5_000L)
+        main.postDelayed(timeout, 30_000L)
     }
 
     /** Find-tab button: re-capture the coordinates, keeping the parking time. */
@@ -1784,50 +2280,87 @@ class ClusterService : Service() {
         text: String,
         holdMs: Long,
         untilDismissed: Boolean = false,
+        senderName: String = "",
     ) {
+        // DND hides cluster notification cards (its toggle promise): calls and
+        // messages are neither sent to the dash nor queued behind the job.
+        if (ClusterRepository.clusterDnd.value) {
+            FrameLog.note("PHONE EVENT suppressed by DND: '$text'")
+            return
+        }
+        // The dash latches this card's rows; the nav bridge must blank-release
+        // the navigation row once the card is gone.
+        navRowDirty = true
         // The warm-up notice yields to the active phone card via phoneEventJob
         // instead of being cancelled, so it resumes automatically afterwards.
         phoneEventJob?.cancel()
         phoneEventJob = scope.launch {
-            if (isCall) {
-                // Missed calls are read from the call log into 0x4A byte 10,
-                // not derived from caller cards. Keep the log entry for debugging.
-                FrameLog.note("CALL trigger '$text' - missedCalls=${currentMissedCalls()}")
-            }
-            val pages = if (isCall) listOf(text)
-                else com.jupiterconnect.nav.PhoneEventFormat.pages(text)
-            val started = System.currentTimeMillis()
-            val until = started + holdMs
-            if (isCall) {
-                // TVS Connect's Jupiter branch writes one 20-byte frame. The
-                // legacy 21-byte sub-ID sequence is kept behind a debug flag
-                // for A/B testing against the dash.
-                val packets = if (ClusterRepository.legacyCallerPackets.value) {
-                    buildCallerPackets(text, contactName = text)
-                } else listOf(buildCallerFrame(text))
-                // An incoming call stays on the dash until its notification is
-                // removed (answered, rejected or missed), not just for 5 s.
-                while (isActive && (untilDismissed || System.currentTimeMillis() < until)) {
-                    packets.forEach { write(it) }
-                    delay(500L)
+            val me = coroutineContext[Job]
+            try {
+                if (isCall) {
+                    // Missed calls are read from the call log into 0x4A byte 10,
+                    // not derived from caller cards. Keep the log entry for debugging.
+                    FrameLog.note("CALL trigger '$text' - missedCalls=${currentMissedCalls()}")
                 }
-            } else {
-                while (isActive && System.currentTimeMillis() < until) {
-                    val elapsed = System.currentTimeMillis() - started
-                    val slot = (elapsed * pages.size / holdMs).toInt().coerceIn(0, pages.lastIndex)
-                    val page = pages[slot]
-                    // 0x4C is Jupiter's message row; 0x53 covers other clusters.
-                    write(buildMessageRow(page))
-                    write(buildMessageFrame(page))
-                    delay(500L)
+                val pages = if (isCall) listOf(text)
+                    else com.jupiterconnect.nav.PhoneEventFormat.pages(text)
+                val started = System.currentTimeMillis()
+                // Keep every 17-byte page on screen long enough; no message content
+                // is dropped just because a notification is long.
+                val messageHoldMs = maxOf(holdMs, pages.size * 1_200L)
+                // A call card waits for its notification to go away, but never
+                // forever: WhatsApp keeps an ongoing-call notification alive for
+                // the whole call, which used to hide navigation until it ended.
+                val until = started + when {
+                    isCall && untilDismissed -> CALL_CARD_MAX_MS
+                    isCall -> holdMs
+                    else -> messageHoldMs
                 }
+                if (isCall) {
+                    // TVS Connect's Jupiter branch writes one 20-byte frame. The
+                    // legacy 21-byte sub-ID sequence is kept behind a debug flag
+                    // for A/B testing against the dash.
+                    val packets = if (ClusterRepository.legacyCallerPackets.value) {
+                        buildCallerPackets(text, contactName = text)
+                    } else listOf(buildCallerFrame(text))
+                    // An incoming call stays on the dash until its notification is
+                    // removed (answered, rejected or missed), capped above.
+                    while (isActive && System.currentTimeMillis() < until) {
+                        packets.forEach { write(it) }
+                        delay(500L)
+                    }
+                } else {
+                    // 0x53 carries the sender NAME only (official
+                    // createSendSMSNameArray), sent statically at the start.
+                    // Paging body chunks through 0x53 made the card's icon cell
+                    // flicker per chunk (blank envelope / smile glyph), so body
+                    // paging stays on the Jupiter 0x4C row only.
+                    if (senderName.isNotBlank()) {
+                        repeat(3) {
+                            write(buildMessageFrame(senderName.take(17)))
+                            delay(120L)
+                        }
+                    }
+                    while (isActive && System.currentTimeMillis() < until) {
+                        val elapsed = System.currentTimeMillis() - started
+                        val slot = (elapsed * pages.size / messageHoldMs).toInt().coerceIn(0, pages.lastIndex)
+                        val page = pages[slot]
+                        write(buildMessageRow(page))
+                        delay(500L)
+                    }
+                }
+                if (!isActive) return@launch
+                if (isCall) finishCallCard() else {
+                    // Clear ONLY the 0x4C row (twice, nav blank-release style).
+                    // An empty 0x53 frame reopens a blank envelope card that
+                    // then sits on the dash with nothing displayed in it.
+                    write(buildMessageRow(""))
+                    delay(150L)
+                    write(buildMessageRow(""))
+                }
+            } finally {
+                if (phoneEventJob === me) phoneEventJob = null
             }
-            if (!isActive) return@launch
-            if (isCall) finishCallCard() else {
-                write(buildMessageRow(""))
-                write(buildMessageFrame(""))
-            }
-            phoneEventJob = null
         }
     }
 
@@ -1904,10 +2437,88 @@ class ClusterService : Service() {
                 coldStartTracker.setLastRunMs(ms)
             }
         }
+        // Cold-start completion day travels too: after a reinstall/update on
+        // the same day the tracker must not restart the sequence.
+        val completedDay = state.optString("warmup_completed_day", "")
+        if (completedDay.isNotBlank()) {
+            RideStore.warmupCompletedDay = completedDay
+            coldStartTracker.setCompletedDay(completedDay)
+        }
         val day = state.optString("warmup_notice_day", "")
         if (day.isNotBlank()) {
             warmupNoticePrefs().edit().putString("last_day", day).apply()
         }
+        // Parked spot: uploaded with every state sync but previously never
+        // read back, so an update/reinstall silently lost it - and the next
+        // upload then erased it from the cloud too. Newer parked wins.
+        val parkedAt = state.optLong("parked_at_ms", 0L)
+        if (parkedAt > 0L && state.has("parked_lat") && state.has("parked_lng")) {
+            val localAt = RideStore.parkedLocation.value?.atMs ?: 0L
+            if (parkedAt > localAt) {
+                ParkingRepository.save(
+                    lat = state.optDouble("parked_lat", 0.0),
+                    lng = state.optDouble("parked_lng", 0.0),
+                    accuracyM = state.optDouble("parked_accuracy_m", 0.0).toFloat(),
+                    atMs = parkedAt,
+                    approximate = state.optBoolean("parked_approximate", false),
+                )
+                FrameLog.note("PARKED restored from cloud")
+            }
+        }
+        // Display settings, overspeed alert and voice brightness: same
+        // story - uploaded, never restored, so every update reset them to
+        // defaults and the next upload overwrote the cloud with defaults.
+        if (state.has("illumination")) {
+            val current = ClusterRepository.appliedSettings.value
+            val changed = ClusterRepository.restoreDisplaySettings(
+                state.optInt("illumination", current.illumination),
+                state.optInt("tsl", current.tsl),
+                state.optInt("regen", current.regen),
+                state.optInt("ride_mode", current.rideMode),
+            )
+            // Re-assert the restored values on the cluster itself.
+            if (changed) applyClusterSettings()
+        }
+        // Overspeed settings are last-writer-wins by timestamp: a stale
+        // cloud copy (e.g. the pre-fix default false, or a backup that
+        // never landed) must not overwrite a newer local toggle on every
+        // sync pass - that loop kept turning the alert back OFF.
+        val cloudSpeedAt = state.optLong("high_speed_alert_at", 0L)
+        val localSpeedAt = ClusterRepository.speedAlertLocalAt()
+        if (localSpeedAt == 0L || cloudSpeedAt >= localSpeedAt) {
+            if (state.has("high_speed_limit")) {
+                ClusterRepository.setHighSpeedAlertSpeed(
+                    state.optInt("high_speed_limit", 60))
+            }
+            if (state.has("high_speed_alert")) {
+                ClusterRepository.setHighSpeedAlert(
+                    state.optBoolean("high_speed_alert", false))
+            }
+        } else {
+            FrameLog.note(
+                "OVERSPEED cloud stale (cloudAt=$cloudSpeedAt localAt=$localSpeedAt) - keeping local")
+        }
+        if (state.has("brightness")) {
+            ClusterRepository.setBrightness(state.optInt("brightness", 3))
+        }
+        // Odometer round-trip: app-state carries it (uploaded every sync), so
+        // restore it here — Home showed 0 km after an update until the bike
+        // reconnected, because nothing ever read these fields back.
+        val stateOdo = maxOf(
+            state.optDouble("odometer_km", 0.0),
+            state.optDouble("cloud_odometer_km", 0.0),
+        )
+        if (stateOdo > 0.0) {
+            CloudGarageStore.adoptOdometer(stateOdo)
+            RideStore.adoptCloudOdometer(stateOdo)
+        }
+        // Range/Avg Economy ride along in app-state (range_km/economy_kmpl):
+        // adopt them only where the local last reading is missing, so Home
+        // shows the last connected figures after an update/reinstall too.
+        RideStore.adoptCloudLastValues(
+            distanceToEmptyKm = state.optInt("range_km", 0),
+            averageFuelEconomy = state.optInt("economy_kmpl", 0),
+        )
     }
 
     /** Cloud pull result: total rows in `jc_rides`, and rows newly restored. */
@@ -1962,20 +2573,103 @@ class ClusterService : Service() {
 
     /** The call notification disappeared: stop re-sending 0x43 and clear the card. */
     fun clearPhoneEvent() {
-        phoneEventJob?.cancel()
+        val job = phoneEventJob
         phoneEventJob = null
         scope.launch {
+            // Wait for the card loop to actually stop first: its last 0x43 frame
+            // could otherwise land after the clear and leave the call screen
+            // latched, hiding navigation until the next call.
+            job?.cancelAndJoin()
             write(buildCallerFrame(""))
             finishCallCard()
         }
     }
 
     fun sendBrightness(level: Int) {
-        scope.launch { write(buildBrightnessFrame(level)) }
+        // Same vehicle-control frame as the Display slider (the old
+        // RideLink-style buildBrightnessFrame layout was inconsistent with
+        // this cluster and contributed to erratic brightness).
+        val lvl = level.coerceIn(1, 5)
+        if (lvl == lastVoiceBrightnessSent) return
+        lastVoiceBrightnessSent = lvl
+        scope.launch {
+            val frame = ClusterControlFrames.buildVehicleControlFrame(
+                illumination = lvl, tsl = 0)
+            write(frame)
+            delay(150L)
+            write(frame)
+            FrameLog.note("VOICE BRIGHTNESS level $lvl -> vehicle control frame")
+        }
     }
 
+    /**
+     * Manual/voice screen switch: select frame PLUS its data frame, in the
+     * same order the traffic bridge uses. Sending the select alone (the old
+     * behaviour) left the dash on a blank placeholder screen.
+     */
     fun showScreen(id: Int) {
-        scope.launch { write(buildScreenSwitch(id)) }
+        scope.launch {
+            ClusterRepository.trafficScreen.value = id
+            write(buildScreenSwitch(id))
+            delay(300L)
+            var sent = false
+            when (id) {
+                TrafficScreen.WEATHER -> {
+                    val w = ClusterRepository.weather.value
+                    if (w != null) {
+                        write(buildLocationFrame(clusterPlaceLabel()))
+                        write(buildWeatherFrameWithCode(w.code, w.desc, w.aqi, w.rainPct))
+                        sent = true
+                    }
+                }
+                TrafficScreen.CRICKET -> {
+                    val c = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { TrafficClient.cricket() }.getOrNull()
+                    }
+                    if (c != null && (c.runs1 > 0 || c.runs2 > 0)) {
+                        write(buildCricketFrame(
+                            c.team1, c.team2, c.runs1, c.wickets1, c.overs1,
+                            c.runs2, c.wickets2, c.overs2, c.state))
+                        val head = buildString {
+                            if (c.match.isNotBlank()) append(c.match.take(7)).append(' ')
+                            append(c.team1).append(" VS ").append(c.team2)
+                        }.take(17)
+                        write(buildNavText(head, 0x4C))
+                        delay(1500L)
+                        val scoreLine = buildString {
+                            append(c.team1).append(' ').append(c.runs1).append('/').append(c.wickets1)
+                            append(' ').append(c.team2).append(' ').append(c.runs2).append('/').append(c.wickets2)
+                        }.take(17)
+                        write(buildNavText(scoreLine, 0x63))
+                        sent = true
+                    }
+                }
+                TrafficScreen.MARKET -> {
+                    val m = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { TrafficClient.market() }.getOrNull()
+                    }
+                    if (m != null) {
+                        write(buildMarketFrame(m.niftyPct, m.sensexPct))
+                        write(buildNavText(
+                            "N %d %+.1f".format(m.nifty.toInt(), m.niftyPct), 0x63))
+                        delay(250L)
+                        write(buildNavText(
+                            "S %d %+.1f".format(m.sensex.toInt(), m.sensexPct), 0x63))
+                        sent = true
+                    }
+                }
+                else -> {
+                    val n = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { TrafficClient.news() }.getOrNull()
+                    }
+                    if (n != null) {
+                        write(buildNewsFrame(n.headline))
+                        sent = true
+                    }
+                }
+            }
+            FrameLog.note("SCREEN SWITCH manual id=$id dataSent=$sent")
+        }
     }
 
     /** Return the dash to its normal screen after a traffic card finishes. */
@@ -1996,14 +2690,76 @@ class ClusterService : Service() {
 
     fun sendSocialCounts(wa: Int, fb: Int, ig: Int) {
         ClusterRepository.socialCounts.value = Triple(wa, fb, ig)
-        scope.launch { write(buildSocialCounts(wa, fb, ig)) }
+        scope.launch {
+            val b = carbonClusterByte()
+            write(buildSocialCounts(wa, fb, ig, b))
+            if (b > 0) lastCarbonSentByte = b
+        }
     }
 
     /** 5B 9C with the APK's real chats+messages bit packing. */
     fun sendSocialSplit(s: ClusterRepository.SocialSplit) {
         scope.launch {
+            val b = carbonClusterByte()
             write(ClusterControlFrames.buildSocialCountsV2(
-                s.waChats, s.waMsgs, s.fbChats, s.fbMsgs, s.instagram))
+                s.waChats, s.waMsgs, s.fbChats, s.fbMsgs, s.instagram, b))
+            if (b > 0) lastCarbonSentByte = b
+        }
+    }
+
+    /**
+     * Carbon byte for 0x9C byte 10 (U566 layout). TVS Connect sends its
+     * cumulative CO2 figure here on connect and the dash latches it for the
+     * Carbon Saving card; every 0x9C frame must carry it so social updates
+     * never blank the card back to 0g.
+     *
+     * Device-verified 2026-12-07 on the rider's Jupiter 125: a probe value
+     * of 100 in byte 10 displayed as "100g" on the Carbon Emission card,
+     * survived a Bluetooth disconnect (latched like the over-speed limit),
+     * and two identical frames still showed 100 (the dash sets, not adds).
+     * The dash renders the byte raw with a "g" suffix, so the only scale
+     * that fits a lifetime total in one byte - and matches the figure the
+     * app shows - is whole kilograms: our estimate rounded, capped 255.
+     * Rider decision (2026-12-08): send the kg number as-is and read the
+     * dash's "25g" as 25 kg. Do NOT convert to grams (25000 was capped at
+     * the dash's "999g" in probes). The value is sent automatically at
+     * connect only - there is no tap-to-show action in the app.
+     * A zero estimate (no ride/cloud data yet) never overwrites the last
+     * real value sent.
+     */
+    @Volatile private var lastCarbonByte = 0
+    /** Last carbon byte actually written to the dash (mid-ride change detection). */
+    @Volatile private var lastCarbonSentByte = 0
+    /** Last voice-brightness level actually written (repeat-command dedupe). */
+    @Volatile private var lastVoiceBrightnessSent = 0
+
+    private fun carbonClusterByte(): Int {
+        val kg = RideStore.carbonSavedKg
+        val b = (kg + 0.5).toInt().coerceIn(0, 255)
+        if (b > 0) lastCarbonByte = b
+        return lastCarbonByte
+    }
+
+    /** Send the carbon figure to the dash shortly after connect (TVS Connect does the same on dashboard open). */
+    private fun scheduleCarbonSend() {
+        scope.launch {
+            delay(4_000L)
+            val byte = carbonClusterByte()
+            if (byte == 0) {
+                FrameLog.note("CARBON skip: no estimate yet (kg=${RideStore.carbonSavedKg})")
+                return@launch
+            }
+            val (wa, fb, ig) = ClusterRepository.socialCounts.value
+            // Single send only: repeated 0x9C frames pop the dash's social
+            // bar each time (rider-reported). One frame latches the value.
+            write(buildSocialCounts(wa, fb, ig, byte))
+            lastCarbonSentByte = byte
+            // No text-row carbon display: 0x4C alone does not render, and
+            // the 0x4C+0x53 pair renders as an SMS envelope card, which the
+            // rider explicitly does not want. The Carbon card (dash menu
+            // page, cannot be forced) shows the latched byte when viewed.
+            FrameLog.note(
+                "CARBON -> cluster byte10=$byte (kg=${"%.1f".format(RideStore.carbonSavedKg)})")
         }
     }
 
@@ -2054,9 +2810,19 @@ class ClusterService : Service() {
         }
     }
 
-    /** Send the current brightness/ride-mode draft immediately and persist it. */
+    /** Debounce handle: rapid brightness taps must collapse into one send. */
+    @Volatile private var applySettingsJob: Job? = null
+
+    /**
+     * Send the current brightness/ride-mode draft and persist it. Rapid
+     * slider taps are debounced (600 ms quiet) and the frame sent twice:
+     * bursts of 5A F1 made the dash pop its "navigation assist off" card
+     * and the brightness itself came out inconsistent.
+     */
     fun applyClusterSettings(writeRideMode: Boolean = true) {
-        scope.launch {
+        applySettingsJob?.cancel()
+        applySettingsJob = scope.launch {
+            delay(600L)
             val r = ClusterRepository
             val draft = ClusterRepository.AppliedSettings(
                 illumination = r.illumination.value,
@@ -2067,7 +2833,7 @@ class ClusterService : Service() {
             // TVS Connect configures the write characteristic as
             // WRITE_NO_RESPONSE for every frame. An acknowledged write made the
             // cluster drop the whole control frame, so no chip ever worked.
-            repeat(3) {
+            repeat(2) {
                 write(ClusterControlFrames.buildVehicleControlFrame(
                     illumination = draft.illumination, tsl = 0))
                 delay(120L)
@@ -2082,7 +2848,7 @@ class ClusterService : Service() {
                 if (code != 0) {
                     val frame = ClusterControlFrames.buildRideModeFrame(
                         code, draft.illumination, 0)
-                    repeat(3) { write(frame); delay(150L) }
+                    repeat(2) { write(frame); delay(150L) }
                     FeatureVerification.log(
                         "Ride mode $label", Status.APPLIED, "code $code", hex(frame))
                 } else {
@@ -2101,6 +2867,7 @@ class ClusterService : Service() {
     fun sendTrip(trip: Int, reset: Boolean) {
         val name = "Trip ${if (trip == 0) "A" else "B"} ${if (reset) "reset" else "select"}"
         val frame = ClusterControlFrames.buildTripFrame(trip, reset)
+        if (reset) RideStore.clearTrip(trip)
         scope.launch {
             val before = clusterTripValue()
             // The dash drops control writes sent only once; repeat like the
@@ -2110,6 +2877,10 @@ class ClusterService : Service() {
                 delay(200L)
             }
             delay(1200L)
+            // Snapshot this trip's own distance + average economy from the
+            // dash (0x10 trip meter + 0x19 economy for the selected trip).
+            val now = ClusterRepository.telemetry.value
+            RideStore.captureTrip(trip, now.tripMeterKm, now.averageFuelEconomy)
             val after = clusterTripValue()
             FeatureVerification.log(
                 name,
@@ -2179,11 +2950,9 @@ class ClusterService : Service() {
 
     /** Add the microphone FGS type only while actually listening (Android 14+). */
     fun useMicrophoneForeground() = setForegroundTypes(
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        baseForegroundTypes() or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
 
-    fun releaseMicrophoneForeground() = setForegroundTypes(
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+    fun releaseMicrophoneForeground() = setForegroundTypes(baseForegroundTypes())
 
     private fun setForegroundTypes(types: Int) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
@@ -2191,6 +2960,9 @@ class ClusterService : Service() {
             PackageManager.PERMISSION_GRANTED) return
         runCatching {
             ServiceCompat.startForeground(this, 1, buildNotification(), types)
+        }.onSuccess {
+            foregroundActive = true
+            foregroundTypes = types
         }.onFailure {
             FrameLog.note("VOICE foreground type update failed: ${it.message}")
             startForegroundSafe(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
@@ -2207,21 +2979,24 @@ class ClusterService : Service() {
         if (!fromDestroy) linkPrefs.edit().putBoolean(KEY_USER_DISCONNECTED, true).apply()
         connectWatchdog?.cancel()
         connectWatchdog = null
+        cancelAutoWatchdog()
+        autoPending = false
         reconnectJob?.cancel()
         reconnectJob = null
         reconnectAttempts = 0
         finishBondWait() // a pending pairing must not reconnect after Disconnect
         // Only a connected bike has a parking spot to save (onDestroy also
-        // calls this, with no link at all).
-        // The dash is unreachable once the ignition is off, so the parking
-        // spot comes from the phone. Only a stationary disconnect qualifies;
-        // dropping the link mid-ride must not pin the scooter to the road.
-        if ((connectionEstablished || gatt != null) &&
-            ClusterRepository.wasStationaryBeforeDisconnect()
-        ) {
+        // calls this, with no link at all). Always save automatically; no
+        // confirmation is requested. A cached fix is saved immediately and a
+        // fresh fix replaces it when the location provider returns one.
+        if (connectionEstablished || gatt != null) {
             saveParkedLocation(force = true, reportStatus = true)
         }
         stopGpsSpeed()
+        // Remember Range/Avg Economy and back the odometer up right now, not
+        // at the next sync pass, so Home keeps the last connected figures.
+        RideStore.rememberLastConnected(ClusterRepository.telemetry.value)
+        scheduleOdometerBackup()
         // A manual disconnect after a ride must still finalise that ride.
         RideStore.onDisconnected()
         // Back it up immediately: waiting for the slow loop used to lose the
@@ -2232,6 +3007,8 @@ class ClusterService : Service() {
         if (!fromDestroy) RideStore.discardResumableRide()
         keepaliveJob?.cancel()
         keepaliveJob = null
+        weatherRefreshJob?.cancel()
+        weatherRefreshJob = null
         navJob?.cancel()
         navJob = null
         trafficJob?.cancel()
@@ -2253,17 +3030,76 @@ class ClusterService : Service() {
     private fun startDiscovery(g: BluetoothGatt) {
         if (g !== gatt || discoveryStarted) return
         discoveryStarted = true
-        if (!g.discoverServices()) discoveryStarted = false
+        if (!g.discoverServices()) {
+            discoveryStarted = false
+            onDiscoveryFailure(g)
+            return
+        }
+        // If neither MTU nor discovery ever calls back, this fires instead of
+        // leaving a connected-but-useless zombie link (keepalive never starts,
+        // so the stale-frame watchdog cannot rescue it).
+        main.postDelayed({
+            if (g === gatt && writeChar == null) onDiscoveryFailure(g)
+        }, 12_000L)
+    }
+
+    /**
+     * Discovery failed (error status, missing characteristic, or stall):
+     * retry once after a breath, then tear the attempt down and redial.
+     * Without this the link sat "connected" forever with no keepalive.
+     */
+    private fun onDiscoveryFailure(g: BluetoothGatt) {
+        if (g !== gatt) return
+        if (discoveryFailures < 1) {
+            discoveryFailures++
+            discoveryStarted = false
+            FrameLog.note("DISCOVERY failed - retrying once")
+            main.postDelayed({ startDiscovery(g) }, 1_000L)
+        } else {
+            FrameLog.note("DISCOVERY failed twice - redialing")
+            discoveryFailures = 0
+            recoverStalledConnect()
+        }
+    }
+
+    /** Enable notifications on [cccd]; API-gated descriptor write. */
+    @SuppressLint("MissingPermission")
+    private fun writeCccd(g: BluetoothGatt, cccd: BluetoothGattDescriptor) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+        } else {
+            @Suppress("DEPRECATION")
+            cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            @Suppress("DEPRECATION")
+            g.writeDescriptor(cccd)
+        }
     }
 
     @SuppressLint("MissingPermission")
     private val gattCallback = object : BluetoothGattCallback() {
 
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            // Stale-attempt guard: callbacks from a superseded BluetoothGatt
+            // must never touch the current link. A late DISCONNECTED from
+            // attempt N otherwise cancels attempt N+1's keepalive/nav jobs,
+            // releases its wake lock and finalises its ongoing ride - the
+            // classic "disconnects mid-ride right after a reconnect" bug.
+            if (g !== gatt) {
+                FrameLog.note("STALE GATT callback state=$newState status=$status - closing")
+                closeGattSafely(
+                    g, disconnectFirst = newState == BluetoothProfile.STATE_CONNECTED)
+                return
+            }
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     Log.i(TAG, "GATT connected, status=$status - requesting MTU")
-                    FrameLog.note("LINK UP status=$status addr=${g.device.address}")
+                    val wasAuto = autoPending
+                    autoPending = false
+                    cancelAutoWatchdog()
+                    lastRssiDbm = 0
+                    FrameLog.note(
+                        "LINK UP status=$status mode=${if (wasAuto) "auto" else "direct"} " +
+                            "addr=${g.device.address}")
                     // Mirror the connected bike to a durable app-private file as
                     // well as SharedPreferences, with its human-readable name.
                     DeviceMemory.save(applicationContext, g.device.address, g.device.name)
@@ -2271,6 +3107,8 @@ class ClusterService : Service() {
                     connectWatchdog = null
                     connectedAtMs = System.currentTimeMillis()
                     lastFrameAtMs = 0L
+                    discoveryFailures = 0
+                    cccdRetryDone = false
                     FrameCatalog.reset()
                     FrameLog.startSession(g.device.address)
                     reconnectJob?.cancel()
@@ -2300,6 +3138,7 @@ class ClusterService : Service() {
                     disconnectedAtMs = 0L
                     // A notice that was pending across a BLE drop resumes here.
                     if (warmupReadyPending) scheduleWarmupNotice()
+                    scheduleCarbonSend()
                     startRideSync()
                 }
 
@@ -2315,17 +3154,26 @@ class ClusterService : Service() {
                     val lastFrameAgeS = if (lastFrameAtMs > 0) (nowMs - lastFrameAtMs) / 1000L else -1L
                     FrameLog.note(
                         "LINK DOWN status=$status established=$wasEstablished " +
-                            "uptime=${uptimeS}s lastFrameAge=${lastFrameAgeS}s")
+                            "uptime=${uptimeS}s lastFrameAge=${lastFrameAgeS}s " +
+                            "rssi=${if (lastRssiDbm != 0) "$lastRssiDbm" else "?"}dBm " +
+                            "mode=${if (autoPending) "auto-pending" else "direct"}")
+                    autoPending = false
+                    cancelAutoWatchdog()
                     connectedAtMs = 0L
                     connectionEstablished = false
                     if (wasEstablished) {
-                        // Only a real connect -> disconnect cycle closes a ride
-                        // or moves the parking spot. Status 147 means the
-                        // connection never happened, so neither may change.
+                        // Only a real connect -> disconnect cycle closes a ride.
+                        // Status 147 means the connection never happened. A real
+                        // disconnect always saves the parking spot automatically.
+                        // Save BEFORE stopGpsSpeed: the parking picker snapshots
+                        // the live fix and its accuracy, which stopGpsSpeed clears.
+                        saveParkedLocation(force = true, reportStatus = true)
                         stopGpsSpeed()
-                        if (ClusterRepository.wasStationaryBeforeDisconnect()) {
-                            saveParkedLocation(force = true, reportStatus = true)
-                        }
+                        // Remember Range/Avg Economy and back the odometer up
+                        // the moment the link drops, before the telemetry
+                        // snapshot is marked disconnected.
+                        RideStore.rememberLastConnected(ClusterRepository.telemetry.value)
+                        scheduleOdometerBackup()
                         RideStore.onDisconnected()
                         // Upload the ride the moment the link drops. Without
                         // this only the manual Disconnect path backed up rides,
@@ -2353,6 +3201,8 @@ class ClusterService : Service() {
                     discoveryStarted = false
                     keepaliveJob?.cancel()
                     keepaliveJob = null
+                    weatherRefreshJob?.cancel()
+                    weatherRefreshJob = null
                     navJob?.cancel()
                     navJob = null
                     trafficJob?.cancel()
@@ -2376,8 +3226,19 @@ class ClusterService : Service() {
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            if (g !== gatt) return
             Log.i(TAG, "MTU=$mtu status=$status")
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                FrameLog.note("MTU status=$status mtu=$mtu - discovering anyway")
+            }
             startDiscovery(g)
+        }
+
+        @Deprecated("Still delivered on all API levels; kept for the RSSI trend log")
+        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
+            if (g !== gatt || status != BluetoothGatt.GATT_SUCCESS) return
+            lastRssiDbm = rssi
+            FrameLog.note("RSSI $rssi dBm")
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
@@ -2388,35 +3249,42 @@ class ClusterService : Service() {
             g.services?.forEach { s ->
                 Log.d(TAG, "  service ${s.uuid} chars=${s.characteristics.size}")
             }
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                FrameLog.note("DISCOVERY status=$status - retrying")
+                onDiscoveryFailure(g)
+                return
+            }
             val service = g.getService(UUID.fromString(Gatt.SERVICE))
                 ?: g.services?.firstOrNull {
                     it.getCharacteristic(UUID.fromString(Gatt.WRITE)) != null &&
                         it.getCharacteristic(UUID.fromString(Gatt.READ)) != null
                 }
+            // Duplicate discovery callback for a link already up: bridges and
+            // the CCCD write are running; repeating them only invites
+            // GATT_BUSY errors on strict stacks.
+            if (writeChar != null) return
             val ch = service?.getCharacteristic(UUID.fromString(Gatt.WRITE))
             if (ch == null) {
                 ClusterRepository.telemetry.value = ClusterRepository.telemetry.value.copy(
                     error = "No SmartXonnect service on cluster")
                 Log.w(TAG, "write characteristic ${Gatt.WRITE} not found")
+                onDiscoveryFailure(g)
                 return
             }
+            discoveryFailures = 0
             Log.i(TAG, "write characteristic found - starting keepalive")
             writeChar = ch
             val notify = service.getCharacteristic(UUID.fromString(Gatt.READ))
             if (notify != null) {
-                g.setCharacteristicNotification(notify, true)
+                val enabled = g.setCharacteristicNotification(notify, true)
+                if (!enabled) FrameLog.note("CCCD enable returned false - descriptor write may fail")
                 val cccd = notify.getDescriptor(UUID.fromString(Gatt.CCCD))
                 if (cccd != null) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                        @Suppress("DEPRECATION")
-                        g.writeDescriptor(cccd)
-                    }
+                    cccdRetryDone = false
+                    writeCccd(g, cccd)
                 }
             }
+            rebindNotificationListener()
             startKeepalive()
             startNavigationBridge()
             startTrafficBridge()
@@ -2424,11 +3292,36 @@ class ClusterService : Service() {
             sendInitialClusterData()
         }
 
+        /**
+         * CCCD write result: a failed enable means notifications never flow
+         * (the stale-frame watchdog would flap the link every ~30 s). Retry
+         * the descriptor write once; the watchdog remains the backstop.
+         */
+        override fun onDescriptorWrite(
+            g: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int,
+        ) {
+            if (g !== gatt) return
+            if (descriptor.uuid != UUID.fromString(Gatt.CCCD)) return
+            if (status == BluetoothGatt.GATT_SUCCESS) return
+            FrameLog.note("CCCD write status=$status")
+            if (!cccdRetryDone) {
+                cccdRetryDone = true
+                val notify = descriptor.characteristic
+                if (notify != null) {
+                    g.setCharacteristicNotification(notify, true)
+                    writeCccd(g, descriptor)
+                }
+            }
+        }
+
         override fun onCharacteristicChanged(
             g: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
+            if (g !== gatt) return
             FrameLog.record("RX", value)
             FrameCatalog.observe(value, rx = true)
             lastFrameAtMs = System.currentTimeMillis()
@@ -2445,6 +3338,7 @@ class ClusterService : Service() {
 
         @Deprecated("API 33+ overload used above")
         override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            if (g !== gatt) return
             @Suppress("DEPRECATION")
             val v = characteristic.value ?: return
             FrameLog.record("RX", v)
@@ -2510,53 +3404,129 @@ class ClusterService : Service() {
     }
 
     private var lastAmbientFetchMs = 0L
+    /** Weather refresh runs off the keepalive loop (see startKeepalive). */
+    private var weatherRefreshJob: kotlinx.coroutines.Job? = null
 
     /** The limit stored on the cluster; 0 means the alert is disabled there. */
     private fun currentOverspeedLimit(): Int =
         if (ClusterRepository.highSpeedAlert.value) ClusterRepository.highSpeedAlertSpeed.value else 0
 
     /** One keepalive with the current phone values and saved speed-alert limit. */
-    private suspend fun writeKeepalive() {
-        write(buildKeepalive(
+    private suspend fun writeKeepalive(): Boolean = write(buildKeepalive(
             batteryPct = phoneBatteryPct(),
             signalBars = phoneSignalBars(),
             missedCalls = currentMissedCalls(),
             ambientTempC = clusterAmbientTempC(),
             overspeedLimitKm = currentOverspeedLimit(),
         ))
-    }
 
     /** Push a changed speed-alert setting to the dash without waiting 2 s. */
     fun refreshClusterSettings() {
         scope.launch { writeKeepalive() }
     }
 
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun readRssiQuietly() {
+        runCatching { gatt?.readRemoteRssi() }
+    }
+
     private fun startKeepalive() {
         if (keepaliveJob?.isActive == true) return
         keepaliveJob = scope.launch {
+            var rebindTicks = 0
+            var keepaliveErrors = 0
+            var consecutiveTxFailures = 0
             while (isActive) {
+              try {
+                // Periodic listener rebind: OxygenOS silently unbinds the
+                // notification listener after updates/kills, which stops
+                // calls, messages AND navigation with no visible error.
+                if (++rebindTicks % 30 == 0) rebindNotificationListener()
+                // Upgrade the FGS to the location type if permission arrived
+                // after promotion (no-op once applied).
+                ensureLocationForegroundType()
+                // Silent link death (link frozen by the OEM while the screen
+                // was off, cluster powered down without a GATT callback):
+                // no frames for 30s while "connected" means force a redial
+                // instead of showing a stale Connected state forever.
+                val staleNow = System.currentTimeMillis()
+                // Silence watchdog: 30 s without a frame, or 45 s connected
+                // without EVER receiving one (discovery done, keepalive
+                // writing into the void - previously no rescue existed for
+                // that zombie because the check required lastFrameAtMs > 0).
+                val silentMs = when {
+                    lastFrameAtMs > 0L -> staleNow - lastFrameAtMs
+                    connectedAtMs > 0L -> staleNow - connectedAtMs
+                    else -> 0L
+                }
+                val silentLimit = if (lastFrameAtMs > 0L) 30_000L else 45_000L
+                if (connectionEstablished && silentMs > silentLimit) {
+                    FrameLog.note(
+                        "FRAME STALE ${silentMs / 1000}s (everReceived=${lastFrameAtMs > 0L}) - forcing reconnect")
+                    recoverStalledConnect()
+                    break
+                }
                 // Ambient temperature for the dash is fetched independently of
                 // the traffic-screen toggle, so the readout still works when
                 // those screens are off. Failures keep the previous value.
+                // IMPORTANT: the refresh runs in its OWN coroutine, never
+                // inline here. The location hunt can suspend up to 10 s and
+                // the network fetch seconds more; pausing keepalive writes
+                // that long every 5 minutes can exceed the cluster's BLE
+                // supervision timeout and reads as a mid-ride disconnect.
                 val now = System.currentTimeMillis()
-                if (now - lastAmbientFetchMs > 300_000L) {
+                if (now - lastAmbientFetchMs > 300_000L &&
+                    weatherRefreshJob?.isActive != true
+                ) {
                     lastAmbientFetchMs = now
-                    val (lat, lon) = resolveWeatherLocation()
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        runCatching { TrafficClient.weather(lat, lon) }.getOrNull()
-                    }?.let {
-                        // A single fetch feeds both the right-side ambient
-                        // readout and the full "20 C OVERCAST" weather screen.
-                        ClusterRepository.weather.value = it
-                        ClusterRepository.ambientTempC.value = it.tempC
-                    }
+                    weatherRefreshJob = scope.launch { refreshWeatherNow() }
                 }
                 acquireWakeLock()
+                // NOTE: no mid-ride carbon re-sends here. Every 0x9C frame
+                // pops the dash's social/missed-call bar, and the kg figure
+                // (derived from the live economy byte) flips back and forth
+                // while riding - re-sending on each flip made the social bar
+                // pop continuously (rider-reported). The dash latches the
+                // connect-time value; official TVS Connect likewise sends
+                // carbon only on connect / voice ask, never cyclically.
                 // Real phone values stop the cluster flipping between
                 // "full signal / full battery" and "no signal / low battery"
                 // every time our keepalive arrived with zeros.
-                writeKeepalive()
+                if (writeKeepalive()) {
+                    consecutiveTxFailures = 0
+                } else {
+                    consecutiveTxFailures++
+                }
+                // Half-dead link: RX frames may still arrive while every TX
+                // write is rejected (no-response writes fail silently).
+                // ~16 s of straight TX failures means the dash is hearing
+                // nothing - force the same clean redial as a stale RX link.
+                if (ReconnectPolicy.txDead(consecutiveTxFailures)) {
+                    FrameLog.note(
+                        "TX DEAD x$consecutiveTxFailures - forcing reconnect")
+                    recoverStalledConnect()
+                    break
+                }
+                // Signal strength once a minute: a fading RSSI trend in
+                // FrameLog is the difference between "walked away" and a
+                // mystery drop, and it lands in the LINK DOWN line too.
+                if (rebindTicks % 30 == 0) {
+                    readRssiQuietly()
+                }
                 delay(2000)
+              } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+              } catch (e: Exception) {
+                // An unguarded escape here used to kill this job silently:
+                // no keepalive, no stale watchdog, and the cluster dropped
+                // the link mid-ride on its own timeout with nothing to
+                // restart it. Log (throttled) and keep the loop alive.
+                keepaliveErrors++
+                if (keepaliveErrors == 1 || keepaliveErrors % 25 == 0) {
+                    FrameLog.note("KEEPALIVE error #$keepaliveErrors: ${e.message}")
+                }
+              }
             }
         }
     }
@@ -2586,6 +3556,21 @@ class ClusterService : Service() {
             lastOdoReportAtMs = now
             // Show and back up the value the backend actually accepted.
             CloudGarageStore.adoptOdometer(km.toDouble())
+        }
+    }
+
+    /** Push the current app-state JSON now (e.g. cold-start completion). */
+    fun scheduleAppStateBackup() {
+        scope.launch {
+            val token = SupabaseClient.currentToken()
+            if (!token.isNullOrBlank()) {
+                val err = SupabaseClient.uploadAppState(buildAppStateJsonSafe(), token)
+                FrameLog.note(
+                    if (err == null) "APP STATE BACKUP sent"
+                    else "APP STATE BACKUP failed: $err")
+            } else {
+                FrameLog.note("APP STATE BACKUP skipped - no token")
+            }
         }
     }
 
@@ -2761,6 +3746,8 @@ class ClusterService : Service() {
             o.put("parked_lat", p.lat)
             o.put("parked_lng", p.lng)
             o.put("parked_at_ms", p.atMs)
+            o.put("parked_accuracy_m", p.accuracyM.toDouble())
+            o.put("parked_approximate", p.approximate)
         }
         o.put("navigation_mirroring", ClusterRepository.mirroring.value)
         o.put("phone_mirroring", ClusterRepository.phoneMirroring.value)
@@ -2770,11 +3757,22 @@ class ClusterService : Service() {
         // Daily cold-start state travels with the account so an update cannot
         // make the scooter look cold again and re-show READY TO GO.
         o.put("warmup_last_run_ms", RideStore.warmupLastRunMs)
+        o.put("warmup_completed_day", RideStore.warmupCompletedDay)
         warmupNoticePrefs().getString("last_day", null)?.let {
             o.put("warmup_notice_day", it)
         }
         o.put("high_speed_alert", ClusterRepository.highSpeedAlert.value)
         o.put("high_speed_limit", ClusterRepository.highSpeedAlertSpeed.value)
+        o.put("high_speed_alert_at", ClusterRepository.speedAlertLocalAt())
+        // Display brightness/settings + voice brightness travel with the
+        // account too: an update must never reset them to defaults (and
+        // then upload those defaults over the cloud copy).
+        o.put("brightness", ClusterRepository.brightness.value)
+        val appliedNow = ClusterRepository.appliedSettings.value
+        o.put("illumination", appliedNow.illumination)
+        o.put("tsl", appliedNow.tsl)
+        o.put("regen", appliedNow.regen)
+        o.put("ride_mode", appliedNow.rideMode)
         // Personal analytics travel with the account so a reinstall keeps the
         // same numbers. They are recomputed locally too, but the cloud copy
         // makes the values auditable and available before rides are restored.
@@ -2843,6 +3841,7 @@ class ClusterService : Service() {
         navJob = scope.launch {
             var scrollOffset = 0
             var lastLine = ""
+            var lastReply: String? = null
             while (isActive) {
                 // Personal correction from real rides; neutral until 5 rides
                 // carry a Maps ETA, and always bounded.
@@ -2851,8 +3850,19 @@ class ClusterService : Service() {
                 // A voice reply owns the cluster text row even when no route is
                 // active, so answers appear on the bike and not only on the phone.
                 val reply = ClusterRepository.currentReplyText()
-                if (reply != null) write(buildNavText(reply))
-                if (ClusterRepository.mirroring.value) {
+                // The over-speed alert burst owns the dash while it runs: nav
+                // frames written then would replace the alert before it is read.
+                val alertActive = speedAlertBurst
+                // A call/message card owns the text area while it shows. Keep
+                // the control frame flowing, skip the text row, and mark the row
+                // dirty so it is blank-released before the nav text returns.
+                val phoneActive = phoneEventJob?.isActive == true
+                if (reply != null && !alertActive && !phoneActive) write(buildNavText(reply))
+                // The reply owned the row; release it once it expires so the
+                // nav text is not ignored as an identical rewrite.
+                if (lastReply != null && reply == null) navRowDirty = true
+                lastReply = reply
+                if (ClusterRepository.mirroring.value && !alertActive) {
                     ClusterRepository.navInstruction.value?.let { step ->
                         val distance = step.distanceMeters.coerceAtLeast(0)
                         val remaining = step.remainingMeters.coerceAtLeast(0)
@@ -2873,16 +3883,22 @@ class ClusterService : Service() {
                                 lastLine = line
                                 scrollOffset = 0
                             }
-                            val window = com.jupiterconnect.nav.NavScroll.window(line, scrollOffset)
-                            // The dash latches the first text of a frame pair and
-                            // ignores later writes. A blank frame releases it so
-                            // each scrolled window is rendered as a fresh line.
-                            if (long && scrollOffset > 0) {
-                                write(buildNavText(""))
-                                delay(120L)
+                            if (!phoneActive) {
+                                val window = com.jupiterconnect.nav.NavScroll.window(line, scrollOffset)
+                                // The dash latches the first text of a frame pair
+                                // and ignores later identical writes. A blank
+                                // frame releases it - needed for each scrolled
+                                // window and once after any other card.
+                                if (navRowDirty || (long && scrollOffset > 0)) {
+                                    write(buildNavText(""))
+                                    delay(120L)
+                                    navRowDirty = false
+                                }
+                                write(buildNavText(window))
+                                if (long) scrollOffset += 2
+                            } else {
+                                navRowDirty = true
                             }
-                            write(buildNavText(window))
-                            if (long) scrollOffset += 2
                         }
                     }
                 }
@@ -2925,20 +3941,204 @@ class ClusterService : Service() {
     }
 
     /**
-     * Weather follows the rider while moving, then the scooter's last-parked
-     * spot, then Hyderabad as the fixed fallback. The live fix is only used for
-     * ten minutes after it was taken, so a stale cache cannot pin weather to a
-     * town the rider left hours ago. Parking/speed tracking already requests
-     * location updates every 2 s while connected, so this costs no extra scan.
+     * All timed-fix evidence currently available: the live stream's latest
+     * fix plus each provider's last-known (passive included - Maps and other
+     * apps refresh it while navigating, which rescues weather when our own
+     * stream is throttled screen-off).
      */
-    private fun resolveWeatherLocation(): Pair<Double, Double> {
-        liveLatLng?.let { fix ->
-            if (System.currentTimeMillis() - liveFixAtMs <= 600_000L) return fix
+    @SuppressLint("MissingPermission")
+    private fun locationCandidates(): List<LocationEvidence> {
+        val out = mutableListOf<LocationEvidence>()
+        liveLatLng?.let { live ->
+            if (liveFixTimeMs > 0L) {
+                out += LocationEvidence(
+                    live.first, live.second, liveFixTimeMs, gpsAccuracyM, "live")
+            }
         }
-        RideStore.parkedLocation.value?.let { return it.lat to it.lng }
-        val city = Cities.byName(ClusterRepository.weatherCity.value)
-        return city.lat to city.lon
+        if (hasLocationPermission()) {
+            val manager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            if (manager != null) {
+                val providers = listOf(
+                    LocationManager.GPS_PROVIDER to "gps",
+                    LocationManager.NETWORK_PROVIDER to "network",
+                    LocationManager.PASSIVE_PROVIDER to "passive",
+                )
+                for ((provider, source) in providers) {
+                    val l = runCatching { manager.getLastKnownLocation(provider) }
+                        .getOrNull() ?: continue
+                    if (l.time > 0L) {
+                        out += LocationEvidence(
+                            l.latitude, l.longitude, l.time, l.accuracy, source)
+                    }
+                }
+            }
+        }
+        return out
     }
+
+    /** Adopt the newest provider-cached fix if it is newer than the live one. */
+    private fun refreshLiveLocationNow() {
+        val freshest = locationCandidates()
+            .filter { it.source != "live" }
+            .maxByOrNull { it.fixTimeMs }
+            ?: return
+        // Never let a provider cache older than the live stream rewind the
+        // rider to the ride's starting point (the old code adopted it anyway
+        // and stamped it "just received", pinning weather to one place).
+        if (freshest.fixTimeMs <= liveFixTimeMs) return
+        liveLatLng = freshest.lat to freshest.lon
+        liveFixTimeMs = freshest.fixTimeMs
+        liveFixAtMs = System.currentTimeMillis()
+        gpsAccuracyM = freshest.accuracyM
+    }
+
+    /**
+     * One 5-minute weather refresh: hunt for a newer fix, resolve the
+     * rider's current spot, fetch. Runs in its own coroutine so the hunt's
+     * up-to-10 s wait and the network fetch never pause keepalive writes
+     * (a >10 s keepalive gap can trip the cluster's BLE supervision
+     * timeout and presents as a mid-ride disconnect).
+     */
+    private suspend fun refreshWeatherNow() {
+        try {
+            // Screen-off delivery can silently stop mid-ride (OEM
+            // throttling, missing FGS location type), which used to pin
+            // weather to the ride-start point because caches froze too.
+            huntFreshLocation()
+            val spot = resolveWeatherSpot()
+            val now = System.currentTimeMillis()
+            val ageMin = if (spot.fixTimeMs > 0L)
+                (now - spot.fixTimeMs) / 60_000L else -1L
+            FrameLog.note(
+                "WEATHER src=${spot.source} fixAgeMin=$ageMin " +
+                    "lat=${"%.4f".format(spot.lat)} lon=${"%.4f".format(spot.lon)} " +
+                    "acc=${spot.accuracyM.toInt()}m")
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { TrafficClient.weather(spot.lat, spot.lon) }.getOrNull()
+            }?.let {
+                // A single fetch feeds both the right-side ambient
+                // readout and the full "20 C OVERCAST" weather screen.
+                ClusterRepository.weather.value = it
+                ClusterRepository.ambientTempC.value = it.tempC
+                FrameLog.note("WEATHER fetched ${it.tempC}C ${it.desc}")
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FrameLog.note("WEATHER refresh failed: ${e.message}")
+        }
+    }
+
+    /** One-shot fused fix (the provider Maps itself uses); null when unavailable. */
+    @SuppressLint("MissingPermission")
+    private suspend fun fusedCurrentLocation(): Location? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        if (!hasLocationPermission()) return null
+        val client = com.google.android.gms.location.LocationServices
+            .getFusedLocationProviderClient(this)
+        return withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine { cont ->
+                val task = runCatching {
+                    client.getCurrentLocation(
+                        com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY, null)
+                }.getOrNull()
+                if (task == null) {
+                    if (cont.isActive) cont.resume(null)
+                    return@suspendCancellableCoroutine
+                }
+                task.addOnSuccessListener { loc ->
+                    if (cont.isActive) cont.resume(loc)
+                }
+                task.addOnFailureListener {
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
+        }
+    }
+
+    /**
+     * Actively hunt for a fix NEWER than the one already held (up to ~10 s):
+     * the provider caches and even a registered stream can go silent
+     * screen-off on aggressive OEMs, in which case only a fresh request
+     * (with the FGS location type held) produces a current point. Exits as
+     * soon as a newer fix lands; on timeout the newest evidence gathered
+     * by [WeatherLocationPicker] still applies.
+     */
+    @SuppressLint("MissingPermission")
+    private suspend fun huntFreshLocation(timeoutMs: Long = 10_000L) {
+        if (!hasLocationPermission()) return
+        val manager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        val huntStartFixMs = liveFixTimeMs
+        // Fused first: on many OEMs the plain LocationManager stream and
+        // provider caches freeze screen-off (weather pinned to the ride's
+        // starting point), while the fused provider still delivers under
+        // the location foreground-service type.
+        val fused = fusedCurrentLocation()
+        if (fused != null && fused.time > huntStartFixMs) {
+            liveLatLng = fused.latitude to fused.longitude
+            liveFixTimeMs = fused.time
+            liveFixAtMs = System.currentTimeMillis()
+            if (fused.hasAccuracy()) gpsAccuracyM = fused.accuracy
+            FrameLog.note(
+                "WEATHER hunt fused acc=${fused.accuracy.toInt()}m " +
+                    "ageMin=${(System.currentTimeMillis() - fused.time) / 60_000L}")
+            return
+        }
+        val looper = gpsThread?.looper ?: Looper.getMainLooper()
+        withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                val listener = object : LocationListener {
+                    override fun onLocationChanged(location: Location) {
+                        if (adoptLiveFix(location) && location.time > huntStartFixMs &&
+                            cont.isActive
+                        ) {
+                            runCatching { manager.removeUpdates(this) }
+                            cont.resume(Unit)
+                        }
+                    }
+                    override fun onStatusChanged(
+                        provider: String?, status: Int, extras: android.os.Bundle?,
+                    ) {}
+                    override fun onProviderEnabled(provider: String) {}
+                    override fun onProviderDisabled(provider: String) {}
+                }
+                cont.invokeOnCancellation {
+                    runCatching { manager.removeUpdates(listener) }
+                }
+                listOf(
+                    LocationManager.GPS_PROVIDER,
+                    LocationManager.NETWORK_PROVIDER,
+                    LocationManager.PASSIVE_PROVIDER,
+                ).forEach { p ->
+                    runCatching<Unit> {
+                        manager.requestLocationUpdates(p, 1_000L, 0f, listener, looper)
+                    }.onFailure {
+                        FrameLog.note("WEATHER hunt request denied for $p: ${it.message}")
+                    }
+                }
+            }
+        }
+        // Also fold in anything the caches now hold (e.g. a passive fix
+        // other apps refreshed during the hunt window).
+        refreshLiveLocationNow()
+    }
+
+    /**
+     * Weather/place follow the rider: the newest timed fix from any source
+     * (live stream, provider caches) wins via [WeatherLocationPicker];
+     * parked spot and the fallback city are only last resorts.
+     */
+    private fun resolveWeatherSpot(): LocationEvidence {
+        val parked = RideStore.parkedLocation.value?.let {
+            LocationEvidence(it.lat, it.lng, 0L, 0f, "parked")
+        }
+        val city = Cities.byName(ClusterRepository.weatherCity.value)
+        val fallback = LocationEvidence(city.lat, city.lon, 0L, 0f, "city")
+        return WeatherLocationPicker.pick(locationCandidates(), parked, fallback)
+    }
+
+    private fun resolveWeatherLocation(): Pair<Double, Double> =
+        resolveWeatherSpot().let { it.lat to it.lon }
 
     /** Rider greeting and last-known place, sent once when the link comes up. */
     private fun sendInitialClusterData() {
@@ -2953,40 +4153,81 @@ class ClusterService : Service() {
         }
     }
 
-    /** Resolve a readable locality/street name without ever exposing coordinates. */
-    private suspend fun reverseGeocodePlace(lat: Double, lng: Double): String? =
-        withContext(Dispatchers.IO) {
-            if (!Geocoder.isPresent()) return@withContext null
-            runCatching {
+    @Volatile private var lastGoodPlace: String? = null
+    @Volatile private var lastGoodPlaceLat = 0.0
+    @Volatile private var lastGoodPlaceLng = 0.0
+
+    /**
+     * Resolve a readable locality/street name without ever exposing
+     * coordinates or plus codes. Android Geocoder first; when it returns
+     * nothing (intermittent on this OEM) or only a code, OpenStreetMap
+     * reverse geocoding supplies the proper name. The hardcoded fallback
+     * city is used only when every source fails - never as the default
+     * answer for every place.
+     */
+    private suspend fun reverseGeocodePlace(lat: Double, lng: Double): String? {
+        val android = withContext(Dispatchers.IO) {
+            if (!Geocoder.isPresent()) {
+                FrameLog.note("PLACE geocoder absent")
+                return@withContext null
+            }
+            val result = runCatching {
                 @Suppress("DEPRECATION")
                 Geocoder(applicationContext, Locale.getDefault())
                     .getFromLocation(lat, lng, 1)
                     ?.firstOrNull()
                     ?.let { address ->
-                        listOfNotNull(
+                        val lineTokens = address.getAddressLine(0)
+                            ?.split(',')?.map { it.trim() }.orEmpty()
+                        (listOfNotNull(
                             address.thoroughfare,
                             address.featureName,
                             address.locality,
                             address.subLocality,
                             address.adminArea,
-                        ).map { it.trim() }
-                            .firstOrNull { it.isNotBlank() && it.any(Char::isLetter) }
+                        ) + lineTokens).map { it.trim() }
+                            .firstOrNull {
+                                it.isNotBlank() && it.any(Char::isLetter) &&
+                                    !isPlusCodeText(it)
+                            }
                     }
-            }.getOrNull()
+            }
+            result.exceptionOrNull()?.let {
+                FrameLog.note("PLACE geocoder failed: ${it.message?.take(60) ?: "error"}")
+            }
+            result.getOrNull()
         }
+        if (android != null) return android
+        val osm = withContext(Dispatchers.IO) {
+            runCatching { TrafficClient.reversePlace(lat, lng) }.getOrNull()
+        }
+        FrameLog.note("PLACE android null -> OSM: ${osm ?: "null"}")
+        return osm
+    }
 
     /**
      * Readable place for the cluster's weather row. Uses the same location as
      * the weather fetch (fresh live fix, then parked spot, then fallback city)
      * so the dash shows a place rather than raw latitude/longitude. Rewritten
-     * on every weather show so stale coordinate text cannot survive.
+     * on every weather show so stale coordinate text cannot survive. The
+     * fallback city appears only when no proper name can be resolved at all
+     * (or a recently resolved nearby name is still valid).
      */
     private suspend fun clusterPlaceLabel(): String {
         val (lat, lng) = resolveWeatherLocation()
-        return ClusterPlace.label(
-            reverseGeocodePlace(lat, lng),
-            Cities.byName(ClusterRepository.weatherCity.value).name,
-        )
+        val fallback = Cities.byName(ClusterRepository.weatherCity.value).name
+        val name = reverseGeocodePlace(lat, lng)
+        if (name != null) {
+            lastGoodPlace = name
+            lastGoodPlaceLat = lat
+            lastGoodPlaceLng = lng
+            return ClusterPlace.label(name, fallback)
+        }
+        val nearby = lastGoodPlace?.takeIf {
+            kotlin.math.abs(lat - lastGoodPlaceLat) < 0.02 &&
+                kotlin.math.abs(lng - lastGoodPlaceLng) < 0.02
+        }
+        return ClusterPlace.label(nearby, fallback)
     }
 
     /**
@@ -3016,16 +4257,8 @@ class ClusterService : Service() {
                     delay(1000L)
                     continue
                 }
-                // Never steal the navigation row, and never wipe a phone card
-                // or READY TO GO notice. The show is deferred, not consumed.
-                if ((ClusterRepository.mirroring.value &&
-                        ClusterRepository.navInstruction.value != null) ||
-                    phoneEventJob?.isActive == true ||
-                    warmupNoticeJob?.isActive == true
-                ) {
-                    delay(1000L)
-                    continue
-                }
+                // Weather must not be suppressed just because navigation is on.
+                // Navigation uses its own 0x4F row; weather uses 0x4C/0x5C.
                 val now = System.currentTimeMillis()
                 if (now - lastFetch > 300_000L) {
                     ClusterRepository.trafficStatus.value = "Fetching free data"
@@ -3091,21 +4324,18 @@ class ClusterService : Service() {
                             c.runs2, c.wickets2, c.overs2, c.state,
                         ))
                         // The score frame only carries numeric team IDs, so the
-                        // dash cannot print "IND VS NZ" by itself. Put the team
-                        // line on text row 2, then the full score line.
-                        val head = buildString {
-                            if (c.match.isNotBlank()) append(c.match.take(7)).append(' ')
-                            append(c.team1).append(" VS ").append(c.team2)
-                        }.take(17)
-                        // Row 1 (0x4C) is the visible match-name line; row 2
-                        // carries the live score.
-                        write(buildNavText(head, 0x4C))
+                        // dash cannot print "IND VS SA" by itself. Row 1 is the
+                        // match line, row 2 the live score. Never prefix ESPN's
+                        // own match label: it already contains the teams, and
+                        // "IND vs " + "IND VS SA" truncated into overlapping
+                        // nonsense that hid which match it was.
+                        write(buildNavText("${c.team1} VS ${c.team2}".take(17), 0x4C))
                         delay(1500L)
-                        val scoreLine = buildString {
-                            append(c.team1).append(' ').append(c.runs1).append('/').append(c.wickets1)
-                            append(' ').append(c.team2).append(' ').append(c.runs2).append('/').append(c.wickets2)
-                        }.take(17)
-                        write(buildNavText(scoreLine, 0x63))
+                        val fullScore = "${c.team1} ${c.runs1}/${c.wickets1} " +
+                            "${c.team2} ${c.runs2}/${c.wickets2}"
+                        val scoreLine = if (fullScore.length <= 17) fullScore
+                            else "${c.runs1}/${c.wickets1} VS ${c.runs2}/${c.wickets2}"
+                        write(buildNavText(scoreLine.take(17), 0x63))
                         val holdUntil = lastCricketShownAt + cricketHoldMs
                         while (isActive && System.currentTimeMillis() < holdUntil &&
                             !(ClusterRepository.mirroring.value &&
@@ -3161,17 +4391,29 @@ class ClusterService : Service() {
         }
     }
 
-    private suspend fun write(bytes: ByteArray) = writeLock.withLock {
+    /**
+     * Write one frame. Returns false only when a live link rejected the
+     * write twice in a row; with no link up it returns true (nothing to
+     * escalate - the reconnect loop owns that case). The keepalive loop
+     * counts consecutive falses: a link that still delivers RX frames but
+     * rejects every TX write is half-dead, and only this signal sees it.
+     */
+    private suspend fun write(bytes: ByteArray): Boolean = writeLock.withLock {
         val g = gatt
         val ch = writeChar
-        if (g == null || ch == null) return@withLock
+        if (g == null || ch == null) return@withLock true
+        // Pacing: bursts (call frames every 500 ms, traffic screens, photo
+        // chunks) can overflow the stack's write queue, whose rejections were
+        // previously dropped silently. Keep >=25 ms between ATT writes.
+        val since = System.currentTimeMillis() - lastWriteAtMs
+        if (lastWriteAtMs > 0L && since < 25L) delay(25L - since)
         FrameLog.record("TX", bytes)
         FrameCatalog.observe(bytes, rx = false)
         // Stock write type for every frame: no response, as TVS Connect does.
         val writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-        try {
+        fun attempt(): Boolean = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeCharacteristic(ch, bytes, writeType)
+                g.writeCharacteristic(ch, bytes, writeType) == BluetoothStatusCodes.SUCCESS
             } else {
                 @Suppress("DEPRECATION")
                 ch.value = bytes
@@ -3182,14 +4424,23 @@ class ClusterService : Service() {
             }
         } catch (e: SecurityException) {
             ClusterRepository.telemetry.value = ClusterRepository.telemetry.value.copy(error = e.message)
+            false
         } catch (e: Exception) {
-            // A no-response write can fail transiently while the link is being
-            // torn down. Log a pattern instead of crashing the keepalive loop.
-            writeFailures++
-            if (writeFailures % 5 == 0) {
-                FrameLog.note("TX failures=$writeFailures (${e.message})")
-            }
+            FrameLog.note("TX exception: ${e.message}")
+            false
         }
+        lastWriteAtMs = System.currentTimeMillis()
+        if (attempt()) return@withLock true
+        // One paced retry: transient stack back-pressure is common when
+        // keepalive/nav/call writes collide.
+        delay(60L)
+        lastWriteAtMs = System.currentTimeMillis()
+        if (attempt()) return@withLock true
+        writeFailures++
+        if (writeFailures % 5 == 0) {
+            FrameLog.note("TX failures=$writeFailures")
+        }
+        false
     }
 
     private fun createChannel() {
@@ -3361,6 +4612,10 @@ class ClusterService : Service() {
         private const val NOTIF_SERVICE_REMINDER = 3
         /** Prevent flicker at the limit: re-arm only a few km/h below it. */
         private const val SPEED_ALERT_HYSTERESIS = 3
+        // How long a caller card may own the dash waiting for its notification
+        // to go away. Ringing calls end far sooner; this only bounds cards that
+        // a VOIP app keeps alive for the whole call.
+        private const val CALL_CARD_MAX_MS = 90_000L
         private const val SCAN_TIMEOUT_MS = 20_000L
         private const val RUNNING_RPM = 500
         // HCI supervision timeout: an established link really dropped.
@@ -3368,10 +4623,10 @@ class ClusterService : Service() {
         // Android 15+: a direct connect attempt timed out (never connected).
         private const val GATT_CONNECTION_TIMEOUT = 147
         private const val GATT_CONN_TERMINATE_PEER_USER = 19
-        /** Backoff for auto-reconnect: 5s, 10s, 20s, then 30s between tries. */
-        private val RECONNECT_DELAYS = longArrayOf(5_000L, 10_000L, 20_000L, 30_000L)
         /** A direct connect with no callback for this long is stuck, not slow. */
         private const val CONNECT_WATCHDOG_MS = 35_000L
+        /** Pause before re-pending an auto connect that failed to start. */
+        private const val AUTO_RETRY_DELAY_MS = 10_000L
         private const val KEY_LINK_ADDRESS = "address"
         private const val KEY_USER_DISCONNECTED = "user_disconnected"
         /** TVS Connect lists the Jupiter cluster as `TVS BT...` / `TVSBT...`.

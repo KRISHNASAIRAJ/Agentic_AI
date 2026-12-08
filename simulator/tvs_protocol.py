@@ -141,13 +141,18 @@ def decode_inbound(frame, current: Optional[Telemetry] = None) -> Optional[Telem
     if ident == ID_SPEEDOMETER:
         t.speed_kmh = u8(frame, 2)
         t.odometer_km = u24(frame, 3) / 10.0
-        t.fuel_bars = u8(frame, 6) & 0x0F
+        # Fuel level nibble 0..6 -> displayed segments (TVS mapping: 6 -> 5).
+        t.fuel_bars = {0: 0, 1: 1, 2: 1, 3: 2, 4: 3, 5: 4}.get(u8(frame, 6) & 0x0F, 5)
         t.rpm = u16(frame, 17)
         t.avg_speed_kmh = u8(frame, 7)
-        t.power_mode = u8(frame, 8) == 1
+        # Official: byte8 0=Eco, 1=Power, anything else keeps previous mode.
+        if u8(frame, 8) == 0:
+            t.power_mode = False
+        elif u8(frame, 8) == 1:
+            t.power_mode = True
         t.cluster_top_kmh = u8(frame, 9)
         t.throttle = u8(frame, 10)
-        t.backlight = u8(frame, 11) & 0x0F
+        t.backlight = (u8(frame, 11) >> 4) & 0x0F
         # 0x80 in 0x10 byte 12 means vehicle OFF, so ignition is its inverse.
         t.ignition_on = (u8(frame, 12) & 0x80) == 0
         t.zero_to_sixty = u8(frame, 13)
@@ -164,7 +169,7 @@ def decode_inbound(frame, current: Optional[Telemetry] = None) -> Optional[Telem
         t.isg_blink = u8(frame, 11)
         t.turn_signal = u8(frame, 12)
         t.connector = u8(frame, 13)
-        t.cluster_theme = u8(frame, 14)
+        t.cluster_theme = u8(frame, 16)
     elif ident == ID_ENGINE:
         t.engine_load = u8(frame, 2)
         t.injection_time = u16(frame, 3)
@@ -208,7 +213,7 @@ def encode_speedometer(speed=0, odo_km=0.0, fuel_bars=0, avg_speed=0, power=Fals
     b[8] = 1 if power else 0
     b[9] = max(0, min(255, int(top)))
     b[10] = max(0, min(255, int(throttle)))
-    b[11] = max(0, min(15, int(backlight)))
+    b[11] = (max(0, min(15, int(backlight))) << 4)
     b[12] = 0x40 if ignition else 0x80
     b[13] = max(0, min(255, int(zero60)))
     put24(b, 14, int(round(trip_km * 10)))
@@ -231,7 +236,7 @@ def encode_service(fuel_fault=False, vehicle_state=0, service_due=False, iss_mod
     b[11] = isg_blink & 0xFF
     b[12] = turn_signal & 0xFF
     b[13] = connector & 0xFF
-    b[14] = theme & 0xFF
+    b[16] = theme & 0xFF
     return bytes(b)
 
 
@@ -287,7 +292,11 @@ def encode_nav_control(distance: int, eta: int, remaining: int, pictogram: int,
                        rows: int = 1, status: int = 1) -> bytes:
     b = _new(0x5A, ID_NAV_CONTROL)
     put16(b, 2, distance)
-    put16(b, 4, eta)
+    # ETA is separate hour/minute bytes, not a big-endian minute count
+    # (identical below 60 min; a 378-min trip showed raw "378" on the
+    # real cluster until split into 6h/18m, device-verified 2026-12-07).
+    b[4] = max(0, min(255, int(eta) // 60))
+    b[5] = max(0, int(eta) % 60)
     put24(b, 6, remaining)
     b[9] = pictogram & 0xFF
     b[10] = rows & 0xFF
@@ -326,7 +335,8 @@ def decode_outbound(frame) -> Dict[str, Any]:
     info: Dict[str, Any] = {"start": "0x%02X" % start, "id": "0x%02X" % ident,
                             "hex": to_hex(frame)}
     if start == 0x5A and ident == ID_NAV_CONTROL:
-        d, eta, rem = u16(frame, 2), u16(frame, 4), u24(frame, 6)
+        d, rem = u16(frame, 2), u24(frame, 6)
+        eta = u8(frame, 4) * 60 + u8(frame, 5)
         pic = u8(frame, 9)
         info.update({
             "kind": "navigation control",
@@ -372,7 +382,7 @@ GOLDEN_VECTORS = [
                                          avg_speed=12, power=True, top=68,
                                          throttle=18, backlight=2, ignition=True,
                                          zero60=55, trip_km=1534.4, rpm=3578)),
-        "expect": {"speed_kmh": 42, "odometer_km": 5498.4, "fuel_bars": 4,
+        "expect": {"speed_kmh": 42, "odometer_km": 5498.4, "fuel_bars": 3,
                    "rpm": 3578, "avg_speed_kmh": 12, "power_mode": True,
                    "cluster_top_kmh": 68, "trip_km": 1534.4, "ignition_on": True},
     },

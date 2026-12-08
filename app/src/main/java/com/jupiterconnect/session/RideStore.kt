@@ -2,6 +2,7 @@ package com.jupiterconnect.session
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.jupiterconnect.debug.CarbonLog
 import com.jupiterconnect.protocol.Telemetry
 import com.jupiterconnect.widget.WidgetUpdater
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +30,33 @@ data class Ride(
     val throttleSamples: List<Int> = emptyList(),
     /** Maps' ETA at ride start, kept for the personal arrival-time correction. */
     val mapsEtaMinutes: Int = -1,
+    /**
+     * This ride's own mileage (km/L): distance covered divided by fuel used,
+     * integrated from the cluster's instant-economy byte during the ride.
+     * Falls back to the cluster's reported average economy when no usable
+     * instant data was seen. 0 for rides recorded before this field existed
+     * or restored from the cloud (no cloud column yet); the UI hides the
+     * mileage figure in that case rather than showing a misleading 0.
+     */
+    val tripMileageKmpl: Int = 0,
+    /**
+     * Coach counters accumulated live in RideStore.onFrame (local-only, like
+     * tripMileageKmpl; 0 on cloud-restored/legacy rides, where the commentary
+     * engine derives equivalents from the speed/throttle samples instead).
+     */
+    /** Ms spent above the rider's overspeed limit at ride time. */
+    val overspeedMs: Long = 0L,
+    /** Highest speed above that limit, km/h (0 when never above). */
+    val overspeedMaxKmh: Int = 0,
+    /** Sharp decelerations with throttle (nearly) closed. */
+    val harshBrakeCount: Int = 0,
+    /** Sharp accelerations under strong throttle from low speed. */
+    val harshAccelCount: Int = 0,
+    /** Ms ridden in Eco mode / Power mode (cluster powerMode byte). */
+    val ecoModeMs: Long = 0L,
+    val powerModeMs: Long = 0L,
+    /** Ms of strong throttle while the engine was still below 57°C. */
+    val coldHeavyThrottleMs: Long = 0L,
 ) {
     val dateLabel: String
         get() {
@@ -157,12 +185,14 @@ object RideStore {
     private const val KEY_LAST_FUEL = "last_fuel"
     private const val KEY_LAST_DTE = "last_dte"
     private const val KEY_LAST_ECON = "last_econ"
+    private const val KEY_LAST_SEEN = "last_seen_ms"
     private const val KEY_LAST_BATTERY = "last_battery"
     private const val KEY_LAST_TEMP = "last_temp"
     private const val KEY_LAST_HAS = "last_has"
     private const val KEY_RIDES = "rides"
     private const val KEY_SYNCED = "synced_rides"
     private const val KEY_WARMUP_LAST = "warmup_last_run"
+    private const val KEY_WARMUP_COMPLETED_DAY = "warmup_completed_day"
     private const val KEY_SAMPLES = "rs_"
     private const val KEY_CARBON_SECONDS = "carbon_iss_seconds"
     private const val KEY_PARK_LAT = "park_lat"
@@ -175,6 +205,13 @@ object RideStore {
     private const val KEY_ALL_TIME_TOP = "all_time_top"
     /** Navigation sessions: "eta:actual,..." for the personal ETA factor. */
     private const val KEY_NAV_ETA_SAMPLES = "nav_eta_samples"
+    /** Per-trip-meter cluster values: distance (km, float) + average economy. */
+    private const val KEY_TRIP_A_KM = "trip_a_km"
+    private const val KEY_TRIP_A_EC = "trip_a_ec"
+    private const val KEY_TRIP_A_HAS = "trip_a_has"
+    private const val KEY_TRIP_B_KM = "trip_b_km"
+    private const val KEY_TRIP_B_EC = "trip_b_ec"
+    private const val KEY_TRIP_B_HAS = "trip_b_has"
 
     private var prefs: SharedPreferences? = null
     private var appContext: Context? = null
@@ -182,6 +219,10 @@ object RideStore {
 
     private val _lastReading = MutableStateFlow(LastReading())
     val lastReading: StateFlow<LastReading> = _lastReading.asStateFlow()
+
+    /** When the cluster was last connected; drives "last seen" on Home. */
+    private val _lastSeenMs = MutableStateFlow(0L)
+    val lastSeenMs: StateFlow<Long> = _lastSeenMs.asStateFlow()
 
     /**
      * Odometer at the end of the last finalised ride. The current month's bar
@@ -197,6 +238,17 @@ object RideStore {
 
     private val _rides = MutableStateFlow<List<Ride>>(emptyList())
     val rides: StateFlow<List<Ride>> = _rides.asStateFlow()
+
+    /** Current-week distance per weekday for the Home THIS WEEK card. */
+    private val _weeklyStats = MutableStateFlow(
+        WeeklyStats(List(7) { 0f }, 0f, -1))
+    val weeklyStats: StateFlow<WeeklyStats> = _weeklyStats.asStateFlow()
+
+    /** Recompute the week view; called whenever the saved-ride list changes. */
+    private fun refreshWeeklyStats() {
+        _weeklyStats.value = computeWeeklyStats(
+            _rides.value, System.currentTimeMillis())
+    }
 
     /** Visible result of the last attempt to pull rides from `jc_rides`. */
     private val _restoreStatus = MutableStateFlow("")
@@ -244,11 +296,70 @@ object RideStore {
     val issSavedSeconds: StateFlow<Long> = _issSavedSeconds.asStateFlow()
 
     /**
-     * Estimated lifetime CO2 saved, shown in the app only.
+     * Cluster Trip A / Trip B meter values (distance km, average economy
+     * km/L, has-ever-been-captured), read from the dash itself: the trip
+     * distance rides in 0x10 and the selected trip's economy in 0x19, so
+     * after a Show command (or live while that trip stays selected on the
+     * dash) these mirror what the cluster displays. Reset clears to zeros.
+     */
+    private val _tripA = MutableStateFlow(Triple(0.0, 0, false))
+    val tripA: StateFlow<Triple<Double, Int, Boolean>> = _tripA.asStateFlow()
+    private val _tripB = MutableStateFlow(Triple(0.0, 0, false))
+    val tripB: StateFlow<Triple<Double, Int, Boolean>> = _tripB.asStateFlow()
+
+    /** Record one cluster reading for trip [trip] (0 = A, 1 = B). */
+    fun captureTrip(trip: Int, km: Double, economy: Int) {
+        val flow = if (trip == 0) _tripA else _tripB
+        val prev = flow.value
+        val safeKm = km.coerceAtLeast(0.0)
+        // Economy 0 usually means "0x19 not arrived yet", not a real zero -
+        // keep the previous figure. But distance falling to exactly 0 after
+        // being above 0 is a trip reset on the dash: zero the economy too.
+        val ec = when {
+            economy > 0 -> economy
+            safeKm == 0.0 && prev.first > 0.0 -> 0
+            else -> prev.second
+        }
+        val next = Triple(safeKm, ec, true)
+        if (next == prev) return
+        flow.value = next
+        val (keyKm, keyEc, keyHas) = if (trip == 0) {
+            Triple(KEY_TRIP_A_KM, KEY_TRIP_A_EC, KEY_TRIP_A_HAS)
+        } else {
+            Triple(KEY_TRIP_B_KM, KEY_TRIP_B_EC, KEY_TRIP_B_HAS)
+        }
+        prefs?.edit()
+            ?.putFloat(keyKm, safeKm.toFloat())
+            ?.putInt(keyEc, ec)
+            ?.putBoolean(keyHas, true)
+            ?.apply()
+    }
+
+    /** Zero a trip meter after a reset command (values rebuild live from the dash). */
+    fun clearTrip(trip: Int) {
+        val flow = if (trip == 0) _tripA else _tripB
+        flow.value = Triple(0.0, 0, true)
+        val (keyKm, keyEc, keyHas) = if (trip == 0) {
+            Triple(KEY_TRIP_A_KM, KEY_TRIP_A_EC, KEY_TRIP_A_HAS)
+        } else {
+            Triple(KEY_TRIP_B_KM, KEY_TRIP_B_EC, KEY_TRIP_B_HAS)
+        }
+        prefs?.edit()
+            ?.putFloat(keyKm, 0f)
+            ?.putInt(keyEc, 0)
+            ?.putBoolean(keyHas, true)
+            ?.apply()
+    }
+
+    /**
+     * Estimated lifetime CO2 saved, shown in the app and sent to the dash.
      *
-     * No BLE frame can write the dash's Carbon Saving screen: TVS Connect 8.14.3
-     * formats its own figure with a x0.8 factor and stores it per ride. The
-     * formula below is our independent estimate, not a recovered TVS formula.
+     * The dash's Carbon Emission card latches the byte-10 value of the `0x9C`
+     * social frame (U566 layout; TVS Connect's `carbonEmission()` sends its
+     * cumulative figure the same way, device-verified 2026-12-07). TVS Connect
+     * formats its own phone-UI figure with a x0.8 factor and stores it per
+     * ride. The formula below is our independent estimate, not a recovered
+     * TVS formula.
      *
      * The cluster does not broadcast this figure, so we derive it from data we
      * do have, in order of trust:
@@ -348,6 +459,29 @@ object RideStore {
     private var idleMs = 0L
     private var lastPrimaryAtMs = 0L
     private var maxRpm = 0
+    /** Latest cluster trip mileage (km/L) seen this ride; saved onto the Ride. */
+    private var rideTripMileageKmpl = 0
+    /**
+     * Fuel-use integration for this ride's true trip mileage: litres burned
+     * (distance / instant economy, summed per frame) and the distance those
+     * litres cover. The cluster's byte-8 average is a long-run average, so
+     * per-ride mileage is computed from the instant byte instead.
+     */
+    private var rideFuelLitres = 0.0
+    private var rideFuelDistanceKm = 0.0
+    // Coach counters (see Ride fields). Harsh events need a previous primary
+    // speed and a cooldown so one manoeuvre is counted once, not per frame.
+    private var rideOverspeedMs = 0L
+    private var rideOverspeedMaxKmh = 0
+    private var rideHarshBrakeCount = 0
+    private var rideHarshAccelCount = 0
+    private var rideEcoModeMs = 0L
+    private var ridePowerModeMs = 0L
+    private var rideColdHeavyMs = 0L
+    private var lastEventSpeedKmh = -1
+    private var lastEventAtMs = 0L
+    private var lastHarshBrakeAtMs = 0L
+    private var lastHarshAccelAtMs = 0L
     private val rideSpeeds = mutableListOf<Int>()
     private val rideThrottles = mutableListOf<Int>()
     private var lastSampleAtMs = 0L
@@ -382,7 +516,24 @@ object RideStore {
             engineTempC = p.getInt(KEY_LAST_TEMP, 0),
             hasData = p.getBoolean(KEY_LAST_HAS, false),
         )
+        _lastSeenMs.value = p.getLong(KEY_LAST_SEEN, 0L)
+        // After an update/reinstall the local last reading may be empty while
+        // the cloud cache already holds the real odometer: seed from it so
+        // Home never shows 0 km until the cluster reconnects.
+        adoptCloudOdometer(CloudGarageStore.odometerKm.value)
         _issSavedSeconds.value = p.getLong(KEY_CARBON_SECONDS, 0L)
+        _tripA.value = Triple(
+            p.getFloat(KEY_TRIP_A_KM, 0f).toDouble(),
+            p.getInt(KEY_TRIP_A_EC, 0),
+            p.getBoolean(KEY_TRIP_A_HAS, false),
+        )
+        _tripB.value = Triple(
+            p.getFloat(KEY_TRIP_B_KM, 0f).toDouble(),
+            p.getInt(KEY_TRIP_B_EC, 0),
+            p.getBoolean(KEY_TRIP_B_HAS, false),
+        )
+        CarbonLog.init(context.applicationContext)
+        CarbonLog.record(carbonSavedKg, carbonEstimateSource, force = true)
         val storedTop = p.getInt(KEY_ALL_TIME_TOP, 0)
         // Keep the last ride's graph visible after a disconnect or a restart.
         // It is only cleared in onConnected(), when the next ride starts.
@@ -396,6 +547,7 @@ object RideStore {
                 throttleSamples = parts[1].parseSamples(),
             ) else r
         }
+        refreshWeeklyStats()
         // Saved rides are authoritative for "Best": a cleared/older preference
         // must not show 58 when a saved ride records 67 km/h. Seed the all-time
         // best from the rides and persist it once.
@@ -419,6 +571,82 @@ object RideStore {
                 accuracyM = p.getFloat(KEY_PARK_ACCURACY, 0f),
             )
         }
+    }
+
+    /**
+     * Adopt a cloud odometer reading when it is ahead of the local last
+     * reading. Odometers only grow, so a higher cloud value is always safe
+     * to take (fresh install, cleared data, second phone).
+     */
+    fun adoptCloudOdometer(km: Double) {
+        if (km <= 0.0 || km <= _lastReading.value.odometerKm) return
+        _lastReading.value = _lastReading.value.copy(odometerKm = km, hasData = true)
+        prefs?.edit()
+            ?.putFloat(KEY_LAST_ODO, km.toFloat())
+            ?.putBoolean(KEY_LAST_HAS, true)
+            ?.apply()
+    }
+
+    /**
+     * Snapshot the last connected telemetry at disconnect and persist it
+     * synchronously (commit), so Range and Avg Economy still show on Home
+     * while disconnected — even if the process is killed right afterwards.
+     * Zero fields in [t] never erase a known value (the ignition-off frame
+     * carries economy 0 by design, and early frames carry no 0x19 yet).
+     */
+    fun rememberLastConnected(t: Telemetry) {
+        if (t.frameCount <= 0L) return
+        val p = prefs ?: return
+        val prev = _lastReading.value
+        val reading = prev.copy(
+            odometerKm = if (t.odometerKm > 0) t.odometerKm else prev.odometerKm,
+            fuelBars = t.fuelBars,
+            distanceToEmptyKm = if (t.distanceToEmptyKm > 0) t.distanceToEmptyKm
+                else prev.distanceToEmptyKm,
+            averageFuelEconomy = if (t.averageFuelEconomy > 0) t.averageFuelEconomy
+                else prev.averageFuelEconomy,
+            batteryVoltage = if (t.batteryVoltage > 0) t.batteryVoltage
+                else prev.batteryVoltage,
+            engineTempC = if (t.engineTempC != 0) t.engineTempC else prev.engineTempC,
+            hasData = true,
+        )
+        _lastReading.value = reading
+        val now = System.currentTimeMillis()
+        _lastSeenMs.value = now
+        p.edit()
+            .putFloat(KEY_LAST_ODO, reading.odometerKm.toFloat())
+            .putInt(KEY_LAST_FUEL, reading.fuelBars)
+            .putInt(KEY_LAST_DTE, reading.distanceToEmptyKm)
+            .putInt(KEY_LAST_ECON, reading.averageFuelEconomy)
+            .putLong(KEY_LAST_BATTERY, java.lang.Double.doubleToRawLongBits(reading.batteryVoltage))
+            .putInt(KEY_LAST_TEMP, reading.engineTempC)
+            .putBoolean(KEY_LAST_HAS, true)
+            .putLong(KEY_LAST_SEEN, now)
+            .commit()
+    }
+
+    /**
+     * Fill missing local Range/Avg-Economy from the cloud app-state (uploaded
+     * as range_km/economy_kmpl). Unlike the odometer these are not monotonic,
+     * so a value already known locally always wins — the cloud copy only
+     * rescues an update/reinstall that wiped the local last reading.
+     */
+    fun adoptCloudLastValues(distanceToEmptyKm: Int, averageFuelEconomy: Int) {
+        val prev = _lastReading.value
+        val reading = prev.copy(
+            distanceToEmptyKm = if (prev.distanceToEmptyKm > 0) prev.distanceToEmptyKm
+                else distanceToEmptyKm.coerceAtLeast(0),
+            averageFuelEconomy = if (prev.averageFuelEconomy > 0) prev.averageFuelEconomy
+                else averageFuelEconomy.coerceAtLeast(0),
+            hasData = prev.hasData || distanceToEmptyKm > 0 || averageFuelEconomy > 0,
+        )
+        if (reading == prev) return
+        _lastReading.value = reading
+        prefs?.edit()
+            ?.putInt(KEY_LAST_DTE, reading.distanceToEmptyKm)
+            ?.putInt(KEY_LAST_ECON, reading.averageFuelEconomy)
+            ?.putBoolean(KEY_LAST_HAS, reading.hasData)
+            ?.apply()
     }
 
     /** Called on GATT connected. */
@@ -470,6 +698,20 @@ object RideStore {
         idleMs = 0L
         lastPrimaryAtMs = 0L
         maxRpm = 0
+        rideTripMileageKmpl = 0
+        rideFuelLitres = 0.0
+        rideFuelDistanceKm = 0.0
+        rideOverspeedMs = 0L
+        rideOverspeedMaxKmh = 0
+        rideHarshBrakeCount = 0
+        rideHarshAccelCount = 0
+        rideEcoModeMs = 0L
+        ridePowerModeMs = 0L
+        rideColdHeavyMs = 0L
+        lastEventSpeedKmh = -1
+        lastEventAtMs = 0L
+        lastHarshBrakeAtMs = 0L
+        lastHarshAccelAtMs = 0L
         active = true
     }
 
@@ -478,13 +720,17 @@ object RideStore {
      * true only for the 0x10 speedometer frame - the only frame that advances
      * the ride clock, so multiple frame types cannot double-count time.
      */
-    fun onFrame(t: Telemetry, primary: Boolean = true) {
+    fun onFrame(t: Telemetry, primary: Boolean = true, overspeedLimitKmh: Int = 0) {
         val p = prefs ?: return
         if (t.odometerKm > 0) {
             val reading = _lastReading.value.copy(
                 odometerKm = t.odometerKm,
                 fuelBars = t.fuelBars,
-                distanceToEmptyKm = t.distanceToEmptyKm,
+                // Preserve-if-zero like economy/battery below: right after a
+                // connect the 0x10 frames arrive before the first 0x19, and
+                // overwriting with 0 erased the remembered range ("-- km").
+                distanceToEmptyKm = if (t.distanceToEmptyKm > 0) t.distanceToEmptyKm
+                    else _lastReading.value.distanceToEmptyKm,
                 averageFuelEconomy = if (t.averageFuelEconomy > 0) t.averageFuelEconomy
                     else _lastReading.value.averageFuelEconomy,
                 batteryVoltage = if (t.batteryVoltage > 0) t.batteryVoltage
@@ -512,6 +758,10 @@ object RideStore {
             p.edit().putInt(KEY_ALL_TIME_TOP, t.speedKmh).apply()
         }
         if (t.rpm > maxRpm) maxRpm = t.rpm
+        // Keep the latest cluster trip mileage for the saved ride. The getter
+        // is 0 whenever ignition is off or the link is down, so the last
+        // riding value survives an ignition-off frame before disconnect.
+        if (t.tripMileageKmpl > 0) rideTripMileageKmpl = t.tripMileageKmpl
         // ISS duration is a lifetime cumulative counter on the cluster. Adopt
         // it as a floor (true "from day one" carbon) while keeping app-tracked
         // deltas as a fallback for clusters that reset it per ride.
@@ -524,6 +774,9 @@ object RideStore {
             }
             lastIssDuration = totals.lastObserved
         }
+        // Carbon changed with the odometer/economy or the lifetime ISS counter.
+        // CarbonLog throttles unchanged values, so this is cheap per frame.
+        CarbonLog.record(carbonSavedKg, carbonEstimateSource)
         // Owner's manual: 6 bars above ~5 L, 3 bars at ~3.2 L, and the last
         // bar blinks at ~1.2 L with a "Low fuel" message and Trip F counting.
         if (t.fuelBars in 0..1) {
@@ -563,11 +816,19 @@ object RideStore {
                 // stall cannot invent distance, and read speed from the frame
                 // (not a stale GPS fix). This is what rescues rides when the
                 // cluster's odometer barely moves during a journey.
+                var frameDistanceKm = 0.0
                 if (lastSpeedAtMs > 0L) {
                     val dtMs = (now - lastSpeedAtMs).coerceIn(0L, 5_000L)
                     if (t.speedKmh > 0) {
-                        integratedKm += t.speedKmh * (dtMs / 3_600_000.0)
+                        frameDistanceKm = t.speedKmh * (dtMs / 3_600_000.0)
+                        integratedKm += frameDistanceKm
                     }
+                }
+                // Fuel used in this frame from the instant-economy byte;
+                // summed over the ride this gives true per-ride mileage.
+                if (frameDistanceKm > 0 && t.instantEconomy > 0) {
+                    rideFuelLitres += frameDistanceKm / t.instantEconomy
+                    rideFuelDistanceKm += frameDistanceKm
                 }
                 lastSpeedAtMs = now
                 // Adaptive sampling: 2 s while cruising, but 0.5 s while the
@@ -598,6 +859,47 @@ object RideStore {
                     bandMs[idx] += dt
                     if (t.speedKmh <= 1) idleMs += dt
                 }
+                // Coach counters: overspeed vs the rider's own limit, Eco/Power
+                // split, strong throttle while cold, and harsh brake/accel
+                // events from primary-frame speed deltas (3s cooldown each so
+                // one manoeuvre counts once). All feed RideCommentaryEngine.
+                if (lastPrimaryAtMs > 0) {
+                    val coachDt = (now - lastPrimaryAtMs).coerceIn(0L, 2_000L)
+                    if (overspeedLimitKmh in 40..80 && t.speedKmh > overspeedLimitKmh) {
+                        rideOverspeedMs += coachDt
+                        if (t.speedKmh > rideOverspeedMaxKmh) {
+                            rideOverspeedMaxKmh = t.speedKmh
+                        }
+                    }
+                    if (t.ignitionOn) {
+                        if (t.powerMode) ridePowerModeMs += coachDt
+                        else rideEcoModeMs += coachDt
+                    }
+                    if (t.engineTempC in 1 until 57 && t.throttlePosition >= 60) {
+                        rideColdHeavyMs += coachDt
+                    }
+                    if (lastEventSpeedKmh >= 0 && lastEventAtMs > 0) {
+                        val evtDtMs = now - lastEventAtMs
+                        if (evtDtMs in 100L..2_500L) {
+                            val delta = t.speedKmh - lastEventSpeedKmh
+                            val rate = delta * 1000.0 / evtDtMs
+                            if (delta <= -12 && rate <= -10.0 &&
+                                t.throttlePosition <= 40 &&
+                                now - lastHarshBrakeAtMs >= 3_000L) {
+                                rideHarshBrakeCount++
+                                lastHarshBrakeAtMs = now
+                            }
+                            if (delta >= 12 && rate >= 10.0 &&
+                                t.throttlePosition >= 50 &&
+                                now - lastHarshAccelAtMs >= 3_000L) {
+                                rideHarshAccelCount++
+                                lastHarshAccelAtMs = now
+                            }
+                        }
+                    }
+                }
+                lastEventSpeedKmh = t.speedKmh
+                lastEventAtMs = now
                 lastPrimaryAtMs = now
             }
         }
@@ -641,6 +943,18 @@ object RideStore {
         lastDisconnectedMs = 0L
         rideStartOdo = null
         rideLastOdo = null
+        rideTripMileageKmpl = 0
+        rideFuelLitres = 0.0
+        rideFuelDistanceKm = 0.0
+        rideOverspeedMs = 0L
+        rideOverspeedMaxKmh = 0
+        rideHarshBrakeCount = 0
+        rideHarshAccelCount = 0
+        rideEcoModeMs = 0L
+        ridePowerModeMs = 0L
+        rideColdHeavyMs = 0L
+        lastEventSpeedKmh = -1
+        lastEventAtMs = 0L
         active = false
     }
 
@@ -675,6 +989,21 @@ object RideStore {
             speedSamples = rideSpeeds.toList(),
             throttleSamples = rideThrottles.toList(),
             mapsEtaMinutes = rideMapsEtaMinutes,
+            // Per-ride mileage from integrated fuel use; the cluster's byte-8
+            // average (a long-run figure) is only the fallback when instant
+            // economy was unusable for most of the ride.
+            tripMileageKmpl = if (rideFuelLitres > 0 && rideFuelDistanceKm >= distance * 0.5) {
+                kotlin.math.round(rideFuelDistanceKm / rideFuelLitres).toInt()
+            } else {
+                rideTripMileageKmpl
+            },
+            overspeedMs = rideOverspeedMs,
+            overspeedMaxKmh = rideOverspeedMaxKmh,
+            harshBrakeCount = rideHarshBrakeCount,
+            harshAccelCount = rideHarshAccelCount,
+            ecoModeMs = rideEcoModeMs,
+            powerModeMs = ridePowerModeMs,
+            coldHeavyThrottleMs = rideColdHeavyMs,
         )
         // A ride finalised from saved/imported data can carry a higher top than
         // this session saw live; keep the all-time best in step with the Rides tab.
@@ -684,6 +1013,7 @@ object RideStore {
         }
         val updated = listOf(ride) + _rides.value.filter { it.startedAt != ride.startedAt }
         _rides.value = updated
+        refreshWeeklyStats()
         // commit(), not apply(): installing an update or a system kill right
         // after a ride must not discard a queued write. This is a rare, tiny
         // write, so the synchronous durability is worth it.
@@ -700,6 +1030,19 @@ object RideStore {
     var warmupLastRunMs: Long
         get() = prefs?.getLong(KEY_WARMUP_LAST, 0L) ?: 0L
         set(value) { prefs?.edit()?.putLong(KEY_WARMUP_LAST, value)?.apply() }
+
+    /**
+     * IST day (yyyy-MM-dd) the cold-start warm-up last completed. Persisted
+     * locally and synced in app-state so an update/restart later the same
+     * day does not restart the cold-start sequence; also drives the
+     * once-per-day behavior in ColdStartTracker.
+     */
+    var warmupCompletedDay: String
+        get() = prefs?.getString(KEY_WARMUP_COMPLETED_DAY, "").orEmpty()
+        // commit(), not apply(): this is written once per day, usually right
+        // before an update/kill - an async apply() could still be lost then,
+        // which restarted the cold-start sequence after the update.
+        set(value) { prefs?.edit()?.putString(KEY_WARMUP_COMPLETED_DAY, value)?.commit() }
 
     /**
      * Merge rides pulled from `jc_rides` after a reinstall or preference wipe.
@@ -736,6 +1079,7 @@ object RideStore {
         }
         val merged = byStart.values.sortedByDescending { it.startedAt }.take(MAX_RIDES)
         _rides.value = merged
+        refreshWeeklyStats()
         val editor = prefs?.edit()
         editor?.putString(KEY_RIDES, serialiseRides(merged))
         merged.forEach { r ->
@@ -813,6 +1157,11 @@ object RideStore {
             r.topSpeedKmh.toLong(), r.durationMin,
             r.bandMs[0], r.bandMs[1], r.bandMs[2], r.bandMs[3],
             r.idleMs, r.maxRpm.toLong(), r.mapsEtaMinutes.toLong(),
+            r.tripMileageKmpl.toLong(),
+            // Coach counters (fields 14..20 in the 21-field format).
+            r.overspeedMs, r.overspeedMaxKmh.toLong(), r.harshBrakeCount.toLong(),
+            r.harshAccelCount.toLong(), r.ecoModeMs, r.powerModeMs,
+            r.coldHeavyThrottleMs,
         ).joinToString(",")
     }
 
@@ -822,6 +1171,29 @@ object RideStore {
             val f = part.split(",")
             runCatching {
                 when {
+                    // 21-field format: 14-field base + coach counters at 14..20.
+                    // Must precede the legacy >=16 branch, whose indices differ.
+                    f.size >= 21 -> Ride(
+                        startedAt = f[0].toLong(),
+                        endedAt = f[1].toLong(),
+                        distanceKm = f[2].toLong() / 100.0,
+                        avgSpeedKmh = f[3].toLong() / 10.0,
+                        topSpeedKmh = f[4].toInt(),
+                        durationMin = f[5].toLong(),
+                        bandMs = longArrayOf(
+                            f[6].toLong(), f[7].toLong(), f[8].toLong(), f[9].toLong()),
+                        idleMs = f[10].toLong(),
+                        maxRpm = f[11].toInt(),
+                        mapsEtaMinutes = f[12].toInt(),
+                        tripMileageKmpl = f[13].toInt(),
+                        overspeedMs = f[14].toLong(),
+                        overspeedMaxKmh = f[15].toInt(),
+                        harshBrakeCount = f[16].toInt(),
+                        harshAccelCount = f[17].toInt(),
+                        ecoModeMs = f[18].toLong(),
+                        powerModeMs = f[19].toLong(),
+                        coldHeavyThrottleMs = f[20].toLong(),
+                    )
                     // Legacy 16-field format: 11=ISS, 12/13=fuel bars, 14=maxRpm, 15=ETA.
                     f.size >= 16 -> Ride(
                         startedAt = f[0].toLong(),
@@ -849,7 +1221,22 @@ object RideStore {
                         idleMs = f[10].toLong(),
                         maxRpm = f[14].toInt(),
                     )
-                    // Current 13-field format: 11=maxRpm, 12=mapsEtaMinutes.
+                    // 14-field format: 11=maxRpm, 12=mapsEtaMinutes, 13=tripMileageKmpl.
+                    f.size >= 14 -> Ride(
+                        startedAt = f[0].toLong(),
+                        endedAt = f[1].toLong(),
+                        distanceKm = f[2].toLong() / 100.0,
+                        avgSpeedKmh = f[3].toLong() / 10.0,
+                        topSpeedKmh = f[4].toInt(),
+                        durationMin = f[5].toLong(),
+                        bandMs = longArrayOf(
+                            f[6].toLong(), f[7].toLong(), f[8].toLong(), f[9].toLong()),
+                        idleMs = f[10].toLong(),
+                        maxRpm = f[11].toInt(),
+                        mapsEtaMinutes = f[12].toInt(),
+                        tripMileageKmpl = f[13].toInt(),
+                    )
+                    // Previous 13-field format: 11=maxRpm, 12=mapsEtaMinutes.
                     f.size >= 13 -> Ride(
                         startedAt = f[0].toLong(),
                         endedAt = f[1].toLong(),

@@ -27,19 +27,23 @@ internal object PhoneEventFormat {
 
     /** "Sender: message" in full — the transport pages it across the hold window. */
     fun message(sender: String, body: String): String {
-        val who = clean(sender).ifBlank { "MSG" }
+        val cleanedWho = clean(sender)
+        // A sender that is just the app's own label ("WhatsApp") is not a
+        // sender: showing it wastes the 17-char row ("WhatsApp <text>").
+        // WhatsApp-ness still shows via the 0x9C social counters; the
+        // message card itself has no app-icon field (fixed envelope).
+        val who = if (cleanedWho.equals("WhatsApp", ignoreCase = true)) "" else cleanedWho
         val text = clean(body).ifBlank { return "" }
-        return "$who $text"
+        return if (who.isBlank()) text else "$who $text"
     }
 
     /**
      * Split a long message into frames the 17-byte cluster text card can show.
-     * Capped so every page still gets enough time on screen during the message
-     * hold instead of flashing past.
+     * No page cap: every character of the notification reaches the cluster.
      */
     fun pages(text: String): List<String> {
         if (text.length <= MAX) return listOf(text)
-        return text.chunked(MAX).take(8)
+        return text.chunked(MAX)
     }
 
     /**

@@ -21,12 +21,14 @@ object JupiterMetrics {
  * accent system. No green, amber, blue, purple or light backgrounds.
  */
 object JupiterColors {
-    val Accent = Color(0xFFFF4D66)       // light red - icons, links, active tab
-    val AccentSoft = Color(0xFFFF4D66)
+    // One red everywhere: OxygenOS/OnePlus red #EB0028. Every accent, brand,
+    // warning and error uses this exact value — no salmon/crimson variants.
+    val Accent = Color(0xFFEB0028)       // icons, links, active tab
+    val AccentSoft = Color(0xFFEB0028)
     val AccentDim = Color(0xFFEB0028)
-    val Red = Color(0xFFE60028)          // primary red - matches the splash brand frame
-    val Amber = Color(0xFFFF4D66)        // warnings use light red, never amber
-    val RedTint = Color(0xFF2A0E14)      // icon circles
+    val Red = Color(0xFFEB0028)          // primary red - matches the splash brand frame
+    val Amber = Color(0xFFEB0028)        // warnings use red, never amber
+    val RedTint = Color(0xFF2A1015)      // icon circles
     val ActiveTab = Color(0xFF2A0A10)
     val NavPill = Color(0xFF101012)
 
@@ -52,6 +54,6 @@ object JupiterColors {
     val Secondary = Accent
     val Tertiary = Red
     val OnTertiary = Color(0xFFFFFFFF)
-    val Error = Color(0xFFFF6F82)
+    val Error = Color(0xFFEB0028)
     val Warning = Accent
 }

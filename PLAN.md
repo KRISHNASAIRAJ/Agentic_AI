@@ -73,11 +73,16 @@ what is deferred.
   still fires at the same moment. The notice sends both `0x4C` (text row) and
   `0x53` (the genuine TVS message ID that opens the dash card), the same pair
   used by the message mirror — sending only `0x4C` did not render.
-- Carbon saving is an **app-only estimate** with no manual entry: the cluster's
-  lifetime ISS idle-seconds counter first, then distance + fuel economy. The dash
-  computes its own figure from ISS data; no BLE frame can write it. TVS Connect
-  8.14.3 formats its figure with a x0.8 factor — ours is an independent estimate
-  and is labelled as such in the UI.
+- Carbon saving is **estimated locally and sent to the dash**: the cluster's
+  lifetime ISS idle-seconds counter first, then distance + fuel economy, sent
+  as byte 10 of the `0x9C` social frame (the U566 layout TVS Connect uses in
+  `carbonEmission()`), which the dash latches for its Carbon Emission card —
+  device-verified 2026-12-07 (probe byte 100 showed "100g", survived a
+  Bluetooth disconnect, repeated frames set rather than add). The byte is the
+  estimate in whole kg (cap 255), the only scale that fits a lifetime total
+  in one byte; the dash renders it raw with its own "g" suffix. Ours remains
+  an independent estimate (TVS Connect multiplies its figure by x0.8 for its
+  phone UI) and is labelled as such in the app UI.
 - Per-connection raw frame logs for passive decoding (the in-app protocol
   discovery and phone-frame debug cards were removed; logging itself remains).
   The card is observation-only: test/probe buttons were removed because they
@@ -181,7 +186,23 @@ successful cloud pull replaces it with the real Meridian fills.
   pushed separately (they would conflict with the shared schema).
 - Decode more of the candidate IDs from the frame logs; only proven codes get
   adopted into telemetry.
-- Google Maps remaining-distance work remains deferred.
+- Google Maps remaining distance: implemented (`NavParsing.findGoogleRemaining`
+  + `effectiveRemaining`, wired in `MapsNotificationListener` for
+  `com.google.android.apps.maps` only). The trip line
+  ("6 hr 21 min · 307 km · 4:34 AM ETA" in subText, or the ETA live-update
+  post / RemoteViews texts on newer builds — views rebuilt via
+  `Notification.Builder.recoverBuilder`, inflated + `reapply()`ed in a
+  Maps-package context and read by entry name (`nav_time`) when reflection
+  is hidden-API blocked, plus a scan of all live Google notifications;
+  Live-Update ProgressStyle posts have no custom view or trip text at
+  all — their progress extras are the route odometer, remaining =
+  progressMax − progress metres, verified on device with ADB dumpsys)
+  is merged from every Google post
+  before the maneuver guard, decreases between updates by odometer
+  travelled, and is sent to the cluster in `0x4E` bytes 6–8. ETA goes out
+  as separate hour/minute bytes (bytes 4/5) so trips over an hour render
+  as h/min on the cluster instead of a raw minute count (378 min showed
+  as "378" until split 6/18, device-verified 2026-12-07).
 
 ### Removed from More → Settings
 

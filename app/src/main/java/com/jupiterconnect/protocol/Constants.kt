@@ -75,6 +75,7 @@ data class Telemetry(
     val isgBlinkCode: Int = 0,
     val turnIndicator: Int = 0,
     val connectorStatus: Int = 0,
+    /** 0x11 byte 16: dash theme selector, 0..3 (four themes, device-verified). */
     val clusterTheme: Int = 0,
 
     // 0x18 engine telemetry
@@ -94,7 +95,7 @@ data class Telemetry(
     val issCount: Int = 0,
 
     // Extra codes being evaluated against the rider's own cluster.
-    /** Low 6 bits of 0x10 byte 12: 1 answer, 2 reject, 3 reject+SMS, 4 voice. */
+    /** Low nibble of 0x10 byte 12: 1 answer, 2 reject, 3 reject+SMS, 4 voice. */
     val switchAction: Int = 0,
     /** 0x5B 0x42 bytes 7..12 - the cluster's own BLE address. */
     val clusterBleAddress: String = "",
@@ -105,4 +106,15 @@ data class Telemetry(
     val lastFrame: String = "-",
     val address: String = "",
     val error: String? = null,
-)
+) {
+    /**
+     * Trip mileage exactly as the cluster displays it for the current trip:
+     * the [averageFuelEconomy] byte from the 0x19 ECONOMY frame (one byte,
+     * km/L), paired with [tripMeterKm] from the 0x10 frame. The cluster only
+     * starts reporting a non-zero value some time after the ride begins and
+     * shows 0 again once ignition is off, so this resolves to 0 whenever the
+     * link is down or ignition is off - never a stale last-ride figure.
+     */
+    val tripMileageKmpl: Int
+        get() = if (connected && ignitionOn) averageFuelEconomy else 0
+}

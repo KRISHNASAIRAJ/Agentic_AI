@@ -51,11 +51,18 @@ class ClusterControlFramesTest {
 
     @Test
     fun trip_reset_puts_ff_in_byte_three() {
-        val select = ClusterControlFrames.buildTripFrame(1, false)
-        assertEquals(0xF1, u(select, 1)); assertEquals(1, u(select, 3))
-        assertEquals(2, u(select, 5)); assertEquals(1, u(select, 12))
-        val reset = ClusterControlFrames.buildTripFrame(1, true)
-        assertEquals(0xFF, u(reset, 3)); assertEquals(1, u(reset, 12))
+        // New-protocol IDs (DashboardFragment.onTripClick): A=11, B=27 select;
+        // reset A=2, B=3 in byte 12 with byte 3 = FF. Legacy 0/1 IDs were
+        // ignored by the rider's dash (device-verified 2026-12-07).
+        val selectA = ClusterControlFrames.buildTripFrame(0, false)
+        assertEquals(0xF1, u(selectA, 1)); assertEquals(11, u(selectA, 3))
+        assertEquals(2, u(selectA, 5)); assertEquals(0, u(selectA, 12))
+        val selectB = ClusterControlFrames.buildTripFrame(1, false)
+        assertEquals(27, u(selectB, 3)); assertEquals(0, u(selectB, 12))
+        val resetA = ClusterControlFrames.buildTripFrame(0, true)
+        assertEquals(0xFF, u(resetA, 3)); assertEquals(2, u(resetA, 12))
+        val resetB = ClusterControlFrames.buildTripFrame(1, true)
+        assertEquals(0xFF, u(resetB, 3)); assertEquals(3, u(resetB, 12))
     }
 
     @Test
@@ -116,6 +123,10 @@ class ClusterControlFramesTest {
         assertEquals(0xFF, u(clamped, 2)) // 7 chats + 31 msgs
         assertEquals(0xFF, u(clamped, 3)) // 15 + 15
         assertEquals(44, u(clamped, 4))   // 300 truncated to a byte
+        // Byte 10 (U566 layout) carries the latched carbon figure.
+        assertEquals(0, u(f, 10))
+        assertEquals(42, u(ClusterControlFrames.buildSocialCountsV2(0, 0, 0, 0, 0, carbonByte = 42), 10))
+        assertEquals(255, u(ClusterControlFrames.buildSocialCountsV2(0, 0, 0, 0, 0, carbonByte = 999), 10))
     }
 
     @Test

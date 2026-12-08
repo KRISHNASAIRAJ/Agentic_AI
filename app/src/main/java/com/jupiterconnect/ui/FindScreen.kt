@@ -202,9 +202,15 @@ internal fun reverseAddress(lat: Double, lng: Double): String? {
                 @Suppress("DEPRECATION")
                 val lines = Geocoder(context, Locale.getDefault()).getFromLocation(lat, lng, 1)
                 lines?.firstOrNull()?.let { place ->
-                    place.thoroughfare?.takeIf { it.isNotBlank() }
-                        ?: place.featureName?.takeIf { it.isNotBlank() }
-                        ?: place.locality
+                    // Geocoder feature names are sometimes a Maps plus code
+                    // ("Q8CJP8+X6") - never show that; fall through to locality.
+                    place.thoroughfare?.takeIf {
+                        it.isNotBlank() && !com.jupiterconnect.protocol.isPlusCodeText(it)
+                    } ?: place.featureName?.takeIf {
+                        it.isNotBlank() && !com.jupiterconnect.protocol.isPlusCodeText(it)
+                    } ?: place.locality?.takeIf {
+                        !com.jupiterconnect.protocol.isPlusCodeText(it)
+                    } ?: com.jupiterconnect.traffic.TrafficClient.reversePlace(lat, lng)
                 }
             }.getOrNull()
         }

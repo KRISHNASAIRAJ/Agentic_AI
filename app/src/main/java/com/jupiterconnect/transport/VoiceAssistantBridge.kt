@@ -14,21 +14,20 @@ import com.jupiterconnect.voice.VoiceCommandActivity
 import com.jupiterconnect.voice.BackgroundVoiceListener
 
 /**
- * Launches our own voice screen when the cluster asks for it.
+ * Launches our own voice screen when the cluster asks for it - the official
+ * TVS Connect way, and the ONLY way: the handlebar voice button reported as
+ * the low nibble of 0x10 byte 12 == 4 (U408ClusterDataReceiver), latched for
+ * 5 s, and only acted on while a dashboard/map/settings screen is current.
  *
- * On the Jupiter 125 the voice/start gesture shows up as bit 7 (128) in byte 6
- * of the 0x11 service frame - the same value seen when start is pressed without
- * the clutch. The cluster then displays its voice symbol and expects the phone
- * to take voice input, exactly as the TVS demo shows.
+ * The earlier second trigger (0x11 byte 6 bit 7, "start without clutch")
+ * was invented locally and is WRONG: that bit is starter engagement, so it
+ * opened voice on every normal engine start - the daily headache riders
+ * reported. Official receivers never launch from byte 6. It is now logged
+ * for diagnostics only and never launches.
  *
- * Both signals are supported:
- *  - the handlebar voice button (0x10 byte 12 action 4), and
- *  - a short press of the start button without the clutch (0x11 byte 6 bit 7).
- *
- * Both are level-held, so only a rising edge triggers, and the level present
- * when the service starts is primed away so no queued prompt is replayed.
- * Voice input opens only while the app is on screen; background triggers are
- * ignored so the microphone is never started from the service.
+ * The switch level is level-held, so only a rising edge triggers, and the
+ * level present when the service starts is primed away so no queued prompt
+ * is replayed. Voice input opens only while the app is on screen.
  */
 class VoiceAssistantBridge(private val context: Context) {
 
@@ -39,11 +38,8 @@ class VoiceAssistantBridge(private val context: Context) {
     // A switch level held when the service starts is stale. Prime from the
     // first frame so opening the app never replays a queued voice prompt.
     private var primed = false
-    // Same idea for the start-without-clutch (ISS bit 7) gesture.
-    private var issPrimed = false
-    private var issWasPressed = false
-    private var lastIssLaunchMs = 0L
-    private var lastIssCount = -1
+    // Official receivers latch voice for 5 s after one invocation.
+    private var lastVoiceLaunchMs = 0L
 
     /**
      * The cluster reports handlebar switch actions in 0x10 byte 12:
@@ -57,10 +53,13 @@ class VoiceAssistantBridge(private val context: Context) {
             lastAction = action
             return
         }
-        // The handlebar voice button (action 4) is one of two triggers; the
-        // start-without-clutch gesture arrives separately in 0x11 byte 6 and
-        // is handled in onFrame(). Ignore other switch actions here.
-        if (action == VOICE_ACTION && lastAction != VOICE_ACTION) {
+        // The handlebar voice button (action 4) is the only trigger, exactly
+        // as in TVS Connect (with its 5 s re-invocation latch).
+        val now = System.currentTimeMillis()
+        if (action == VOICE_ACTION && lastAction != VOICE_ACTION &&
+            now - lastVoiceLaunchMs > 5_000L
+        ) {
+            lastVoiceLaunchMs = now
             launches++
             val note = "VOICE button #$launches (0x10 byte12=$action)"
             FrameLog.note(note)
@@ -77,7 +76,12 @@ class VoiceAssistantBridge(private val context: Context) {
         const val VOICE_ACTION = 4
     }
 
-    /** Call for every decoded telemetry frame. */
+    /**
+     * Call for every decoded telemetry frame. Diagnostics only: 0x11 byte 6
+     * bit 7 is starter engagement (it sets on every normal engine start),
+     * NOT a voice trigger - TVS Connect never launches voice from it, and
+     * neither do we anymore.
+     */
     fun onFrame(t: Telemetry) {
         val raw = t.issMode and 0xFF
         val pressed = raw and 0x80 != 0
@@ -86,30 +90,6 @@ class VoiceAssistantBridge(private val context: Context) {
             FrameLog.note(note)
             ClusterRepository.voiceDebug.value = "$note | bit7=$pressed"
         }
-        // The start button without the clutch is a level held for a moment.
-        // Ignore any level already present when the service starts, then act
-        // only on a rising edge with a short cooldown so ISS activity cannot
-        // fire repeated voice prompts.
-        if (!issPrimed) {
-            issPrimed = true
-            issWasPressed = pressed
-            return
-        }
-        val now = System.currentTimeMillis()
-        // A real ISS stop advances the lifetime ISS counter; a start-button
-        // press does not. Ignore the former so voice only follows the rider's
-        // deliberate press, not every automatic stop at a signal.
-        val issAutoStop = lastIssCount >= 0 && t.issCount != lastIssCount
-        lastIssCount = t.issCount
-        if (pressed && !issWasPressed && !issAutoStop && now - lastIssLaunchMs > 2_000L) {
-            lastIssLaunchMs = now
-            launches++
-            val note = "VOICE start button #$launches (0x11 byte6=0x%02X)".format(raw)
-            FrameLog.note(note)
-            ClusterRepository.voiceDebug.value = note
-            launch()
-        }
-        issWasPressed = pressed
     }
 
     /** Test hook: behaves exactly like a cluster trigger. */

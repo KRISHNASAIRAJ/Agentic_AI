@@ -6,6 +6,22 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Supabase publishable (anon) key: never hardcoded in source (AppDoctor gate,
+// see docs/APPDOCTOR.md). Local devs put `supabase.anon.key=...` in the
+// gitignored local.properties; CI passes the SUPABASE_ANON_KEY secret/env.
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val supabaseAnonKey = (System.getenv("SUPABASE_ANON_KEY")
+    ?: localProps.getProperty("supabase.anon.key", "")).replace("\"", "")
+if (supabaseAnonKey.isBlank()) {
+    logger.warn(
+        "SUPABASE_ANON_KEY is empty: cloud sync will fail at runtime. " +
+            "Set supabase.anon.key in local.properties (see docs/APPDOCTOR.md)."
+    )
+}
+
 android {
     namespace = "com.jupiterconnect"
     compileSdk = 35
@@ -17,8 +33,9 @@ android {
         applicationId = "com.jupiterconnect"
         minSdk = 26
         targetSdk = 35
-        versionCode = 39
-        versionName = "0.8.2"
+        versionCode = 41
+        versionName = "0.8.3"
+        buildConfigField("String", "SUPABASE_ANON_KEY", "\"$supabaseAnonKey\"")
     }
 
     signingConfigs {
@@ -87,6 +104,16 @@ dependencies {
 
     // Dark, keyless parked-spot map. No Google Maps API key is needed.
     implementation("org.osmdroid:osmdroid-android:6.1.20")
+
+    // Fused location for weather spot hunts: LocationManager delivery and
+    // provider caches freeze screen-off on many OEMs (weather pinned to
+    // the ride-start point), while fused still delivers with the
+    // location foreground-service type held.
+    implementation("com.google.android.gms:play-services-location:21.0.1")
+    // play-services-location drags in fragment 1.0.0, which trips lint's
+    // InvalidFragmentVersionForActivityResult against activity-ktx 1.9.3;
+    // pin the matching modern fragment explicitly.
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
 
     // 2x2 "Last ride" home-screen widget.
     implementation("androidx.glance:glance-appwidget:1.1.0")

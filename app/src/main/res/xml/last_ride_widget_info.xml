@@ -7,7 +7,7 @@
     android:minResizeWidth="110dp"
     android:minResizeHeight="110dp"
     android:updatePeriodMillis="0"
-    android:initialLayout="@layout/last_ride_widget_preview"
+    android:initialLayout="@layout/widget_last_ride"
     android:previewLayout="@layout/last_ride_widget_preview"
     android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen" />

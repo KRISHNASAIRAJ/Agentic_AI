@@ -6,6 +6,7 @@ import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
 import android.view.KeyEvent
+import com.jupiterconnect.nav.NavParsing
 import com.jupiterconnect.protocol.sanitize
 import com.jupiterconnect.session.RideStore
 import com.jupiterconnect.transport.ClusterRepository
@@ -51,10 +52,9 @@ class VoiceCommandProcessor(private val context: Context) {
             isVolumeDown(text) -> adjustVolume(AudioManager.ADJUST_LOWER, "Volume decreased")
             isCurrentLocation(text) -> currentLocationReply()
             isSaveLocation(text) -> saveLocationReply()
-            isAutoSms(text) -> toggleReply(text, "auto sms", ClusterRepository.autoSms,
+            isAutoSms(text) -> toggleReply(text, ClusterRepository.autoSms,
                 "Auto SMS reply enabled", "Auto SMS reply disabled")
-            isDnd(text) -> toggleReply(text, "dnd", ClusterRepository.dnd,
-                "Do not disturb enabled", "Do not disturb disabled")
+            isDnd(text) -> dndReply(text)
             isSpeedAlert(text) -> {
                 // Go through the setter so the switch is persisted and a disabled
                 // alert clears its one-shot flag and status-bar notification.
@@ -128,29 +128,43 @@ class VoiceCommandProcessor(private val context: Context) {
 
     private fun toggleReply(
         text: String,
-        key: String,
         flow: kotlinx.coroutines.flow.MutableStateFlow<Boolean>,
         on: String,
         off: String,
     ): String {
         val disable = text.contains("disable") || text.contains("off") || text.contains("stop")
         flow.value = !disable
-        if (key == "dnd") applyDnd(!disable)
         return if (disable) off else on
     }
 
-    private fun applyDnd(enable: Boolean) {
-        runCatching {
-            val nm = context.getSystemService(NotificationManager::class.java)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M &&
-                nm?.isNotificationPolicyAccessGranted == true
-            ) {
-                nm.setInterruptionFilter(
-                    if (enable) NotificationManager.INTERRUPTION_FILTER_NONE
-                    else NotificationManager.INTERRUPTION_FILTER_ALL,
-                )
-            }
+    /**
+     * Do Not Disturb is a system state, not an app flag: read the real
+     * interruption filter, toggle from it, and only claim success when the
+     * app actually has policy access. The old reply said "enabled" even when
+     * nothing changed because the access grant was missing.
+     */
+    private fun dndReply(text: String): String {
+        val nm = context.getSystemService(NotificationManager::class.java)
+            ?: return "Do not disturb unavailable"
+        if (!nm.isNotificationPolicyAccessGranted) {
+            ClusterRepository.dnd.value = false
+            return "Do not disturb needs access"
         }
+        val currentlyOn =
+            nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        val target = when {
+            text.contains("disable") || text.contains("off") || text.contains("stop") -> false
+            text.contains("enable") || text.contains(" on") || text.endsWith("on") -> true
+            else -> !currentlyOn
+        }
+        runCatching {
+            nm.setInterruptionFilter(
+                if (target) NotificationManager.INTERRUPTION_FILTER_NONE
+                else NotificationManager.INTERRUPTION_FILTER_ALL,
+            )
+        }
+        ClusterRepository.dnd.value = target
+        return if (target) "Do not disturb enabled" else "Do not disturb disabled"
     }
 
     private fun adjustVolume(direction: Int, reply: String): String {
@@ -224,11 +238,19 @@ class VoiceCommandProcessor(private val context: Context) {
         val step = ClusterRepository.navInstruction.value
             ?: return "No active route"
         return if (step.etaMinutes > 0)
-            "About ${step.etaMinutes} minutes to destination"
+            "About ${NavParsing.formatEtaSpoken(step.etaMinutes)} to destination"
         else "Arrival time not available"
     }
 
     suspend fun weatherReply(): String = withContext(Dispatchers.IO) {
+        // The 5-minute weather fetch already ran at the rider's current
+        // location; prefer it over the parked spot so voice answers follow
+        // the ride too. Fall back to a parked-spot fetch when no live
+        // reading exists yet (e.g. just after connecting).
+        ClusterRepository.weather.value?.let { w ->
+            val aqiText = if (w.aqi > 0) ", AQI ${w.aqi}" else ""
+            return@withContext "Weather ${w.tempC} degrees, ${w.desc.lowercase()}$aqiText"
+        }
         val parked = RideStore.parkedLocation.value
             ?: return@withContext "No parked location saved yet"
         val temp = getJson(

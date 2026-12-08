@@ -10,9 +10,19 @@
 
 ## 1. THE CARBON QUESTION — answered definitively
 
-**Carbon / CO₂ / "eco" data is NEVER sent over BLE to the cluster.** There is no
-command ID, no frame, and no byte layout for it. Every claim below is from the
-decompiled source.
+> **Correction (2026-12-07, device-verified):** the U566 (Jupiter 125) dash
+> DOES accept a carbon figure over BLE — byte 10 of the `0x9C` social frame.
+> TVS Connect's `carbonEmission(int)` sends its cumulative `co2Saved` there
+> (fetched on dashboard connect for U566 vehicles), and a probe byte of 100
+> from Jupiter Connect displayed as "100g" on the rider's Carbon Emission
+> card, persisted across a Bluetooth disconnect, and repeated frames set
+> rather than added. Jupiter Connect now sends its own estimate (whole kg,
+> cap 255) the same way. The decompiled-source analysis below stands for the
+> iQube/legacy stacks; the "never sent" conclusion was wrong for U566.
+
+**Carbon / CO₂ / "eco" data is sent to U566-family clusters in `0x9C` byte 10**
+(see correction above); for the other stacks in §1.1–1.2 it is computed and
+stored locally/cloud-side only. Every claim below is from the decompiled source.
 
 ### 1.1 The value is computed locally
 
@@ -46,9 +56,12 @@ The only eco concept is **Eco/Economy ride mode** (`ecoModeTotalTime`,
 `ecoModeTotalDistance`, `isEcoMode`, `BluetoothConstants.ECONOMY_MODE`) — used
 for cloud tallies, **never put in a BLE frame**.
 
-**Conclusion:** Nothing to implement on the BLE-write side. To show carbon on
-the dash would require inventing a non-TVS frame. Jupiter already tracks
-ISS-based carbon locally and correctly keeps it off the wire.
+**Conclusion (revised 2026-12-07):** implement the U566 write — cumulative
+figure as a single byte at `0x9C` byte 10 (`carbonEmission()`), sent on
+connect and carried in every social-count frame so updates never zero it.
+Jupiter Connect sends its ISS/distance-based estimate in whole kg (cap 255);
+the dash displays the byte raw with a "g" suffix and latches it across
+disconnects. The legacy iQube/ICE stacks above still have no carbon frame.
 
 ---
 
@@ -124,7 +137,7 @@ ISS-based carbon locally and correctly keeps it off the wire.
 
 ### 4.2 Navigation — local maps SDK, HIGH value
 Write order: **text frame first, sleep 400 ms, then control** (`BleEngine.java:4979-4995`).
-- Control `5A 4E`: `[2..3] distance to maneuver (m, BE)`, `[4..5] remaining time (min, BE)`, `[6..8] remaining distance (3B)`, `[9] pictogram`, `[10] noOfString (1 if ≤17 else 2)`, `[11] nav on/off`, `[19] FF`.
+- Control `5A 4E`: `[2..3] distance to maneuver (m, BE)`, `[4] remaining-time hours`, `[5] remaining-time minutes` (separate bytes — big-endian minutes only coincides below 60; a 378-min ETA displayed as raw "378" on the cluster until split into 6/18, device-verified 2026-12-07), `[6..8] remaining distance (3B)`, `[9] pictogram`, `[10] noOfString (1 if ≤17 else 2)`, `[11] nav on/off`, `[19] FF`.
 - Text `5B 4F`: `5B 4F <UTF-8 ≤17> <00 pad> FF`.
 - Road name `5A 49`: `5A 49 <UTF-8 ≤22> <arrived flag> <00 pad> FF`.
 - Pictogram mapping tables: `BleNavigationSendData.java:71-213,505-549` and `ApacheUtils.java:508-654` (verbatim port needed).

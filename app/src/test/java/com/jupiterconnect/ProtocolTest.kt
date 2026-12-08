@@ -72,6 +72,14 @@ class ProtocolTest {
 
         val good = buildLocationFrame("Hyderabad")
         assertEquals("Hyderabad", String(good, 2, 9, Charsets.US_ASCII))
+
+        // Maps plus codes must never reach the dash either.
+        val code = buildLocationFrame("Q8CJP8+X6")
+        assertTrue((2..18).all { code[it] == 0.toByte() })
+        assertTrue(com.jupiterconnect.protocol.isPlusCodeText("Q8CJP8+X6"))
+        assertTrue(com.jupiterconnect.protocol.isPlusCodeText("Q8CJP8"))
+        assertTrue(!com.jupiterconnect.protocol.isPlusCodeText("Gachibowli"))
+        assertTrue(!com.jupiterconnect.protocol.isPlusCodeText("Srinagar"))
     }
 
     @Test
@@ -80,6 +88,8 @@ class ProtocolTest {
         assertEquals("Hyderabad", ClusterPlace.label(null, "Hyderabad"))
         // A geocoder returning raw coordinates is treated as no place at all.
         assertEquals("Hyderabad", ClusterPlace.label("17.43159, 78.48670", "Hyderabad"))
+        // A geocoder feature name that is a Maps plus code falls back too.
+        assertEquals("Hyderabad", ClusterPlace.label("Q8CJP8+X6", "Hyderabad"))
         assertEquals("", ClusterPlace.label(null, null))
     }
 
@@ -128,6 +138,15 @@ class ProtocolTest {
     }
 
     @Test
+    fun social_frame_byte10_carries_carbon() {
+        // U566 layout: byte 10 is the latched carbon figure for the dash's
+        // Carbon Emission card (device-verified: byte 100 shows "100g").
+        assertEquals(0, buildSocialCounts(1, 2, 3)[10].toInt() and 0xFF)
+        assertEquals(25, buildSocialCounts(1, 2, 3, carbonByte = 25)[10].toInt() and 0xFF)
+        assertEquals(255, buildSocialCounts(1, 2, 3, carbonByte = 999)[10].toInt() and 0xFF)
+    }
+
+    @Test
     fun keepalive_carries_ambient_temperature() {
         // The cluster's own temperature readout reads byte 4 as temp + 40.
         assertEquals(64, buildKeepalive(ambientTempC = 24)[4].toInt() and 0xFF)
@@ -168,6 +187,35 @@ class ProtocolTest {
     }
 
     @Test
+    fun navigation_eta_is_hour_and_minute_bytes() {
+        // Below an hour the split bytes match the old big-endian minutes.
+        val underHour = buildNavControl(550, 12, 8400, NavInstruction.RIGHT)
+        assertEquals(0, underHour[4].toInt() and 0xFF)
+        assertEquals(12, underHour[5].toInt() and 0xFF)
+        // 378 minutes must reach the cluster as 6h 18m, not raw "378".
+        val long = buildNavControl(550, 378, 8400, NavInstruction.RIGHT)
+        assertEquals(6, long[4].toInt() and 0xFF)
+        assertEquals(18, long[5].toInt() and 0xFF)
+        val exactHour = buildNavControl(550, 60, 8400, NavInstruction.RIGHT)
+        assertEquals(1, exactHour[4].toInt() and 0xFF)
+        assertEquals(0, exactHour[5].toInt() and 0xFF)
+    }
+
+    @Test
+    fun eta_display_formats_hours_and_minutes() {
+        assertEquals("45 min", NavParsing.formatEtaMinutes(45))
+        assertEquals("1h", NavParsing.formatEtaMinutes(60))
+        assertEquals("1h 1m", NavParsing.formatEtaMinutes(61))
+        assertEquals("6h 18m", NavParsing.formatEtaMinutes(378))
+        assertEquals("45 minutes", NavParsing.formatEtaSpoken(45))
+        assertEquals("1 minute", NavParsing.formatEtaSpoken(1))
+        assertEquals("1 hour", NavParsing.formatEtaSpoken(60))
+        assertEquals("1 hour 1 minute", NavParsing.formatEtaSpoken(61))
+        assertEquals("6 hours 18 minutes", NavParsing.formatEtaSpoken(378))
+        assertEquals("4 hours 30 minutes", NavParsing.formatEtaSpoken(270))
+    }
+
+    @Test
     fun cluster_text_is_ascii_and_capped_at_17() {
         // Punctuation becomes a space, never a stray "X" in the message.
         val cleaned = sanitize("NH-44 தென்")
@@ -183,7 +231,8 @@ class ProtocolTest {
         val decoded = decodeFrame(speed, Telemetry())!!
         assertEquals(42, decoded.speedKmh)
         assertEquals(5498.4, decoded.odometerKm, 0.01)
-        assertEquals(4, decoded.fuelBars)
+        // Fuel level nibble 4 -> 3 displayed segments (TVS mapping).
+        assertEquals(3, decoded.fuelBars)
         assertEquals(3578, decoded.rpm) // 0x0DFA
         assertEquals(1534.4, decoded.tripMeterKm, 0.01) // 0x003BF0 / 10
         assertEquals(true, decoded.ignitionOn) // 0x80 = vehicle OFF, not on
@@ -204,14 +253,15 @@ class ProtocolTest {
         fun frame(hex: String) = hex.split(" ").map { it.toInt(16).toByte() }.toByteArray()
 
         val speed = decodeFrame(
-            frame("5A 10 2A 00 D6 C8 04 0C 01 44 12 02 40 37 00 3B F0 0D FA FF"),
+            frame("5A 10 2A 00 D6 C8 04 0C 01 44 12 20 40 37 00 3B F0 0D FA FF"),
             Telemetry())!!
         assertEquals(42, speed.speedKmh)
         assertEquals(5498.4, speed.odometerKm, 0.01)
-        assertEquals(4, speed.fuelBars)
+        assertEquals(3, speed.fuelBars) // fuel level 4 -> 3 segments
         assertEquals(3578, speed.rpm)
         assertEquals(12, speed.averageSpeedKmh)
         assertEquals(true, speed.powerMode)
+        assertEquals(2, speed.backlightMode) // high nibble of byte 11
         assertEquals(68, speed.clusterTopSpeedKmh)
         assertEquals(1534.4, speed.tripMeterKm, 0.01)
         assertEquals(true, speed.ignitionOn) // simulator encodes ignition on as 0x40
@@ -232,7 +282,7 @@ class ProtocolTest {
         assertEquals(48, economy.instantEconomy)
 
         val service = decodeFrame(
-            frame("5A 11 00 00 01 00 00 07 00 A3 04 00 00 00 01 00 00 00 00 FF"),
+            frame("5A 11 00 00 01 00 00 07 00 A3 04 00 00 00 00 00 01 00 00 FF"),
             economy)!!
         assertEquals(true, service.serviceDue)
         assertEquals(7, service.softwareVersion)
@@ -291,6 +341,139 @@ class ProtocolTest {
         // last real turn instead - that is what stops the cluster blinking.
         assertEquals("5 m", mapplsReal.maneuver)
         assertEquals(NavInstruction.STRAIGHT, mapplsReal.pictogram)
+    }
+
+    @Test
+    fun google_maps_remaining_distance_from_metrics_line() {
+        // Measured Google Maps shape: subText = duration · remaining · ETA clock.
+        // (subText, bigText, text order - the title's turn distance is never passed.)
+        assertEquals(307_000, NavParsing.findGoogleRemaining(
+            "6 hr 21 min · 307 km · 4:34 AM ETA", "", "Example Road"))
+        // Clock-only context still counts with a km figure beside it.
+        assertEquals(12_400, NavParsing.findGoogleRemaining(
+            "12.4 km · Arrive 5:58 pm", "", ""))
+        // Near destination the metrics move into TEXT, distance in metres.
+        assertEquals(450, NavParsing.findGoogleRemaining(
+            "Arrive 5:49 pm", "", "Drive 1 min (450 m) to Perambra"))
+        // Explicit phrases, miles, bare trip km in sub/big text.
+        assertEquals(3_200, NavParsing.findGoogleRemaining("3.2 km remaining"))
+        assertEquals(8_000, NavParsing.findGoogleRemaining("home is 8 km away"))
+        assertEquals(4_023, NavParsing.findGoogleRemaining("2.5 mi · 10 min · 6:10 PM ETA"))
+        assertEquals(15_500, NavParsing.findGoogleRemaining("15.5 km"))
+        // Turn shapes alone are never remaining.
+        assertEquals(-1, NavParsing.findGoogleRemaining(
+            "Turn right onto NH 44", "", "Example Road"))
+        assertEquals(-1, NavParsing.findGoogleRemaining(
+            "120 m · Turn right after Sri Devi Medical"))
+        // Clock only, no distance anywhere.
+        assertEquals(-1, NavParsing.findGoogleRemaining("Arrive 5:58 pm", "", ""))
+        // Trip line split across separate custom-view TextViews (the
+        // RemoteViews harvest): each piece alone carries no metrics line,
+        // the bare km figure among them is the remaining distance.
+        assertEquals(2_300, NavParsing.findGoogleRemaining("17 min", "2.3 km", "7:31 pm"))
+        assertEquals(2_300, NavParsing.findGoogleRemaining(
+            "60 m", "Head towards Goldcrest", "2.3 km", "17 min", "7:31 pm"))
+        // ...but a bare metres turn distance among clock texts is not.
+        assertEquals(-1, NavParsing.findGoogleRemaining("60 m", "7:31 pm"))
+    }
+
+    @Test
+    fun google_progress_style_remaining_from_progress_extras() {
+        // Measured on device (Maps 26.48, Android 16 Live Update):
+        // progressMax=1545 progressing 0 -> 56 on a reroute to 1892.
+        assertEquals(1545, NavParsing.progressRemainingMeters(
+            "android.app.Notification\$ProgressStyle", 0, 1545, 350))
+        assertEquals(1836, NavParsing.progressRemainingMeters(
+            "androidx.core.app.NotificationCompat\$ProgressStyle", 56, 1892, -1))
+        assertEquals(345, NavParsing.progressRemainingMeters(
+            "ProgressStyle", 1200, 1545, 200))
+        // Final leg: remaining equals the turn distance - still valid.
+        assertEquals(350, NavParsing.progressRemainingMeters(
+            "ProgressStyle", 1195, 1545, 350))
+        // Percent-style bars can never cover a real turn distance.
+        assertEquals(-1, NavParsing.progressRemainingMeters(
+            "ProgressStyle", 40, 100, 350))
+        // Non-progress templates and broken values never qualify.
+        assertEquals(-1, NavParsing.progressRemainingMeters(
+            "android.app.Notification\$BigTextStyle", 0, 1545, 350))
+        assertEquals(-1, NavParsing.progressRemainingMeters(
+            "ProgressStyle", 2000, 1545, 350))
+        assertEquals(-1, NavParsing.progressRemainingMeters(
+            "ProgressStyle", -1, 1545, 350))
+        assertEquals(-1, NavParsing.progressRemainingMeters(
+            "ProgressStyle", 0, 0, -1))
+    }
+
+    @Test
+    fun remaining_anchor_decreases_with_odometer() {
+        // Found value wins outright.
+        assertEquals(10_000, NavParsing.effectiveRemaining(
+            foundMeters = 10_000, anchorMeters = -1, anchorOdoKm = -1.0,
+            odoKm = 42.0, lastMeters = -1, lastAtMs = 0L, nowMs = 1_000L))
+        // No fresh value: 3 km ridden since the anchor -> 3 km less left.
+        assertEquals(7_000, NavParsing.effectiveRemaining(
+            foundMeters = -1, anchorMeters = 10_000, anchorOdoKm = 42.0,
+            odoKm = 45.0, lastMeters = 10_000, lastAtMs = 0L, nowMs = 1_000L))
+        // Anchor captured at odometer 0 (navigation started before linking) works.
+        assertEquals(9_000, NavParsing.effectiveRemaining(
+            foundMeters = -1, anchorMeters = 10_000, anchorOdoKm = 0.0,
+            odoKm = 1.0, lastMeters = -1, lastAtMs = 0L, nowMs = 1_000L))
+        // Never below zero, even if the rider overshoots the anchor.
+        assertEquals(0, NavParsing.effectiveRemaining(
+            foundMeters = -1, anchorMeters = 1_000, anchorOdoKm = 0.0,
+            odoKm = 5.0, lastMeters = -1, lastAtMs = 0L, nowMs = 1_000L))
+        // No anchor: last value held inside the window, expired after it.
+        assertEquals(8_000, NavParsing.effectiveRemaining(
+            foundMeters = -1, anchorMeters = -1, anchorOdoKm = -1.0,
+            odoKm = 0.0, lastMeters = 8_000, lastAtMs = 1_000L, nowMs = 30_000L))
+        assertEquals(-1, NavParsing.effectiveRemaining(
+            foundMeters = -1, anchorMeters = -1, anchorOdoKm = -1.0,
+            odoKm = 0.0, lastMeters = 8_000, lastAtMs = 1_000L, nowMs = 62_001L))
+    }
+
+    @Test
+    fun remaining_rejects_turn_distance_leak() {
+        // A source that only repeats the next-turn distance (title/chip/leg
+        // progress) must not replace the trip total while the anchored total
+        // says much more is left - that was the km-left field flip-flopping.
+        assertEquals(9_000, NavParsing.effectiveRemaining(
+            foundMeters = 550, anchorMeters = 10_000, anchorOdoKm = 42.0,
+            odoKm = 43.0, lastMeters = 9_500, lastAtMs = 0L, nowMs = 1_000L,
+            turnMeters = 550))
+        // The real trip total still wins outright.
+        assertEquals(8_800, NavParsing.effectiveRemaining(
+            foundMeters = 8_800, anchorMeters = 10_000, anchorOdoKm = 42.0,
+            odoKm = 43.0, lastMeters = 9_000, lastAtMs = 0L, nowMs = 1_000L,
+            turnMeters = 550))
+        // Near the destination the turn figure is rejected too - the known
+        // total (anchored, still decreasing with riding) keeps the field.
+        assertEquals(300, NavParsing.effectiveRemaining(
+            foundMeters = 350, anchorMeters = 500, anchorOdoKm = 42.0,
+            odoKm = 42.2, lastMeters = 350, lastAtMs = 0L, nowMs = 1_000L,
+            turnMeters = 350))
+        // No anchor yet: nothing can contradict the value.
+        assertEquals(550, NavParsing.effectiveRemaining(
+            foundMeters = 550, anchorMeters = -1, anchorOdoKm = -1.0,
+            odoKm = 0.0, lastMeters = -1, lastAtMs = 0L, nowMs = 1_000L,
+            turnMeters = 550))
+        // Without a turn distance the old behaviour is unchanged.
+        assertEquals(550, NavParsing.effectiveRemaining(
+            foundMeters = 550, anchorMeters = 10_000, anchorOdoKm = 42.0,
+            odoKm = 43.0, lastMeters = 9_500, lastAtMs = 0L, nowMs = 1_000L))
+        // Anchored total decreases with riding and never goes below zero.
+        assertEquals(10_000, NavParsing.anchoredRemaining(10_000, 42.0, 42.0))
+        assertEquals(7_500, NavParsing.anchoredRemaining(10_000, 42.0, 44.5))
+        assertEquals(0, NavParsing.anchoredRemaining(1_000, 42.0, 45.0))
+        assertEquals(-1, NavParsing.anchoredRemaining(-1, -1.0, 45.0))
+        // Turn-leak test: strict whenever a total is known - a value at or
+        // below the turn distance, or repeating it, is never the trip total.
+        assertEquals(true, NavParsing.looksLikeTurnDistance(550, 550, 9_000))
+        assertEquals(true, NavParsing.looksLikeTurnDistance(550, 550, 900))
+        assertEquals(true, NavParsing.looksLikeTurnDistance(300, 550, 9_000))
+        assertEquals(false, NavParsing.looksLikeTurnDistance(2_800, 550, 9_000))
+        assertEquals(false, NavParsing.looksLikeTurnDistance(550, -1, 9_000))
+        // Nothing anchored yet: accept rather than blank the field.
+        assertEquals(false, NavParsing.looksLikeTurnDistance(550, 550, -1))
     }
 
     @Test
@@ -452,6 +635,18 @@ class ProtocolTest {
     }
 
     @Test
+    fun whatsapp_app_label_is_not_shown_as_sender() {
+        // The app name is not a sender: prefixing it wastes the 17-char
+        // row. WhatsApp differentiation lives in the 0x9C social counters.
+        assertEquals("Hello there",
+            com.jupiterconnect.nav.PhoneEventFormat.message("WhatsApp", "Hello there"))
+        assertEquals("Hello there",
+            com.jupiterconnect.nav.PhoneEventFormat.message("", "Hello there"))
+        assertEquals("Mom Hello there",
+            com.jupiterconnect.nav.PhoneEventFormat.message("Mom", "Hello there"))
+    }
+
+    @Test
     fun fuel_log_months_sum_odometer_distance() {
         val fills = listOf(
             com.jupiterconnect.session.FuelFill(1, "2026-05-25", 260.0, 0.0, 2.81, 33037, 0.0, "BPCL"),
@@ -486,7 +681,7 @@ class ProtocolTest {
         now += 70_000L
         val ready = tracker.update(base.copy(engineTempC = 60))
         assertEquals(WarmupPhase.READY, ready.phase)
-        assertEquals(60, ready.targetC)
+        assertEquals(57, ready.targetC) // fixed warm-up target
     }
 
     @Test
@@ -525,14 +720,14 @@ class ProtocolTest {
     @Test
     fun hot_engine_already_at_target_is_ready() {
         val tracker = ColdStartTracker { 1_000_000L }
-        // Ambient 25 -> target 60. An engine already at/above the target is
+        // Fixed target 57. An engine already at/above the target is
         // genuinely hot, so it can skip straight to READY.
         val hot = com.jupiterconnect.protocol.Telemetry(
             rpm = 1200, speedKmh = 0, intakeTempC = 25, engineTempC = 62,
         )
         val state = tracker.update(hot)
         assertEquals(WarmupPhase.READY, state.phase)
-        assertEquals(60, state.targetC)
+        assertEquals(57, state.targetC)
         assertEquals(62, state.engineTempC)
     }
 
@@ -558,6 +753,75 @@ class ProtocolTest {
         val ready = tracker.update(base.copy(engineTempC = 57))
         assertEquals(WarmupPhase.READY, ready.phase)
         assertEquals(57, ready.targetC)
+    }
+
+    @Test
+    fun completed_cold_start_is_not_repeated_same_day() {
+        var now = 1_000_000L
+        val first = ColdStartTracker { now }
+        val base = com.jupiterconnect.protocol.Telemetry(
+            rpm = 1200, speedKmh = 0, intakeTempC = 22, engineTempC = 35,
+        )
+        first.update(base)
+        now += 120_000L
+        val done = first.update(base.copy(engineTempC = 57))
+        assertEquals(WarmupPhase.READY, done.phase)
+        assertTrue(done.completedDay.isNotBlank())
+
+        // Simulated restart later the same day (update/reinstall) while the
+        // engine is still hot: the restored completion day suppresses a
+        // fresh sequence. But if the engine has cooled below target again,
+        // the card must NOT claim 100% READY (rider-reported at 40°C).
+        val restarted = ColdStartTracker { now }
+        restarted.setCompletedDay(done.completedDay)
+        now += 3_600_000L
+        val later = restarted.update(base.copy(engineTempC = 62))
+        assertEquals(WarmupPhase.READY, later.phase)
+        assertEquals(done.completedDay, later.completedDay)
+
+        val cooled = ColdStartTracker { now }
+        cooled.setCompletedDay(done.completedDay)
+        val fresh = cooled.update(base.copy(engineTempC = 40))
+        assertEquals(WarmupPhase.STARTING, fresh.phase)
+        assertEquals(0, fresh.progress)
+        assertEquals(40, fresh.startTemp)
+    }
+
+    @Test
+    fun persisted_completion_day_suppresses_restart_without_seeding() {
+        // After an update the tracker may never get setCompletedDay() at
+        // startup (seeded before the cloud restore lands, or the restore
+        // only reached RideStore). The live persisted-day provider must
+        // still suppress a same-day restart.
+        var now = 1_000_000L
+        val first = ColdStartTracker { now }
+        val base = com.jupiterconnect.protocol.Telemetry(
+            rpm = 1200, speedKmh = 0, intakeTempC = 22, engineTempC = 35,
+        )
+        first.update(base)
+        now += 120_000L
+        val doneDay = first.update(base.copy(engineTempC = 57)).completedDay
+        assertTrue(doneDay.isNotBlank())
+
+        var persistedDay = doneDay
+        val restarted = ColdStartTracker(
+            completedDayProvider = { persistedDay },
+            nowMs = { now },
+        )
+        // Deliberately NO setCompletedDay() call on the restarted tracker.
+        now += 3_600_000L
+        val later = restarted.update(base.copy(engineTempC = 62))
+        assertEquals(WarmupPhase.READY, later.phase)
+        assertEquals(doneDay, later.completedDay)
+        // Cooled below target again: fresh warm-up, not instant READY.
+        val cooled = ColdStartTracker(
+            completedDayProvider = { persistedDay },
+            nowMs = { now },
+        )
+        val fresh = cooled.update(base.copy(engineTempC = 40))
+        assertEquals(WarmupPhase.STARTING, fresh.phase)
+        assertEquals(0, fresh.progress)
+        persistedDay = ""
     }
 
     @Test

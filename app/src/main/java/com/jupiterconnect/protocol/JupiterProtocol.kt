@@ -19,24 +19,56 @@ fun decodeFrame(raw: ByteArray, current: Telemetry): Telemetry? {
     val base = current.copy(frameCount = current.frameCount + 1, lastFrame = hex.take(8))
 
     return when (u8(raw[1])) {
-        InboundId.SPEEDOMETER_1 -> base.copy(
-            speedKmh = u8(raw[2]),
-            odometerKm = u24(raw, 3) / 10.0,
-            // 125-family uses the low nibble of byte 6 for fuel bars.
-            fuelBars = u8(raw[6]) and 0x0F,
-            rpm = u16(raw, 17),
-            averageSpeedKmh = u8(raw[7]),
-            powerMode = u8(raw[8]) == 1, // 0 = Economy, 1 = Power
-            clusterTopSpeedKmh = u8(raw[9]),
-            throttlePosition = u8(raw[10]),
-            backlightMode = u8(raw[11]) and 0x0F,
+        InboundId.SPEEDOMETER_1 -> {
             // 0x10 [12]: low 6 bits = switch action (4 = voice assist),
             // bit 6 = ignition change, bit 7 = vehicle OFF. Inverted flag.
-            ignitionOn = (u8(raw[12]) and 0x80) == 0,
-            zeroToSixtyRaw = u8(raw[13]),
-            tripMeterKm = u24(raw, 14) / 10.0,
-            switchAction = u8(raw[12]) and 0x3F,
-        )
+            val ignOn = (u8(raw[12]) and 0x80) == 0
+            // The cluster's trip mileage (0x19 average economy) returns to 0
+            // at ignition-off and it stops sending 0x19 right after, so clear
+            // the carried-over value here instead of keeping the last ride's
+            // figure. The trip distance itself persists on the cluster.
+            val ignOffEdge = current.ignitionOn && !ignOn
+            base.copy(
+                speedKmh = u8(raw[2]),
+                odometerKm = u24(raw, 3) / 10.0,
+                // 125-family uses the low nibble of byte 6 for the fuel level
+                // (0..6). Displayed segments follow TVS Connect's mapping
+                // (U507DataParser/ImageUtils: level 6 -> ic_fuel_5): the
+                // cluster lights one fewer segment than the level, so a full
+                // tank shows 5 of 6 segments with the top F segment dark.
+                fuelBars = when (u8(raw[6]) and 0x0F) {
+                    0 -> 0
+                    1, 2 -> 1
+                    3 -> 2
+                    4 -> 3
+                    5 -> 4
+                    else -> 5
+                },
+                rpm = u16(raw, 17),
+                averageSpeedKmh = u8(raw[7]),
+                // Official receivers: byte8 0 = Economy, 1 = Power, anything
+                // else (e.g. 0x70 at idle) leaves the previous mode untouched.
+                powerMode = when (u8(raw[8])) {
+                    0 -> false
+                    1 -> true
+                    else -> current.powerMode
+                },
+                clusterTopSpeedKmh = u8(raw[9]),
+                throttlePosition = u8(raw[10]),
+                // Illumination level is the HIGH nibble of byte 11 (official
+                // receivers read it x10 as a percentage); the low nibble is
+                // the ride-mode echo. Ours previously read the low nibble.
+                backlightMode = (u8(raw[11]) shr 4) and 0x0F,
+                ignitionOn = ignOn,
+                averageFuelEconomy = if (ignOffEdge) 0 else base.averageFuelEconomy,
+                instantEconomy = if (ignOffEdge) 0 else base.instantEconomy,
+                zeroToSixtyRaw = u8(raw[13]),
+                tripMeterKm = u24(raw, 14) / 10.0,
+                // Official receivers test the LOW NIBBLE of byte 12
+                // (getSplittedIntFromByte[1] == 4 for voice assist).
+                switchAction = u8(raw[12]) and 0x0F,
+            )
+        }
 
         InboundId.SERVICE -> base.copy(
             fuelSensorFault = u8(raw[2]) != 0,
@@ -51,7 +83,10 @@ fun decodeFrame(raw: ByteArray, current: Telemetry): Telemetry? {
             isgBlinkCode = u8(raw[11]),
             turnIndicator = u8(raw[12]),
             connectorStatus = u8(raw[13]),
-            clusterTheme = u8(raw[14]),
+            // Dash theme 0..3 is byte 16 - device-verified 2026-12-07 while
+            // the rider cycled all four themes (byte 16 stepped 0/1/2/3;
+            // byte 14 stayed constant and is not the theme).
+            clusterTheme = u8(raw[16]),
         )
 
         InboundId.ENGINE -> base.copy(
@@ -163,7 +198,7 @@ fun buildKeepalive(
     return b
 }
 
-/** Navigation control: distance/ETA/remaining big-endian, pictogram, row count. */
+/** Navigation control: distance/remaining big-endian, ETA as separate hour/minute bytes, pictogram, row count. */
 fun buildNavControl(
     distanceMeters: Int,
     etaMinutes: Int,
@@ -176,8 +211,13 @@ fun buildNavControl(
     b[1] = OutboundId.NAVIGATION_CONTROL.toByte()
     val d = distanceMeters.coerceIn(0, 0xFFFF)
     b[2] = (d ushr 8).toByte(); b[3] = d.toByte()
-    b[4] = (etaMinutes.coerceIn(0, 0xFFFF) ushr 8).toByte()
-    b[5] = etaMinutes.coerceIn(0, 0xFFFF).toByte()
+    // ETA is two separate bytes - hours, then minutes within the hour -
+    // not a big-endian minute count. Below 60 minutes the encodings are
+    // identical (0x00, mins), which hid this until a 378-minute trip
+    // displayed as a raw "378" on the cluster instead of 6h 18m.
+    val eta = etaMinutes.coerceAtLeast(0)
+    b[4] = (eta / 60).coerceIn(0, 0xFF).toByte()
+    b[5] = (eta % 60).toByte()
     val r = remainingMeters.coerceIn(0, 0xFFFFFF)
     b[6] = (r ushr 16).toByte(); b[7] = (r ushr 8).toByte(); b[8] = r.toByte()
     b[9] = pictogram.toByte()
@@ -219,13 +259,24 @@ fun buildScreenSwitch(id: Int): ByteArray {
  * Facebook in the low 4 bits (caps at 15), and byte 4 is the raw Instagram
  * count. Higher bits are zero in the original bit-string packing.
  */
-fun buildSocialCounts(whatsapp: Int, facebook: Int, instagram: Int): ByteArray {
+fun buildSocialCounts(
+    whatsapp: Int,
+    facebook: Int,
+    instagram: Int,
+    carbonByte: Int = 0,
+): ByteArray {
     val b = ByteArray(20)
     b[0] = 0x5B
     b[1] = 0x9C.toByte()
     b[2] = (whatsapp.coerceIn(0, 31) and 0x1F).toByte()
     b[3] = (facebook.coerceIn(0, 15) and 0x0F).toByte()
     b[4] = instagram.coerceIn(0, 255).toByte()
+    // Byte 10 is the carbon-emission value on the U566 layout of this frame
+    // (TVS Connect 8.14.3 N109U347N251DataSenderToCluster.carbonEmission):
+    // the phone sends its cumulative CO2 figure here and the dash latches
+    // it for its Carbon Saving card. Always written (never a stray 0 from
+    // the social counters) so a WhatsApp/Facebook update cannot blank it.
+    b[10] = carbonByte.coerceIn(0, 255).toByte()
     b[19] = 0xFF.toByte()
     return b
 }
@@ -238,8 +289,28 @@ fun buildSocialCounts(whatsapp: Int, facebook: Int, instagram: Int): ByteArray {
  * is what produced "Near 17 43159 78" on the weather screen. Rejected input is
  * sent as an empty row so any stale coordinates are cleared.
  */
+/**
+ * True for Google Maps plus-code text ("Q8CJP8+X6" full/short locality forms).
+ * Geocoder feature names sometimes ARE the plus code for unnamed spots; the
+ * rider must see the proper locality name instead, so callers fall through
+ * to locality/city candidates whenever this matches.
+ */
+fun isPlusCodeText(text: String): Boolean {
+    val alphabet = "23456789CFGHJMPQRVWX"
+    return text.trim().split(Regex("\\s+")).any { raw ->
+        val tok = raw.trim().uppercase()
+        val plus = tok.indexOf('+')
+        if (plus > 0) {
+            val body = tok.substring(0, plus)
+            body.length >= 4 && body.all { it in alphabet } && body.any { it.isDigit() }
+        } else {
+            tok.length >= 6 && tok.all { it in alphabet } && tok.any { it.isDigit() }
+        }
+    }
+}
+
 fun buildLocationFrame(name: String): ByteArray {
-    val safe = if (name.count(Char::isDigit) >= 4) "" else name
+    val safe = if (name.count(Char::isDigit) >= 4 || isPlusCodeText(name)) "" else name
     return buildNavText(safe, 0x5C)
 }
 

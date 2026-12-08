@@ -8,7 +8,9 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
@@ -16,6 +18,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -119,6 +129,26 @@ fun JupiterApp() {
     val rides by RideStore.rides.collectAsState()
     var mirroring by remember { mutableStateOf(ClusterRepository.mirroring.value) }
     var phoneMirroring by remember { mutableStateOf(loadPhoneMirroring(context)) }
+    val drivingMode by ClusterRepository.drivingMode.collectAsState()
+
+    // OEM battery optimisation freezes BLE reconnects once the screen is off.
+    // Ask once when driving mode is enabled; the partial wake lock handles the
+    // ordinary Doze case, but the OEM whitelist is needed on some phones.
+    LaunchedEffect(drivingMode) {
+        if (!drivingMode || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return@LaunchedEffect
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return@LaunchedEffect
+        if (pm.isIgnoringBatteryOptimizations(context.packageName)) return@LaunchedEffect
+        val prefs = context.getSharedPreferences("jupiter_device", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("battery_whitelist_prompted", false)) return@LaunchedEffect
+        prefs.edit().putBoolean("battery_whitelist_prompted", true).apply()
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                }
+            )
+        }
+    }
 
     // Notification-listener access is a Settings toggle, not a runtime
     // permission. Read the real value and refresh it whenever the app resumes
@@ -260,9 +290,24 @@ fun JupiterApp() {
         }
     }
 
+    // A Scan tap that had to ask for permissions first resumes scanning as
+    // soon as the grant lands, instead of leaving an empty device sheet.
+    var resumeScanAfterPermission by remember { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { startServiceIfReady() }
+    ) {
+        startServiceIfReady()
+        if (resumeScanAfterPermission) {
+            resumeScanAfterPermission = false
+            if (permStatus.bleReady &&
+                bluetoothReady("scan for your cluster", thenScan = true)
+            ) {
+                com.jupiterconnect.transport.ClusterService.forceNextScan = true
+                ClusterRepository.startService(
+                    context, com.jupiterconnect.transport.ClusterService.ACTION_SCAN)
+            }
+        }
+    }
 
     // Scan must work from any screen: it re-checks permissions AND the real
     // adapter state, starts the BLE service if it is not running yet, and only
@@ -274,6 +319,7 @@ fun JupiterApp() {
         com.jupiterconnect.transport.ClusterService.forceNextScan = true
         permStatus = currentStatus()
         if (!permStatus.bleReady) {
+            resumeScanAfterPermission = true
             launcher.launch(permissions)
             return
         }
@@ -363,23 +409,47 @@ fun JupiterApp() {
     }
 
     Box(Modifier.fillMaxSize()) {
-        if (showLiveGraph) {
-            LiveGraphScreen(
-                telemetry = telemetry,
-                onBack = { showLiveGraph = false },
-            )
-        } else if (showAllRides) {
-            AllRidesScreen(rides = rides, onBack = { showAllRides = false })
-        } else if (showAllIssues) {
-            AllServiceIssuesScreen(onBack = { showAllIssues = false })
-        } else if (showAllDevices) {
-            com.jupiterconnect.ui.AllDevicesScreen(
-                devices = devices,
-                onConnect = { address -> connectAndRemember(address) },
-                onBack = { showAllDevices = false },
-            )
-        } else {
-        when (selected) {
+        // Screen transitions: overlays rise over the tabs; tab switches
+        // crossfade (the nav pill lives inside each screen's shell, so a
+        // slide would show two pills sliding past each other).
+        val overlayKey = when {
+            showLiveGraph -> "graph"
+            showAllRides -> "rides"
+            showAllIssues -> "issues"
+            showAllDevices -> "devices"
+            else -> "tabs"
+        }
+        AnimatedContent(
+            targetState = overlayKey,
+            transitionSpec = {
+                (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                    slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 8 }) togetherWith
+                    (fadeOut(tween(220, easing = FastOutSlowInEasing)) +
+                        slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it / 8 })
+            },
+            label = "overlaySwitch",
+        ) { overlay ->
+            when (overlay) {
+                "graph" -> LiveGraphScreen(
+                    telemetry = telemetry,
+                    onBack = { showLiveGraph = false },
+                )
+                "rides" -> AllRidesScreen(rides = rides, onBack = { showAllRides = false })
+                "issues" -> AllServiceIssuesScreen(onBack = { showAllIssues = false })
+                "devices" -> com.jupiterconnect.ui.AllDevicesScreen(
+                    devices = devices,
+                    onConnect = { address -> connectAndRemember(address) },
+                    onBack = { showAllDevices = false },
+                )
+                else -> AnimatedContent(
+                    targetState = selected,
+                    transitionSpec = {
+                        fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith
+                            fadeOut(tween(200, easing = FastOutSlowInEasing))
+                    },
+                    label = "tabSwitch",
+                ) { tab ->
+        when (tab) {
             0 -> HomeScreenV2(
                 telemetry = telemetry,
                 lastReading = lastReading,
@@ -421,6 +491,8 @@ fun JupiterApp() {
                 onForget = { forgetDevice() },
                 notificationAccess = notificationAccess,
                 bleReady = permStatus.bluetooth,
+                locationGranted = permStatus.location,
+                notificationsGranted = permStatus.notifications,
                 contactsGranted = permStatus.contacts,
                 callLogGranted = permStatus.callLog,
                 phoneMirroring = phoneMirroring,
@@ -449,8 +521,11 @@ fun JupiterApp() {
                 onShowAllDevices = { showAllDevices = true },
                 onSync = { ClusterRepository.requestSyncNow() },
                 onTab = selectTab,
+                onRequestPermissions = { launcher.launch(permissions) },
             )
-        }
+                    }
+                }
+            }
         }
     }
     // Sign-out brings back the same simple sign-in screen used at startup.

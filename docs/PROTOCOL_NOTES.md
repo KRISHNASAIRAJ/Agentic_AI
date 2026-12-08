@@ -51,7 +51,21 @@ Jupiter default because that is what the supplied app actually builds.
 ## Deliberate non-changes
 
 Bluetooth connection behaviour — GATT handling, keepalive cadence, reconnect
-backoff, MTU exchange and write serialisation — was **not modified**. In
-particular, keepalive bytes 3 (overspeed) and 11 (network type) remain at zero
-because writing byte 3 previously correlated with link drops on this rider's
-cluster. Only display payload fields were aligned with the APK.
+backoff, MTU exchange and write serialisation — was **not modified** by the
+APK-alignment pass. In particular, keepalive bytes 3 (overspeed) and 11
+(network type) remain at zero because writing byte 3 previously correlated
+with link drops on this rider's cluster. Only display payload fields were
+aligned with the APK.
+
+> **Later fix (2026-12-08):** reconnect recovery itself was changed after
+> repeated mid-ride/screen-off drops. Recovery is now hybrid
+> (`transport/ReconnectPolicy.kt`): two quick direct retries (2 s, 5 s —
+> the stack's direct connect has a single ~30 s timeout), then one pending
+> `autoConnect` the Bluetooth controller scans for with the screen off and
+> no timeout (recycled every 10 min). No `requestConnectionPriority()` is
+> ever sent — it would shorten Android's 20 s supervision timeout to 5 s
+> and the parameter update drops this cluster. Link health is observed via
+> per-minute RSSI reads, a TX-dead escalation (8 straight rejected
+> keepalive writes force a redial), and a `LINK ENV` line at service start
+> (battery optimisation / background restriction / bond state), because
+> OxygenOS silently reverts those settings after OS updates.

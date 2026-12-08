@@ -75,8 +75,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jupiterconnect.debug.FrameLog
 import com.jupiterconnect.nav.NavInstruction
+import com.jupiterconnect.nav.NavParsing
 import com.jupiterconnect.protocol.ScannedDevice
 import com.jupiterconnect.protocol.Telemetry
+import com.jupiterconnect.session.CloudGarageStore
 import com.jupiterconnect.session.Ride
 import com.jupiterconnect.session.RideStore
 import com.jupiterconnect.session.SPEED_BAND_LABELS
@@ -105,9 +107,22 @@ fun PremiumHomeScreen(
     onGrantPermissions: () -> Unit,
     onOpenDevices: () -> Unit,
 ) {
-    // While disconnected, fall back to the last reading the cluster sent so
-    // the odometer and fuel range don't drop to a misleading zero.
-    val shownOdo = if (telemetry.odometerKm > 0) telemetry.odometerKm else lastReading.odometerKm
+    // While disconnected, fall back to the last reading the cluster sent, then
+    // the cloud odometer, so the value never drops to a misleading zero after
+    // an update/reinstall before the bike reconnects.
+    val cloudOdo by CloudGarageStore.odometerKm.collectAsState()
+    val shownOdo = maxOf(telemetry.odometerKm, lastReading.odometerKm, cloudOdo)
+    // Service status from the rider's records (see RideScreen diagnostics):
+    // the dash lamp byte is not reset by every dealer, so it must not alone
+    // say DUE after a completed service.
+    val cloudMaint by CloudGarageStore.maintenance.collectAsState()
+    val svcNext = androidx.compose.runtime.remember(cloudMaint, shownOdo) {
+        com.jupiterconnect.session.nextServiceFromRecords(cloudMaint, shownOdo)
+    }
+    val svcDue = if (svcNext.lastKm != null) (svcNext.kmLeft ?: 1) <= 0
+        else telemetry.serviceDue
+    val svcLampNote = if (svcNext.lastKm != null && !svcDue && telemetry.serviceDue)
+        "lamp ${telemetry.serviceReminderCode}" else ""
     val shownFuel = if (telemetry.connected) telemetry.fuelBars else lastReading.fuelBars
     val shownDte = if (telemetry.connected) telemetry.distanceToEmptyKm else lastReading.distanceToEmptyKm
     val offline = !telemetry.connected
@@ -248,8 +263,6 @@ fun PremiumHomeScreen(
                 "%.1f".format(shownOdo), "km", "Odometer")
             PremiumStat(Modifier.weight(1f), Icons.Rounded.Speed,
                 "$liveTop", "km/h", "Top speed")
-            PremiumStat(Modifier.weight(1f), Icons.Rounded.Bolt,
-                "${telemetry.rpm}", "rpm", "Engine RPM")
         }
         Spacer(Modifier.height(14.dp))
 
@@ -305,10 +318,15 @@ fun PremiumHomeScreen(
                 MiniRow(Triple("TRIP (APP)", "%.1f".format(appTripKm), "km"),
                     Triple("MODE", if (telemetry.powerMode) "POWER" else "ECO", ""))
                 Spacer(Modifier.height(14.dp))
+                // Cluster trip meter (0x10) with its mileage (0x19 average
+                // economy): appears once riding, back to 0 at ignition-off.
+                MiniRow(Triple("TRIP METER", "%.1f".format(telemetry.tripMeterKm), "km"),
+                    Triple("TRIP MILEAGE", "${telemetry.tripMileageKmpl}", "km/L"))
+                Spacer(Modifier.height(14.dp))
                 MiniRow(Triple("ENGINE LOAD", "${telemetry.engineLoad}", "%"),
                     Triple("INST ECONOMY", "${telemetry.instantEconomy}", "km/L"))
                 Spacer(Modifier.height(14.dp))
-                MiniRow(Triple("SERVICE", if (telemetry.serviceDue) "DUE" else "OK", ""),
+                MiniRow(Triple("SERVICE", if (svcDue) "DUE" else "OK", svcLampNote),
                     Triple("CHECK ENGINE", if (telemetry.milOn) "ON" else "OK", ""))
                 Spacer(Modifier.height(14.dp))
                 MiniRow(Triple("THROTTLE", "${telemetry.throttlePosition}", "%"),
@@ -379,7 +397,7 @@ private fun MiniCell(modifier: Modifier, label: String, value: String, unit: Str
 
 /** Live speed trace drawn from the speeds actually received from the cluster. */
 @Composable
-private fun SpeedGraph(values: List<Int>, active: Boolean) {
+internal fun SpeedGraph(values: List<Int>, active: Boolean) {
     val accent = if (active) JupiterColors.Accent else JupiterColors.OnSurfaceVariant
     val grid = JupiterColors.Hairline.copy(alpha = 0.35f)
     Canvas(Modifier.fillMaxSize()) {
@@ -494,7 +512,8 @@ fun PremiumNavigateScreen(
                             "${instruction.distanceMeters}" else "-",
                         "m", "Distance",
                     )
-                    NavInfo(if (instruction != null && instruction.etaMinutes > 0) "${instruction.etaMinutes}" else "-",
+                    NavInfo(if (instruction != null && instruction.etaMinutes > 0)
+                        NavParsing.formatEtaMinutes(instruction.etaMinutes) else "-",
                         "min", "Est. time")
                     if (!instruction?.provider.isNullOrBlank()) {
                         NavInfo(providerLabel(instruction.provider), "", "Provider")
@@ -511,13 +530,12 @@ fun PremiumNavigateScreen(
                 modifier = Modifier.weight(1f), accent = true)
             BigReadout("${telemetry.distanceToEmptyKm}", "km", "Range",
                 modifier = Modifier.weight(1f))
-            BigReadout("${telemetry.rpm}", "rpm", "Engine RPM",
-                modifier = Modifier.weight(1f))
+
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             BigReadout("${telemetry.fuelBars}", "/6", "Fuel", modifier = Modifier.weight(1f))
-            BigReadout("${telemetry.averageFuelEconomy}", "km/L", "Avg fuel econ",
+            BigReadout("${telemetry.tripMileageKmpl}", "km/L", "Trip mileage",
                 modifier = Modifier.weight(1f))
             BigReadout("${telemetry.engineTempC}", "°C", "Coolant", modifier = Modifier.weight(1f))
         }
@@ -634,6 +652,8 @@ fun PremiumRidesScreen(
                             RideMetric(Modifier.weight(1f), "AVG", "%.0f".format(r.avgSpeedKmh), "km/h")
                             RideMetric(Modifier.weight(1f), "TOP", "${r.topSpeedKmh}", "km/h")
                             RideMetric(Modifier.weight(1f), "TIME", "${r.durationMin}", "min")
+                            RideMetric(Modifier.weight(1f), "MILEAGE",
+                                if (r.tripMileageKmpl > 0) "${r.tripMileageKmpl}" else "--", "km/L")
                         }
                         Spacer(Modifier.height(8.dp))
                         Text(
