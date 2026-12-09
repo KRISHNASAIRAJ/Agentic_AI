@@ -60,6 +60,7 @@ object SignalRepository {
     private const val KEY_SAMPLES = "samples"
     private const val KEY_CANDIDATES = "candidates"
     private const val KEY_SEEDED = "seeded_v1"
+    private const val KEY_RESEED = "reseed_v2"
     private const val KEY_DELETED = "deleted_junction"
     private const val KEY_DELETED_SAMPLES = "deleted_samples"
 
@@ -96,6 +97,11 @@ object SignalRepository {
         if (!p.getBoolean(KEY_SEEDED, false)) {
             seeds.forEach { (name, lat, lng) -> addJunction(name, lat, lng, seeded = true) }
             p.edit().putBoolean(KEY_SEEDED, true).apply()
+        } else if (!p.getBoolean(KEY_RESEED, false)) {
+            // A seeded junction was deleted by mistake on an earlier build
+            // (which also dropped its samples): put the seeds back once.
+            seeds.forEach { (name, lat, lng) -> addJunction(name, lat, lng, seeded = true) }
+            p.edit().putBoolean(KEY_RESEED, true).apply()
         }
     }
 
@@ -189,6 +195,19 @@ object SignalRepository {
     fun addManualEntry(junctionId: String, side: Side, color: SignalColor, durationSec: Int) {
         addSample(SignalSample(junctionId, side, color, System.currentTimeMillis(),
             SampleSource.MANUAL_ENTRY, durationMs = durationSec * 1000L))
+    }
+
+    /** One segment timed with the recorder: colour, when it started, how long it ran. */
+    fun addRecordedSegment(
+        junctionId: String,
+        side: Side,
+        color: SignalColor,
+        startMs: Long,
+        durationMs: Long,
+    ) {
+        if (durationMs < 1_000L) return
+        addSample(SignalSample(junctionId, side, color, startMs, SampleSource.MANUAL_ENTRY,
+            durationMs = durationMs))
     }
 
     /**

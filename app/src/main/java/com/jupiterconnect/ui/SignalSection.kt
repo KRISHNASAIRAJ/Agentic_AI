@@ -24,8 +24,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,6 +55,7 @@ import com.jupiterconnect.session.SignalRepository
 import com.jupiterconnect.session.SignalSample
 import com.jupiterconnect.ui.theme.JupiterColors
 import com.jupiterconnect.ui.theme.JupiterMetrics
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -242,15 +244,13 @@ internal fun SignalDetailsContent(
     onBack: () -> Unit,
     onRename: (String) -> Unit,
     onDelete: () -> Unit,
-    onManualEntry: (SignalColor, Int) -> Unit,
+    onRecorded: (List<RecordedSegment>) -> Unit,
     onGreenTap: () -> Unit,
     onFreeLeft: (Boolean) -> Unit,
     onClearSamples: () -> Unit,
 ) {
     var showRename by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf(junction.name) }
-    var entryColor by remember { mutableStateOf(SignalColor.RED) }
-    var duration by remember { mutableIntStateOf(60) }
     val counts = Side.values().map { s -> samples.count { it.side == s } }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -308,6 +308,8 @@ internal fun SignalDetailsContent(
         Label("SIDES OF THE JUNCTION")
         Spacer(Modifier.height(8.dp))
         SideChips(counts, side, onSide)
+        Spacer(Modifier.height(8.dp))
+        ApproachDiagram(side)
         Spacer(Modifier.height(6.dp))
         Text("Arrow = the direction you ride on approach. Each side learns separately.",
             fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
@@ -328,39 +330,8 @@ internal fun SignalDetailsContent(
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
-        Label("ADD ENTRY")
-        Spacer(Modifier.height(8.dp))
-        Text("What you see now and how long it lasts from now", fontSize = 12.sp,
-            color = JupiterColors.OnSurfaceVariant)
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SignalColor.values().forEach { c ->
-                val selected = c == entryColor
-                Text(c.name.lowercase().replaceFirstChar { it.uppercase() },
-                    fontSize = 13.sp,
-                    color = if (selected) Color.White else JupiterColors.OnSurfaceVariant,
-                    modifier = Modifier.clip(RoundedCornerShape(JupiterMetrics.Chip))
-                        .background(if (selected) phaseColorOf(c) else JupiterColors.High)
-                        .clickable { entryColor = c }
-                        .padding(horizontal = 12.dp, vertical = 8.dp))
-            }
-        }
+        SignalRecorder(onRecorded)
         Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { duration = (duration - 5).coerceAtLeast(5) }) { Text("\u22125 s") }
-            Text("$duration s", fontSize = 18.sp, fontWeight = FontWeight.Medium,
-                color = JupiterColors.OnSurface, modifier = Modifier.width(64.dp))
-            TextButton(onClick = { duration = (duration + 5).coerceAtMost(240) }) { Text("+5 s") }
-            Spacer(Modifier.weight(1f))
-            listOf(30, 45, 60, 90).forEach { quick ->
-                Text("$quick", fontSize = 12.sp, color = JupiterColors.Accent,
-                    modifier = Modifier.clickable { duration = quick }.padding(4.dp))
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        PrimaryButton("Save entry", { onManualEntry(entryColor, duration) },
-            Modifier.fillMaxWidth())
-        Spacer(Modifier.height(8.dp))
         SecondaryButton("Green now - tap when it turns green", onGreenTap,
             Modifier.fillMaxWidth())
     }
@@ -407,6 +378,142 @@ private fun phaseColorOf(color: SignalColor): Color = when (color) {
     SignalColor.GREEN -> SignalGreen
     SignalColor.AMBER -> SignalAmber
     SignalColor.RED -> JupiterColors.Red
+}
+
+private fun signalName(color: SignalColor): String = when (color) {
+    SignalColor.GREEN -> "Green"
+    SignalColor.AMBER -> "Amber"
+    SignalColor.RED -> "Red"
+}
+
+/** One timed colour segment from the recorder. */
+data class RecordedSegment(val color: SignalColor, val startMs: Long, val durationMs: Long)
+
+/**
+ * Cycle recorder: tap the colour showing now to start, tap each change and
+ * the seconds are counted for you. Stop saves every segment as a manual
+ * sample for the selected side.
+ */
+@Composable
+private fun SignalRecorder(onRecorded: (List<RecordedSegment>) -> Unit) {
+    var recording by remember { mutableStateOf(false) }
+    var active by remember { mutableStateOf<SignalColor?>(null) }
+    var segStart by remember { mutableLongStateOf(0L) }
+    var done by remember { mutableStateOf<List<RecordedSegment>>(emptyList()) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(recording) {
+        while (recording) {
+            now = System.currentTimeMillis()
+            delay(250L)
+        }
+    }
+
+    fun tap(color: SignalColor) {
+        val t = System.currentTimeMillis()
+        if (!recording) {
+            recording = true
+            active = color
+            segStart = t
+            done = emptyList()
+            return
+        }
+        val current = active ?: return
+        if (color == current) return
+        done = done + RecordedSegment(current, segStart, t - segStart)
+        active = color
+        segStart = t
+    }
+
+    fun stop() {
+        val t = System.currentTimeMillis()
+        active?.let { done = done + RecordedSegment(it, segStart, t - segStart) }
+        recording = false
+        active = null
+        if (done.isNotEmpty()) onRecorded(done)
+        done = emptyList()
+    }
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Label("RECORD CYCLE")
+        Spacer(Modifier.weight(1f))
+        if (recording) {
+            Text("${(now - segStart) / 1000}s", fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold, color = JupiterColors.OnSurface)
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    Text(
+        if (!recording) "Tap the colour showing now to start. Tap each change - Stop saves it."
+        else "Tap when the light changes.",
+        fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant,
+    )
+    Spacer(Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(SignalColor.RED, SignalColor.AMBER, SignalColor.GREEN).forEach { color ->
+            val isActive = recording && color == active
+            Box(Modifier.weight(1f).height(52.dp)
+                .clip(RoundedCornerShape(JupiterMetrics.Chip))
+                .background(phaseColorOf(color).copy(alpha = if (isActive) 1f else 0.35f))
+                .border(if (isActive) 2.dp else 1.dp,
+                    if (isActive) Color.White else JupiterColors.Outline,
+                    RoundedCornerShape(JupiterMetrics.Chip))
+                .clickable { tap(color) },
+                contentAlignment = Alignment.Center) {
+                Text(signalName(color), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (isActive) Color.White else JupiterColors.OnSurface)
+            }
+        }
+    }
+    if (done.isNotEmpty()) {
+        Spacer(Modifier.height(8.dp))
+        Text(done.joinToString("  \u00b7  ") {
+            "${signalName(it.color)} ${it.durationMs / 1000}s"
+        }, fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+    }
+    if (recording) {
+        Spacer(Modifier.height(8.dp))
+        SecondaryButton("Stop", ::stop, Modifier.fillMaxWidth())
+    }
+}
+
+/**
+ * Schematic of the junction: the selected approach enters from the side the
+ * rider comes from, with the arrow pointing at the centre.
+ */
+@Composable
+private fun ApproachDiagram(side: Side) {
+    Column(Modifier.fillMaxWidth()) {
+        Canvas(Modifier.fillMaxWidth().height(110.dp)) {
+            val cx = size.width / 2
+            val cy = size.height / 2
+            val road = 14.dp.toPx()
+            drawRect(JupiterColors.High, Offset(cx - road / 2, 0f), Size(road, size.height))
+            drawRect(JupiterColors.High, Offset(0f, cy - road / 2), Size(size.width, road))
+            drawCircle(JupiterColors.Accent, 4.dp.toPx(), Offset(cx, cy))
+            val dir = when (side) {
+                Side.NORTH -> Offset(0f, -1f)
+                Side.EAST -> Offset(1f, 0f)
+                Side.SOUTH -> Offset(0f, 1f)
+                Side.WEST -> Offset(-1f, 0f)
+            }
+            val perp = Offset(-dir.y, dir.x)
+            val stub = minOf(cx, cy) - 6.dp.toPx()
+            val start = Offset(cx - dir.x * stub, cy - dir.y * stub)
+            val tip = Offset(cx - dir.x * 10.dp.toPx(), cy - dir.y * 10.dp.toPx())
+            val back = Offset(tip.x - dir.x * 11.dp.toPx(), tip.y - dir.y * 11.dp.toPx())
+            val w = 3.5.dp.toPx()
+            drawLine(JupiterColors.Accent, start, tip, w, StrokeCap.Round)
+            drawLine(JupiterColors.Accent, tip,
+                Offset(back.x + perp.x * 7.dp.toPx(), back.y + perp.y * 7.dp.toPx()),
+                w, StrokeCap.Round)
+            drawLine(JupiterColors.Accent, tip,
+                Offset(back.x - perp.x * 7.dp.toPx(), back.y - perp.y * 7.dp.toPx()),
+                w, StrokeCap.Round)
+        }
+        Text("You approach ${side.name.lowercase()}bound",
+            fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant,
+            modifier = Modifier.align(Alignment.CenterHorizontally))
+    }
 }
 
 /** All junctions: auto-discovered and seeded, with import/export. */

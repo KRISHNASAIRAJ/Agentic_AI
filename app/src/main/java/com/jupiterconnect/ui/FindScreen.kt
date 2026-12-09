@@ -715,8 +715,11 @@ fun FindScreenV2(
                             SignalRepository.remove(junction.id)
                             signalsView = SignalsView.LIST
                         },
-                        onManualEntry = { color, sec ->
-                            SignalRepository.addManualEntry(junction.id, detailSide, color, sec)
+                        onRecorded = { segments ->
+                            segments.forEach { s ->
+                                SignalRepository.addRecordedSegment(junction.id, detailSide,
+                                    s.color, s.startMs, s.durationMs)
+                            }
                         },
                         onGreenTap = {
                             SignalRepository.addGreenTap(junction.id, detailSide)
