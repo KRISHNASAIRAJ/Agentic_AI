@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jupiterconnect.session.Junction
+import com.jupiterconnect.session.JunctionCandidate
 import com.jupiterconnect.session.Phase
 import com.jupiterconnect.session.PhaseModel
 import com.jupiterconnect.session.PhasePrediction
@@ -244,6 +245,7 @@ internal fun SignalDetailsContent(
     onManualEntry: (SignalColor, Int) -> Unit,
     onGreenTap: () -> Unit,
     onFreeLeft: (Boolean) -> Unit,
+    onClearSamples: () -> Unit,
 ) {
     var showRename by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf(junction.name) }
@@ -394,7 +396,10 @@ internal fun SignalDetailsContent(
         }
     }
     Spacer(Modifier.height(14.dp))
-    SecondaryButton("Delete junction", onDelete, Modifier.fillMaxWidth())
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SecondaryButton("Clear samples", onClearSamples, Modifier.weight(1f))
+        SecondaryButton("Delete junction", onDelete, Modifier.weight(1f))
+    }
     Spacer(Modifier.height(10.dp))
 }
 
@@ -409,6 +414,9 @@ private fun phaseColorOf(color: SignalColor): Color = when (color) {
 internal fun SignalListContent(
     junctions: List<Junction>,
     sampleCounts: Map<String, Int>,
+    candidates: List<JunctionCandidate>,
+    lastDeleted: Junction?,
+    onRestore: () -> Unit,
     onOpen: (Junction) -> Unit,
     onBack: () -> Unit,
     onImport: (String) -> Int,
@@ -451,6 +459,29 @@ internal fun SignalListContent(
                 Spacer(Modifier.width(8.dp))
                 Text("\u203A", fontSize = 18.sp, color = JupiterColors.OnSurfaceVariant)
             }
+        }
+        if (candidates.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
+            Spacer(Modifier.height(8.dp))
+            Label("LEARNING")
+            Spacer(Modifier.height(4.dp))
+            candidates.sortedByDescending { it.lastMs }.take(6).forEach { c ->
+                Text("%.4f, %.4f \u00b7 %d stop%s".format(Locale.US, c.lat, c.lng, c.stops,
+                    if (c.stops == 1) "" else "s"),
+                    fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 2.dp))
+            }
+            Text("A spot becomes a junction after 3 visits.",
+                fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
+        }
+    }
+    lastDeleted?.let {
+        Spacer(Modifier.height(10.dp))
+        RedCard {
+            Text("Deleted: ${it.name}", fontSize = 13.sp, color = JupiterColors.OnSurface)
+            Spacer(Modifier.height(8.dp))
+            SecondaryButton("Restore", onRestore, Modifier.fillMaxWidth())
         }
     }
     Spacer(Modifier.height(10.dp))

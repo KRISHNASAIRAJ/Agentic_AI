@@ -551,6 +551,8 @@ fun FindScreenV2(
 
     val junctions by SignalRepository.junctions.collectAsState()
     val allSamples by SignalRepository.samples.collectAsState()
+    val candidates by SignalRepository.candidates.collectAsState()
+    val lastDeleted by SignalRepository.lastDeleted.collectAsState()
     var signalsView by remember { mutableStateOf(SignalsView.CARD) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var detailSide by remember { mutableStateOf(Side.NORTH) }
@@ -671,6 +673,9 @@ fun FindScreenV2(
             SignalListContent(
                 junctions = junctions,
                 sampleCounts = sampleCounts,
+                candidates = candidates,
+                lastDeleted = lastDeleted,
+                onRestore = { SignalRepository.restoreLastDeleted() },
                 onOpen = {
                     selectedId = it.id
                     detailSide = liveSide
@@ -718,6 +723,9 @@ fun FindScreenV2(
                         },
                         onFreeLeft = {
                             SignalRepository.setFreeLeft(junction.id, it)
+                        },
+                        onClearSamples = {
+                            SignalRepository.clearSamples(junction.id)
                         },
                     )
                 }

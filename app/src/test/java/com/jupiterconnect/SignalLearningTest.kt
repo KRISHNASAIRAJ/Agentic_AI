@@ -130,10 +130,14 @@ class SignalLearningTest {
         var list = JunctionClusterer.add(emptyList(), stop(0L))
         assertEquals(1, list.size)
         assertTrue(!list[0].promote())
+        // A creep 60 s later is the same visit - still one stop.
         list = JunctionClusterer.add(list, stop(60_000L))
+        assertEquals(1, list[0].stops)
+        assertTrue(!list[0].promote())
+        list = JunctionClusterer.add(list, stop(2 * 3_600_000L))
         assertEquals(2, list[0].stops)
         assertTrue(!list[0].promote())
-        list = JunctionClusterer.add(list, stop(13 * 3_600_000L))
+        list = JunctionClusterer.add(list, stop(5 * 3_600_000L))
         assertEquals(3, list[0].stops)
         assertTrue(list[0].promote())
     }

@@ -60,6 +60,8 @@ object SignalRepository {
     private const val KEY_SAMPLES = "samples"
     private const val KEY_CANDIDATES = "candidates"
     private const val KEY_SEEDED = "seeded_v1"
+    private const val KEY_DELETED = "deleted_junction"
+    private const val KEY_DELETED_SAMPLES = "deleted_samples"
 
     /** Junction match radius for a stop, in metres. */
     const val MATCH_RADIUS_M = 80.0
@@ -71,7 +73,10 @@ object SignalRepository {
     val junctions: StateFlow<List<Junction>> = _junctions.asStateFlow()
     private val _samples = MutableStateFlow<List<SignalSample>>(emptyList())
     val samples: StateFlow<List<SignalSample>> = _samples.asStateFlow()
-    private var candidates: List<JunctionCandidate> = emptyList()
+    private val _candidates = MutableStateFlow<List<JunctionCandidate>>(emptyList())
+    val candidates: StateFlow<List<JunctionCandidate>> = _candidates.asStateFlow()
+    private val _lastDeleted = MutableStateFlow<Junction?>(null)
+    val lastDeleted: StateFlow<Junction?> = _lastDeleted.asStateFlow()
     private val modelCache = HashMap<String, PhaseModel?>()
 
     /** The two junctions the rider sent coordinates for; imported once. */
@@ -86,7 +91,8 @@ object SignalRepository {
         val p = prefs ?: return
         _junctions.value = parseJunctions(p.getString(KEY_JUNCTIONS, "").orEmpty())
         _samples.value = parseSamples(p.getString(KEY_SAMPLES, "").orEmpty())
-        candidates = parseCandidates(p.getString(KEY_CANDIDATES, "").orEmpty())
+        _candidates.value = parseCandidates(p.getString(KEY_CANDIDATES, "").orEmpty())
+        _lastDeleted.value = parseJunctions(p.getString(KEY_DELETED, "").orEmpty()).firstOrNull()
         if (!p.getBoolean(KEY_SEEDED, false)) {
             seeds.forEach { (name, lat, lng) -> addJunction(name, lat, lng, seeded = true) }
             p.edit().putBoolean(KEY_SEEDED, true).apply()
@@ -99,8 +105,10 @@ object SignalRepository {
         _junctions.value.firstOrNull { it.id == id }?.let { return it }
         val junction = Junction(id, name, lat, lng, seeded, System.currentTimeMillis())
         _junctions.value = _junctions.value + junction
-        candidates = candidates.filter { distanceM(it.lat, it.lng, lat, lng) > MATCH_RADIUS_M }
-        persistJunctions()
+        _candidates.value = _candidates.value.filter {
+            distanceM(it.lat, it.lng, lat, lng) > MATCH_RADIUS_M
+        }
+        persistJunctions(commit = true)
         persistCandidates()
         return junction
     }
@@ -119,13 +127,49 @@ object SignalRepository {
         persistJunctions()
     }
 
+    /**
+     * Delete a junction but keep it (with its samples) as the one undo slot,
+     * so a mistaken delete is recoverable from the junction list.
+     */
     @Synchronized
     fun remove(id: String) {
+        val junction = _junctions.value.firstOrNull { it.id == id } ?: return
+        val lost = _samples.value.filter { it.junctionId == id }
         _junctions.value = _junctions.value.filterNot { it.id == id }
         _samples.value = _samples.value.filterNot { it.junctionId == id }
         modelCache.clear()
-        persistJunctions()
-        persistSamples()
+        _lastDeleted.value = junction
+        prefs?.edit()
+            ?.putString(KEY_DELETED, encodeJunctions(listOf(junction)))
+            ?.putString(KEY_DELETED_SAMPLES, encodeSamples(lost))
+            ?.commit()
+        persistJunctions(commit = true)
+        persistSamples(commit = true)
+    }
+
+    /** Bring back the last deleted junction and its samples. */
+    @Synchronized
+    fun restoreLastDeleted(): Boolean {
+        val junction = _lastDeleted.value ?: return false
+        if (_junctions.value.none { it.id == junction.id }) {
+            _junctions.value = _junctions.value + junction
+            _samples.value = _samples.value +
+                parseSamples(prefs?.getString(KEY_DELETED_SAMPLES, "").orEmpty())
+        }
+        _lastDeleted.value = null
+        modelCache.clear()
+        prefs?.edit()?.remove(KEY_DELETED)?.remove(KEY_DELETED_SAMPLES)?.apply()
+        persistJunctions(commit = true)
+        persistSamples(commit = true)
+        return true
+    }
+
+    /** Drop every learned sample of a junction but keep the junction. */
+    @Synchronized
+    fun clearSamples(id: String) {
+        _samples.value = _samples.value.filterNot { it.junctionId == id }
+        modelCache.clear()
+        persistSamples(commit = true)
     }
 
     @Synchronized
@@ -166,11 +210,12 @@ object SignalRepository {
             ))
             return
         }
-        candidates = JunctionClusterer.add(candidates, stop).takeLast(MAX_CANDIDATES)
-        val ready = candidates.firstOrNull { it.promote() }
+        _candidates.value = JunctionClusterer.add(_candidates.value, stop)
+            .takeLast(MAX_CANDIDATES)
+        val ready = _candidates.value.firstOrNull { it.promote() }
         if (ready != null) {
             addJunction(defaultName(ready.lat, ready.lng), ready.lat, ready.lng)
-            candidates = candidates.filterNot { it === ready }
+            _candidates.value = _candidates.value.filterNot { it === ready }
         }
         persistCandidates()
     }
@@ -243,26 +288,30 @@ object SignalRepository {
 
     // ------------------------------------------------------------ persistence
 
-    private fun persistJunctions() {
-        val text = _junctions.value.joinToString(";") {
-            listOf(it.id, it.name, it.lat.toString(), it.lng.toString(),
-                if (it.seeded) "1" else "0", it.createdAtMs.toString(),
-                if (it.freeLeft) "1" else "0").joinToString("|")
-        }
-        prefs?.edit()?.putString(KEY_JUNCTIONS, text)?.apply()
+    private fun encodeJunctions(list: List<Junction>): String = list.joinToString(";") {
+        listOf(it.id, it.name, it.lat.toString(), it.lng.toString(),
+            if (it.seeded) "1" else "0", it.createdAtMs.toString(),
+            if (it.freeLeft) "1" else "0").joinToString("|")
     }
 
-    private fun persistSamples() {
-        val text = _samples.value.joinToString(";") {
-            listOf(it.junctionId, it.side.name, it.color.name, it.atMs.toString(),
-                it.source.name, it.movement.name, it.waitMs.toString(),
-                it.durationMs.toString()).joinToString("|")
-        }
-        prefs?.edit()?.putString(KEY_SAMPLES, text)?.apply()
+    private fun encodeSamples(list: List<SignalSample>): String = list.joinToString(";") {
+        listOf(it.junctionId, it.side.name, it.color.name, it.atMs.toString(),
+            it.source.name, it.movement.name, it.waitMs.toString(),
+            it.durationMs.toString()).joinToString("|")
+    }
+
+    private fun persistJunctions(commit: Boolean = false) {
+        val editor = prefs?.edit()?.putString(KEY_JUNCTIONS, encodeJunctions(_junctions.value))
+        if (commit) editor?.commit() else editor?.apply()
+    }
+
+    private fun persistSamples(commit: Boolean = false) {
+        val editor = prefs?.edit()?.putString(KEY_SAMPLES, encodeSamples(_samples.value))
+        if (commit) editor?.commit() else editor?.apply()
     }
 
     private fun persistCandidates() {
-        val text = candidates.joinToString(";") {
+        val text = _candidates.value.joinToString(";") {
             listOf(it.lat.toString(), it.lng.toString(), it.stops.toString(),
                 it.firstMs.toString(), it.lastMs.toString()).joinToString("|")
         }

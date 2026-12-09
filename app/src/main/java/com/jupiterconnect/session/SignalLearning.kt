@@ -298,7 +298,8 @@ object PhaseEstimator {
 /**
  * Clusters observed stops that are not near a known junction. A cluster is
  * promoted to a real junction once it has enough stops spread over time, so
- * queue creep within one ride cannot create a phantom signal.
+ * queue creep within one ride cannot create a phantom signal: stops minutes
+ * apart count as one visit.
  */
 data class JunctionCandidate(
     val lat: Double,
@@ -307,11 +308,13 @@ data class JunctionCandidate(
     val firstMs: Long,
     val lastMs: Long,
 ) {
-    fun promote(): Boolean = stops >= 3 && lastMs - firstMs >= 12 * 3_600_000L
+    fun promote(): Boolean = stops >= 3 && lastMs - firstMs >= 2 * 3_600_000L
 }
 
 object JunctionClusterer {
     const val MATCH_RADIUS_M = 80.0
+    /** Stops closer together than this are the same visit (queue creep). */
+    const val VISIT_GAP_MS = 120_000L
 
     /** Merge one stop into the candidate list; returns the new list. */
     fun add(candidates: List<JunctionCandidate>, stop: StopEvent): List<JunctionCandidate> {
@@ -323,6 +326,12 @@ object JunctionClusterer {
                 stop.lat, stop.lng, 1, stop.startMs, stop.startMs)
         }
         val c = candidates[i]
+        if (stop.startMs - c.lastMs < VISIT_GAP_MS) {
+            // The same wait seen twice (a creep forward): keep one stop.
+            return candidates.toMutableList().also {
+                it[i] = c.copy(lastMs = maxOf(c.lastMs, stop.startMs))
+            }
+        }
         val n = c.stops + 1
         val merged = c.copy(
             lat = (c.lat * c.stops + stop.lat) / n,
