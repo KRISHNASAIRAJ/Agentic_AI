@@ -1,0 +1,492 @@
+package com.jupiterconnect.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Traffic
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.jupiterconnect.session.Junction
+import com.jupiterconnect.session.Phase
+import com.jupiterconnect.session.PhaseModel
+import com.jupiterconnect.session.PhasePrediction
+import com.jupiterconnect.session.SampleSource
+import com.jupiterconnect.session.Side
+import com.jupiterconnect.session.SignalColor
+import com.jupiterconnect.session.SignalRepository
+import com.jupiterconnect.session.SignalSample
+import com.jupiterconnect.ui.theme.JupiterColors
+import com.jupiterconnect.ui.theme.JupiterMetrics
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Everything the SIGNALS card needs, computed once per tick by the caller. */
+data class SignalsUi(
+    val junction: Junction? = null,
+    val distanceM: Float? = null,
+    val side: Side? = null,
+    val model: PhaseModel? = null,
+    val prediction: PhasePrediction? = null,
+    val samples: Int = 0,
+    val junctionCount: Int = 0,
+    val sideCounts: List<Int> = listOf(0, 0, 0, 0),
+    val near: Boolean = false,
+)
+
+// Traffic-light semantics are the one colour exception to the red-only
+// palette: the countdown has to read as a light or it is confusing.
+private val SignalGreen = Color(0xFF33C26B)
+private val SignalAmber = Color(0xFFFFB020)
+
+private fun phaseColor(phase: Phase): Color = when (phase) {
+    Phase.GREEN -> SignalGreen
+    Phase.AMBER -> SignalAmber
+    Phase.RED -> JupiterColors.Red
+}
+
+private fun phaseCaption(phase: Phase): String = when (phase) {
+    Phase.RED -> "GREEN IN"
+    Phase.GREEN, Phase.AMBER -> "RED IN"
+}
+
+@Composable
+internal fun SignalsCard(
+    ui: SignalsUi,
+    onOpen: () -> Unit,
+    onList: () -> Unit,
+    onGreenTap: () -> Unit,
+) {
+    RedCard(bar = true) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Label("SIGNALS")
+            Spacer(Modifier.weight(1f))
+            Box(Modifier.size(34.dp).clip(CircleShape).background(JupiterColors.RedTint),
+                contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Traffic, "Signals",
+                    modifier = Modifier.size(17.dp), tint = JupiterColors.Accent)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        val junction = ui.junction
+        if (junction == null) {
+            Text("No signals yet", fontSize = 18.sp, fontWeight = FontWeight.Medium,
+                color = JupiterColors.OnSurface)
+            Spacer(Modifier.height(6.dp))
+            Text("Junctions are learned automatically from your rides - just ride with the app.",
+                fontSize = 13.sp, color = JupiterColors.OnSurfaceVariant)
+            Spacer(Modifier.height(10.dp))
+            Text("${ui.junctionCount} saved", fontSize = 12.sp, color = JupiterColors.Accent)
+            Spacer(Modifier.height(10.dp))
+            SecondaryButton("Junctions", onList, Modifier.fillMaxWidth())
+            return@RedCard
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(junction.name, fontSize = 18.sp, fontWeight = FontWeight.Medium,
+                color = JupiterColors.OnSurface, maxLines = 1, modifier = Modifier.weight(1f))
+            ui.distanceM?.let {
+                Text(if (it < 1000f) "${it.toInt()} m" else "%.1f km".format(Locale.US, it / 1000f),
+                    fontSize = 12.sp, color = JupiterColors.Accent)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(ui.side?.arrow ?: "\u2022", fontSize = 16.sp, color = JupiterColors.Accent)
+            Spacer(Modifier.width(6.dp))
+            Text("your approach", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+        }
+        Spacer(Modifier.height(10.dp))
+        val model = ui.model
+        val prediction = ui.prediction
+        when {
+            ui.near && model != null && prediction != null -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SignalRing(prediction, model, 104)
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text(phaseCaption(prediction.phase), fontSize = 11.sp,
+                            color = JupiterColors.OnSurfaceVariant, letterSpacing = 1.sp)
+                        Text("${prediction.secondsLeft} s", fontSize = 30.sp,
+                            fontWeight = FontWeight.SemiBold, color = JupiterColors.OnSurface)
+                        Text("${model.cycleSec} s cycle",
+                            fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                PrimaryButton("Green now - tap when it turns green", onGreenTap,
+                    Modifier.fillMaxWidth())
+            }
+            model != null -> {
+                Text("Green ${model.greenSec} s \u00b7 Amber ${model.amberSec} s \u00b7 Red ~${model.redSec} s",
+                    fontSize = 13.sp, color = JupiterColors.OnSurface)
+                Spacer(Modifier.height(2.dp))
+                Text("${(model.confidence * 100).toInt()}% confident \u00b7 ${model.samples} samples",
+                    fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+            }
+            else -> {
+                Text("Learning\u2026 ${ui.samples} samples", fontSize = 13.sp,
+                    color = JupiterColors.OnSurfaceVariant)
+                Spacer(Modifier.height(2.dp))
+                Text("Stop at the signal a few times and the cycle is worked out.",
+                    fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SecondaryButton("Details", onOpen, Modifier.weight(1f))
+            SecondaryButton("Junctions", onList, Modifier.weight(1f))
+        }
+    }
+}
+
+/** 270-degree countdown ring in the phase colour, like the fuel ring. */
+@Composable
+internal fun SignalRing(prediction: PhasePrediction, model: PhaseModel, sizeDp: Int = 120) {
+    val total = when (prediction.phase) {
+        Phase.GREEN -> model.greenSec
+        Phase.AMBER -> model.amberSec
+        Phase.RED -> model.redSec
+    }.coerceAtLeast(1)
+    val fraction = (prediction.secondsLeft.toFloat() / total).coerceIn(0f, 1f)
+    val color = phaseColor(prediction.phase)
+    Box(Modifier.size(sizeDp.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(sizeDp.dp)) {
+            val stroke = 7.dp.toPx()
+            val top = Offset(stroke / 2, stroke / 2)
+            val arc = Size(this.size.width - stroke, this.size.height - stroke)
+            drawArc(JupiterColors.High, 135f, 270f, false, top, arc,
+                style = Stroke(stroke, cap = StrokeCap.Round))
+            drawArc(color, 135f, 270f * fraction, false, top, arc,
+                style = Stroke(stroke, cap = StrokeCap.Round))
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("${prediction.secondsLeft}", fontSize = 26.sp, fontWeight = FontWeight.SemiBold,
+                color = JupiterColors.OnSurface)
+            Text("sec", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun SideChips(counts: List<Int>, selected: Side?, onSelect: (Side) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Side.values().forEach { side ->
+            val selectedNow = side == selected
+            Column(
+                Modifier.weight(1f).clip(RoundedCornerShape(JupiterMetrics.Chip))
+                    .background(if (selectedNow) JupiterColors.ActiveTab else JupiterColors.High)
+                    .border(1.dp,
+                        if (selectedNow) JupiterColors.Accent else JupiterColors.Outline,
+                        RoundedCornerShape(JupiterMetrics.Chip))
+                    .clickable { onSelect(side) }
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(side.arrow, fontSize = 16.sp,
+                    color = if (selectedNow) JupiterColors.Accent else JupiterColors.OnSurface)
+                Text("${counts.getOrElse(side.ordinal) { 0 }}", fontSize = 10.sp,
+                    color = JupiterColors.OnSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** Details view for one junction: live countdown, sides, timings, entries. */
+@Composable
+internal fun SignalDetailsContent(
+    junction: Junction,
+    samples: List<SignalSample>,
+    side: Side,
+    onSide: (Side) -> Unit,
+    model: PhaseModel?,
+    prediction: PhasePrediction?,
+    onBack: () -> Unit,
+    onRename: (String) -> Unit,
+    onDelete: () -> Unit,
+    onManualEntry: (SignalColor, Int) -> Unit,
+    onGreenTap: () -> Unit,
+    onFreeLeft: (Boolean) -> Unit,
+) {
+    var showRename by remember { mutableStateOf(false) }
+    var renameText by remember { mutableStateOf(junction.name) }
+    var entryColor by remember { mutableStateOf(SignalColor.RED) }
+    var duration by remember { mutableIntStateOf(60) }
+    val counts = Side.values().map { s -> samples.count { it.side == s } }
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("\u2190 Back", fontSize = 14.sp, color = JupiterColors.Accent,
+            modifier = Modifier.clickable { onBack() })
+        Spacer(Modifier.weight(1f))
+    }
+    Spacer(Modifier.height(10.dp))
+    RedCard(bar = true) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(junction.name, fontSize = 18.sp, fontWeight = FontWeight.Medium,
+                    color = JupiterColors.OnSurface)
+                Text(junction.coordinates, fontSize = 12.sp,
+                    color = JupiterColors.OnSurfaceVariant)
+                Text("${samples.size} samples" +
+                    (model?.let { " \u00b7 ${it.cycleSec} s cycle" } ?: ""),
+                    fontSize = 12.sp, color = JupiterColors.Accent)
+            }
+            TextButton(onClick = { showRename = true }) { Text("Rename") }
+        }
+        if (showRename) {
+            OutlinedTextField(value = renameText, onValueChange = { renameText = it },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            Row {
+                TextButton(onClick = {
+                    showRename = false
+                    if (renameText.isNotBlank()) onRename(renameText.trim())
+                }) { Text("Save") }
+                TextButton(onClick = { showRename = false }) { Text("Cancel") }
+            }
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+    if (model != null && prediction != null) {
+        RedCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SignalRing(prediction, model, 120)
+                Spacer(Modifier.width(16.dp))
+                Column {
+                    Text(phaseCaption(prediction.phase), fontSize = 11.sp,
+                        color = JupiterColors.OnSurfaceVariant, letterSpacing = 1.sp)
+                    Text("${prediction.secondsLeft} s", fontSize = 32.sp,
+                        fontWeight = FontWeight.SemiBold, color = JupiterColors.OnSurface)
+                    Text("Green ${model.greenSec} s \u00b7 Amber ${model.amberSec} s \u00b7 Red ${model.redSec} s",
+                        fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+                    Text("${(model.confidence * 100).toInt()}% confident",
+                        fontSize = 12.sp, color = JupiterColors.Accent)
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+    }
+    RedCard {
+        Label("SIDES OF THE JUNCTION")
+        Spacer(Modifier.height(8.dp))
+        SideChips(counts, side, onSide)
+        Spacer(Modifier.height(6.dp))
+        Text("Arrow = the direction you ride on approach. Each side learns separately.",
+            fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Free left here", fontSize = 13.sp, color = JupiterColors.OnSurface)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { onFreeLeft(!junction.freeLeft) }) {
+                Text(if (junction.freeLeft) "ON" else "OFF",
+                    color = if (junction.freeLeft) JupiterColors.Accent
+                    else JupiterColors.OnSurfaceVariant)
+            }
+        }
+        if (junction.freeLeft) {
+            Text("Short blocked stops are treated as queue, not red.",
+                fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+    RedCard {
+        Label("ADD ENTRY")
+        Spacer(Modifier.height(8.dp))
+        Text("What you see now and how long it lasts from now", fontSize = 12.sp,
+            color = JupiterColors.OnSurfaceVariant)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SignalColor.values().forEach { c ->
+                val selected = c == entryColor
+                Text(c.name.lowercase().replaceFirstChar { it.uppercase() },
+                    fontSize = 13.sp,
+                    color = if (selected) Color.White else JupiterColors.OnSurfaceVariant,
+                    modifier = Modifier.clip(RoundedCornerShape(JupiterMetrics.Chip))
+                        .background(if (selected) phaseColorOf(c) else JupiterColors.High)
+                        .clickable { entryColor = c }
+                        .padding(horizontal = 12.dp, vertical = 8.dp))
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { duration = (duration - 5).coerceAtLeast(5) }) { Text("\u22125 s") }
+            Text("$duration s", fontSize = 18.sp, fontWeight = FontWeight.Medium,
+                color = JupiterColors.OnSurface, modifier = Modifier.width(64.dp))
+            TextButton(onClick = { duration = (duration + 5).coerceAtMost(240) }) { Text("+5 s") }
+            Spacer(Modifier.weight(1f))
+            listOf(30, 45, 60, 90).forEach { quick ->
+                Text("$quick", fontSize = 12.sp, color = JupiterColors.Accent,
+                    modifier = Modifier.clickable { duration = quick }.padding(4.dp))
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        PrimaryButton("Save entry", { onManualEntry(entryColor, duration) },
+            Modifier.fillMaxWidth())
+        Spacer(Modifier.height(8.dp))
+        SecondaryButton("Green now - tap when it turns green", onGreenTap,
+            Modifier.fillMaxWidth())
+    }
+    Spacer(Modifier.height(10.dp))
+    RedCard {
+        Label("RECENT SAMPLES")
+        Spacer(Modifier.height(8.dp))
+        if (samples.isEmpty()) {
+            Text("Nothing yet - stop at this signal while riding.",
+                fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+        }
+        val fmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
+        samples.takeLast(8).reversed().forEach { s ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(phaseColorOf(s.color)))
+                Spacer(Modifier.width(8.dp))
+                Text(s.side.arrow, fontSize = 14.sp, color = JupiterColors.OnSurface)
+                Spacer(Modifier.width(8.dp))
+                Text(fmt.format(Date(s.atMs)), fontSize = 12.sp,
+                    color = JupiterColors.OnSurfaceVariant, modifier = Modifier.weight(1f))
+                if (s.waitMs > 0) {
+                    Text("waited ${s.waitMs / 1000} s", fontSize = 12.sp,
+                        color = JupiterColors.OnSurfaceVariant)
+                } else if (s.durationMs > 0) {
+                    Text("${s.durationMs / 1000} s", fontSize = 12.sp,
+                        color = JupiterColors.OnSurfaceVariant)
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(if (s.source == SampleSource.AUTO_STOP) "auto" else "manual",
+                    fontSize = 11.sp, color = JupiterColors.Accent)
+            }
+        }
+    }
+    Spacer(Modifier.height(14.dp))
+    SecondaryButton("Delete junction", onDelete, Modifier.fillMaxWidth())
+    Spacer(Modifier.height(10.dp))
+}
+
+private fun phaseColorOf(color: SignalColor): Color = when (color) {
+    SignalColor.GREEN -> SignalGreen
+    SignalColor.AMBER -> SignalAmber
+    SignalColor.RED -> JupiterColors.Red
+}
+
+/** All junctions: auto-discovered and seeded, with import/export. */
+@Composable
+internal fun SignalListContent(
+    junctions: List<Junction>,
+    sampleCounts: Map<String, Int>,
+    onOpen: (Junction) -> Unit,
+    onBack: () -> Unit,
+    onImport: (String) -> Int,
+) {
+    val clipboard = LocalClipboardManager.current
+    var showImport by remember { mutableStateOf(false) }
+    var importText by remember { mutableStateOf("") }
+    var importResult by remember { mutableStateOf<String?>(null) }
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("\u2190 Back", fontSize = 14.sp, color = JupiterColors.Accent,
+            modifier = Modifier.clickable { onBack() })
+        Spacer(Modifier.weight(1f))
+    }
+    Spacer(Modifier.height(10.dp))
+    RedCard(bar = true) {
+        Label("JUNCTIONS")
+        Spacer(Modifier.height(8.dp))
+        if (junctions.isEmpty()) {
+            Text("Nothing yet", fontSize = 18.sp, fontWeight = FontWeight.Medium,
+                color = JupiterColors.OnSurface)
+            Text("Ride past a signal a few times and it appears here by itself.",
+                fontSize = 13.sp, color = JupiterColors.OnSurfaceVariant)
+        }
+        junctions.forEachIndexed { i, j ->
+            if (i > 0) {
+                Spacer(Modifier.height(8.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
+                Spacer(Modifier.height(8.dp))
+            }
+            Row(Modifier.fillMaxWidth().clickable { onOpen(j) },
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(j.name, fontSize = 15.sp, color = JupiterColors.OnSurface)
+                    Text(j.coordinates, fontSize = 11.sp,
+                        color = JupiterColors.OnSurfaceVariant)
+                }
+                Text("${sampleCounts[j.id] ?: 0}", fontSize = 12.sp,
+                    color = JupiterColors.Accent)
+                Spacer(Modifier.width(8.dp))
+                Text("\u203A", fontSize = 18.sp, color = JupiterColors.OnSurfaceVariant)
+            }
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SecondaryButton("Import", { showImport = true }, Modifier.weight(1f))
+        SecondaryButton("Export", {
+            clipboard.setText(AnnotatedString(SignalRepository.exportJunctions()))
+        }, Modifier.weight(1f))
+    }
+    importResult?.let {
+        Spacer(Modifier.height(8.dp))
+        Text(it, fontSize = 12.sp, color = JupiterColors.Accent)
+    }
+    if (showImport) {
+        AlertDialog(
+            onDismissRequest = { showImport = false },
+            title = { Text("Import junctions") },
+            text = {
+                Column {
+                    Text("One per line: name, lat, lng", fontSize = 12.sp)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = importText, onValueChange = { importText = it },
+                        modifier = Modifier.fillMaxWidth(), minLines = 4)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val added = onImport(importText)
+                    importResult = "Added $added junction${if (added == 1) "" else "s"}"
+                    importText = ""
+                    showImport = false
+                }) { Text("Import") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImport = false }) { Text("Cancel") }
+            },
+        )
+    }
+}

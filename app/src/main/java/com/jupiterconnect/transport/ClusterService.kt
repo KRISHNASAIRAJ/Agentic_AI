@@ -73,6 +73,11 @@ import com.jupiterconnect.session.serviceReminderMilestones
 import com.jupiterconnect.session.monthlyDistanceKm
 import com.jupiterconnect.session.WarmupPhase
 import com.jupiterconnect.session.WarmupState
+import com.jupiterconnect.session.SignalFix
+import com.jupiterconnect.session.SignalRepository
+import com.jupiterconnect.session.StopTracker
+import com.jupiterconnect.session.Side
+import com.jupiterconnect.session.Phase
 import com.jupiterconnect.sync.SupabaseClient
 import com.jupiterconnect.sync.shouldReportOdo
 import com.jupiterconnect.widget.WidgetUpdater
@@ -858,6 +863,16 @@ class ClusterService : Service() {
      *  tell a fresh fix from a stale cache being replayed minutes later. */
     @Volatile private var liveFixTimeMs = 0L
     private var gpsListener: LocationListener? = null
+    // Signal learning rides the same GPS stream: a completed stop near a
+    // junction is one red wait, and repeated stops elsewhere become a new
+    // junction. Never counts while parked because stops are capped.
+    private val signalStopTracker = StopTracker()
+    @Volatile private var lastBearingDeg = 0f
+    private var lastSignalFix: SignalFix? = null
+    // Countdown row in the navigation bridge.
+    private var lastSignalText = ""
+    private var lastSignalWriteAt = 0L
+    private var signalWasShown = false
     // BLE callbacks are delivered on the main looper. Keep GPS callbacks on a
     // separate thread so a burst of fixes cannot delay them.
     private var gpsThread: HandlerThread? = null
@@ -1774,12 +1789,14 @@ class ClusterService : Service() {
                 ContextCompat.checkSelfPermission(this, android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
                 PackageManager.PERMISSION_GRANTED
         if (!allowed) return
+        SignalRepository.init(this)
         val manager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
         val listener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
                 gpsSpeedMps = if (location.hasSpeed()) location.speed else -1f
                 if (location.hasAccuracy()) gpsAccuracyM = location.accuracy
                 adoptLiveFix(location)
+                learnSignalStop(location)
             }
             override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
             override fun onProviderEnabled(provider: String) {}
@@ -1810,6 +1827,35 @@ class ClusterService : Service() {
         gpsThread = null
         gpsSpeedMps = -1f
         gpsAccuracyM = -1f
+        signalStopTracker.reset()
+        lastSignalFix = null
+    }
+
+    /**
+     * Feed one GPS fix to signal learning. Speed falls back to the distance
+     * between fixes when the provider omits it; bearing keeps the last known
+     * value while stopped. Stop events are persisted by the repository.
+     */
+    private fun learnSignalStop(location: Location) {
+        val at = if (location.time > 0) location.time else System.currentTimeMillis()
+        val prev = lastSignalFix
+        val speed = when {
+            location.hasSpeed() -> location.speed
+            prev != null && at > prev.atMs ->
+                (com.jupiterconnect.session.distanceM(
+                    prev.lat, prev.lng, location.latitude, location.longitude) /
+                    ((at - prev.atMs) / 1000.0)).toFloat()
+            else -> return
+        }
+        if (location.hasBearing()) lastBearingDeg = location.bearing
+        val fix = SignalFix(location.latitude, location.longitude, speed,
+            lastBearingDeg, at)
+        lastSignalFix = fix
+        signalStopTracker.feed(fix)?.let { stop ->
+            SignalRepository.recordStop(stop)
+            FrameLog.note("SIGNAL stop ${stop.waitMs / 1000}s ${stop.side} at " +
+                "%.4f,%.4f".format(stop.lat, stop.lng))
+        }
     }
 
     /** Live battery/temperature checks. Trends, not diagnoses. */
@@ -3908,6 +3954,18 @@ class ClusterService : Service() {
                 // the control frame flowing, skip the text row, and mark the row
                 // dirty so it is blank-released before the nav text returns.
                 val phoneActive = phoneEventJob?.isActive == true
+                // While approaching a learned signal the countdown owns the
+                // text row - it is the one thing the rider needs at a glance.
+                val signal = if (!alertActive && reply == null && !phoneActive)
+                    signalLineText(System.currentTimeMillis()) else null
+                if (signal == null && signalWasShown) {
+                    // Release the latched countdown so the next text is not
+                    // ignored as an identical rewrite.
+                    write(buildNavText(""))
+                    signalWasShown = false
+                    lastSignalText = ""
+                    navRowDirty = true
+                }
                 if (reply != null && !alertActive && !phoneActive) write(buildNavText(reply))
                 // The reply owned the row; release it once it expires so the
                 // nav text is not ignored as an identical rewrite.
@@ -3938,6 +3996,8 @@ class ClusterService : Service() {
                             // seconds. Skip the text rows (a rewrite would
                             // replace it) and release the nav row afterwards.
                             navRowDirty = true
+                        } else if (reply == null && signal != null) {
+                            writeSignalRow(signal.first, signal.second)
                         } else if (reply == null) {
                             if (line != lastLine) {
                                 lastLine = line
@@ -3965,6 +4025,43 @@ class ClusterService : Service() {
                 delay(1500)
             }
         }
+    }
+
+    /**
+     * Compact countdown for the next learned signal, or null when none is
+     * near or the model is not confident. Runs on the nav bridge's loop.
+     */
+    private fun signalLineText(nowMs: Long): Pair<String, Int>? {
+        val fix = liveLatLng ?: return null
+        if (nowMs - liveFixAtMs > 60_000L) return null
+        val junction = SignalRepository.nearest(fix.first, fix.second, 250.0) ?: return null
+        val model = SignalRepository.modelFor(junction.id, Side.of(lastBearingDeg), nowMs)
+            ?: return null
+        if (model.confidence < 0.5f) return null
+        val p = model.predict(nowMs)
+        val text = when (p.phase) {
+            Phase.RED -> "GREEN IN ${p.secondsLeft}s"
+            Phase.GREEN, Phase.AMBER -> "RED IN ${p.secondsLeft}s"
+        }
+        return text to p.secondsLeft
+    }
+
+    /**
+     * Write the countdown row. Throttled: every loop in the final 20 s, every
+     * 5 s otherwise, never twice within a second. The blank before the text
+     * releases the row - the dash latches the first text of a pair.
+     */
+    private suspend fun writeSignalRow(text: String, secondsLeft: Int) {
+        val now = System.currentTimeMillis()
+        if (text == lastSignalText) return
+        if (now - lastSignalWriteAt < 1_000L) return
+        if (secondsLeft > 20 && now - lastSignalWriteAt < 5_000L) return
+        write(buildNavText(""))
+        delay(120L)
+        write(buildNavText(text.take(com.jupiterconnect.nav.NavScroll.WIDTH)))
+        lastSignalText = text
+        lastSignalWriteAt = now
+        signalWasShown = true
     }
 
     /** Cluster media buttons (0x6B byte 2) drive Android's media session. */

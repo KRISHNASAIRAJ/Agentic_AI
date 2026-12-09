@@ -101,6 +101,7 @@ class MainActivity : ComponentActivity() {
         // Initialise local and cloud state before the first composition so a
         // signed-in rider never briefly sees "OFFLINE" or an empty Rides tab.
         RideStore.init(this)
+        com.jupiterconnect.session.SignalRepository.init(this)
         com.jupiterconnect.sync.SupabaseClient.init(this)
         com.jupiterconnect.session.CloudGarageStore.init(this)
         ClusterRepository.initPrefs(this)
