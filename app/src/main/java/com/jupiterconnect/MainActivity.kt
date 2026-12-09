@@ -19,9 +19,14 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -449,8 +454,18 @@ fun JupiterApp() {
                 else -> AnimatedContent(
                     targetState = selected,
                     transitionSpec = {
-                        fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith
-                            fadeOut(tween(200, easing = FastOutSlowInEasing))
+                        // Directional: the new tab enters from the side it
+                        // lives on, so a switch reads as movement, not a
+                        // blink. Kept short (240-280 ms) to stay snappy.
+                        val dir = if (targetState > initialState) 1 else -1
+                        (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                            slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) {
+                                dir * it / 8
+                            }) togetherWith
+                            (fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                                slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) {
+                                    -dir * it / 10
+                                })
                     },
                     label = "tabSwitch",
                 ) { tab ->
@@ -536,7 +551,12 @@ fun JupiterApp() {
         }
     }
     // Sign-out brings back the same simple sign-in screen used at startup.
-    if (showLoginDialog) {
+    AnimatedVisibility(
+        visible = showLoginDialog,
+        enter = fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+            scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.96f),
+        exit = fadeOut(tween(180)) + scaleOut(tween(200), targetScale = 0.98f),
+    ) {
         com.jupiterconnect.ui.LoginScreen(
             onSuccess = {
                 cloudEmail = com.jupiterconnect.sync.SupabaseClient.currentEmail()

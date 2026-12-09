@@ -664,7 +664,7 @@ fun PremiumRidesScreen(
                                 expandedId = if (expanded) null else r.startedAt
                             },
                         )
-                        if (expanded) {
+                        AnimatedExpand(expanded) {
                             Spacer(Modifier.height(12.dp))
                             RideReportDetail(r)
                         }

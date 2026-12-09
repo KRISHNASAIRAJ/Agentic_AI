@@ -209,7 +209,7 @@ fun JupiterShell(
                     Modifier.weight(1f).fillMaxHeight().padding(vertical = 5.dp)
                         .clip(RoundedCornerShape(JupiterMetrics.Button))
                         .background(if (selected) JupiterColors.ActiveTab else Color.Transparent)
-                        .clickable { onTab(i) },
+                        .pressClickable { onTab(i) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -1212,7 +1212,7 @@ fun RidesScreenV2(
                         color = JupiterColors.Accent, maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
-                if (expanded) {
+                AnimatedExpand(expanded) {
                     Spacer(Modifier.height(12.dp))
                     Text("Idle ${r.idleMin} min · Max ${r.topSpeedKmh} km/h",
                         fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
@@ -1301,7 +1301,7 @@ private fun RideCard(
         if (coachOn) RideCommentaryEngine.forRide(
             r, historyDesc, overspeedLimitKmh, fuelPricePerLitreRupees) else null
     }
-    RedCard(modifier = Modifier.clickable { onToggle() }) {
+    RedCard(modifier = Modifier.pressClickable { onToggle() }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             ScooterBadge("Ride")
             Spacer(Modifier.width(12.dp))
@@ -1333,7 +1333,7 @@ private fun RideCard(
                 color = JupiterColors.Accent, maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
-        if (expanded) {
+        AnimatedExpand(expanded) {
             Spacer(Modifier.height(12.dp))
             val eco = RideAnalytics.ecoScore(r)
             Text("Idle ${r.idleMin} min · Eco ${eco.score}/100",

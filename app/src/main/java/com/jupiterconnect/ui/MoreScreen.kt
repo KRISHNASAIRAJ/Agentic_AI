@@ -371,7 +371,7 @@ private fun MorePillButton(
             .clip(RoundedCornerShape(50.dp))
             .background(if (filled) MoreRed else Color.Transparent)
             .then(if (!filled) Modifier.border(1.dp, MoreRed, RoundedCornerShape(50.dp)) else Modifier)
-            .clickable(onClick = onClick),
+            .pressClickable(onClick = onClick),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -397,7 +397,7 @@ private fun SegmentChip(
             .clip(RoundedCornerShape(50.dp))
             .background(if (selected) MoreRedTint else MoreChipBg)
             .border(1.dp, if (selected) MoreRed else MoreBorder, RoundedCornerShape(50.dp))
-            .clickable(onClick = onClick),
+            .pressClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium,

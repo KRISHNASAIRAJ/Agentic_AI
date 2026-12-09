@@ -15,12 +15,19 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Looper
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -604,8 +611,21 @@ fun FindScreenV2(
         near = (nearestDistanceM ?: Float.MAX_VALUE) < 250f,
     )
 
-    signalStates.SaveableStateProvider(signalsView.name + (selectedId ?: "")) {
-        when (signalsView) {
+    AnimatedContent(
+        targetState = signalsView,
+        transitionSpec = {
+            // Deeper views (details/list) come in from the right; going back
+            // to the card comes in from the left.
+            val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+            (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { dir * it / 5 }) togetherWith
+                (fadeOut(tween(160)) +
+                    slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -dir * it / 8 })
+        },
+        label = "signalsView",
+    ) { view ->
+    signalStates.SaveableStateProvider(view.name + (selectedId ?: "")) {
+        when (view) {
         SignalsView.CARD -> FindView(
             spot = spot,
             address = address,
@@ -735,6 +755,7 @@ fun FindScreenV2(
                     )
                 }
             }
+        }
         }
         }
     }
