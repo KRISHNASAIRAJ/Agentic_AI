@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
@@ -377,25 +378,30 @@ private fun ColdStartCardV2() {
 
     val targetProgress = if (engineOff || noData) 0f
         else state.progress.coerceIn(0, 100) / 100f
-    // Slow crawl, not 3%-per-degree steps: the target only moves when the
-    // cluster temperature ticks up a whole degree, so animate toward it
-    // over a duration scaled by the gap (~450 ms per percent, 0.6-4 s) -
-    // the percentage creeps continuously instead of jumping 3% at a time.
+    // Continuous fill, not 3%-per-degree steps: the cluster reports whole
+    // degrees, so real progress jumps by 100/span at a time, and a short
+    // tween finishes and freezes until the next degree. Spread each move
+    // over the time the next degree is expected to take (measured warm-up
+    // slope, conservative default until enough samples exist) so the bar
+    // creeps without stopping - and never shows more than the real value.
     val progressAnim = remember { Animatable(targetProgress) }
     LaunchedEffect(targetProgress) {
-        if (reduceMotion || engineOff || noData) {
+        val spanC = (state.targetC - state.startTemp).coerceAtLeast(1)
+        val slope = state.slopeCPerMin
+        if (reduceMotion || engineOff || noData ||
+            state.phase == WarmupPhase.READY ||
+            targetProgress <= progressAnim.value
+        ) {
             progressAnim.snapTo(targetProgress)
-        } else {
-            val deltaPct = (targetProgress - progressAnim.value) * 100f
-            val adeltaPct = if (deltaPct < 0f) -deltaPct else deltaPct
-            progressAnim.animateTo(
-                targetProgress,
-                tween(
-                    durationMillis = (adeltaPct * 450f).toInt().coerceIn(600, 4000),
-                    easing = FastOutSlowInEasing,
-                ),
-            )
+            return@LaunchedEffect
         }
+        // Seconds per degree: from the measured slope when known, else a
+        // middle-of-the-road guess so the very first degree still glides.
+        val secPerDegree = if (slope > 0.05) (60.0 / slope).coerceIn(8.0, 120.0) else 30.0
+        val deltaDegrees = (targetProgress - progressAnim.value) * spanC
+        val durationMs = (deltaDegrees * secPerDegree * 1000.0)
+            .toInt().coerceIn(600, 120_000)
+        progressAnim.animateTo(targetProgress, tween(durationMs, easing = LinearEasing))
     }
     val progress = progressAnim.value
     val chevronTurn by animateFloatAsState(

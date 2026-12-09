@@ -3850,8 +3850,9 @@ class ClusterService : Service() {
                 // A voice reply owns the cluster text row even when no route is
                 // active, so answers appear on the bike and not only on the phone.
                 val reply = ClusterRepository.currentReplyText()
-                // The over-speed alert burst owns the dash while it runs: nav
-                // frames written then would replace the alert before it is read.
+                // The over-speed alert burst owns the text area while it runs:
+                // writing the nav text then would replace the alert before it
+                // is read. The control frame below still keeps the map alive.
                 val alertActive = speedAlertBurst
                 // A call/message card owns the text area while it shows. Keep
                 // the control frame flowing, skip the text row, and mark the row
@@ -3862,7 +3863,7 @@ class ClusterService : Service() {
                 // nav text is not ignored as an identical rewrite.
                 if (lastReply != null && reply == null) navRowDirty = true
                 lastReply = reply
-                if (ClusterRepository.mirroring.value && !alertActive) {
+                if (ClusterRepository.mirroring.value) {
                     ClusterRepository.navInstruction.value?.let { step ->
                         val distance = step.distanceMeters.coerceAtLeast(0)
                         val remaining = step.remainingMeters.coerceAtLeast(0)
@@ -3871,6 +3872,10 @@ class ClusterService : Service() {
                         else step.etaMinutes
                         val line = step.displayLine
                         val long = line.length > com.jupiterconnect.nav.NavScroll.WIDTH
+                        // The control frame keeps the map screen alive. It must
+                        // keep flowing during the over-speed burst too: without
+                        // it the dash falls back to the theme screen and the
+                        // alert no longer overlaps the map at the bottom.
                         write(buildNavControl(
                             distance,
                             eta,
@@ -3878,7 +3883,12 @@ class ClusterService : Service() {
                             step.pictogram,
                             lines = if (long) 2 else 1,
                         ))
-                        if (reply == null) {
+                        if (alertActive) {
+                            // The alert card owns the text area for its few
+                            // seconds. Skip the text rows (a rewrite would
+                            // replace it) and release the nav row afterwards.
+                            navRowDirty = true
+                        } else if (reply == null) {
                             if (line != lastLine) {
                                 lastLine = line
                                 scrollOffset = 0

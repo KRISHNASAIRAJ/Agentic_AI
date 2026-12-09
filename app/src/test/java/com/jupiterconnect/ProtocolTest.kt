@@ -344,6 +344,34 @@ class ProtocolTest {
     }
 
     @Test
+    fun roundabout_instruction_leads_with_the_exit_number() {
+        // Google's wording, exit in the title: the first 17-byte window must
+        // already say which exit to take, with the road name after it.
+        val title = "At the roundabout, take the 2nd exit onto MG Road"
+        assertEquals(2, NavParsing.roundaboutExit(title))
+        val second = NavParsing.parse(title, "", "", "")
+        assertEquals(NavInstruction.ROUNDABOUT, second.pictogram)
+        assertEquals("EXIT 2 - MG Road", second.maneuver)
+
+        // Exit only in the text field, road name beside it.
+        val inText = NavParsing.parse("Roundabout", "Take the 2nd exit onto Ring Rd", "", "")
+        assertEquals("EXIT 2 - Ring Rd", inText.maneuver)
+
+        // Ordinal words, no road name anywhere.
+        assertEquals(2, NavParsing.roundaboutExit("Take the second exit"))
+        val word = NavParsing.parse("Take the second exit", "", "", "")
+        assertEquals(2, NavParsing.roundaboutExit("Take the second exit"))
+        assertEquals("EXIT 2", word.maneuver)
+
+        // A highway exit is not a roundabout - leave the instruction alone.
+        assertEquals(-1, NavParsing.roundaboutExit("Take exit 2 towards Airport"))
+        // A roundabout without an exit number keeps its usual line and icon.
+        val plain = NavParsing.parse("At the roundabout", "", "", "")
+        assertEquals(NavInstruction.ROUNDABOUT, plain.pictogram)
+        assertEquals("At the roundabout", plain.maneuver)
+    }
+
+    @Test
     fun google_maps_remaining_distance_from_metrics_line() {
         // Measured Google Maps shape: subText = duration · remaining · ETA clock.
         // (subText, bigText, text order - the title's turn distance is never passed.)
