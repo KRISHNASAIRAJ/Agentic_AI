@@ -876,6 +876,11 @@ class ClusterService : Service() {
     private var lastSignalText = ""
     private var lastSignalWriteAt = 0L
     private var signalWasShown = false
+    // Countdown rows on the theme screen (no navigation).
+    private var themeSignalShown = false
+    private var lastThemeSignalText = ""
+    private var lastThemeSignalWriteAt = 0L
+    private var themeSignalJunctionId = ""
     // BLE callbacks are delivered on the main looper. Keep GPS callbacks on a
     // separate thread so a burst of fixes cannot delay them.
     private var gpsThread: HandlerThread? = null
@@ -4090,6 +4095,43 @@ class ClusterService : Service() {
         signalWasShown = true
     }
 
+    /**
+     * Same countdown on the theme screen when no navigation is active: row 1
+     * names the junction, row 2 counts. The traffic bridge owns those rows, so
+     * the countdown outranks the rotating screens while approaching.
+     */
+    private suspend fun writeThemeSignalRow(text: String, secondsLeft: Int) {
+        val junction = liveLatLng?.let { SignalRepository.nearest(it.first, it.second, 250.0) }
+        val now = System.currentTimeMillis()
+        if (text == lastThemeSignalText) return
+        if (now - lastThemeSignalWriteAt < 1_000L) return
+        if (secondsLeft > 20 && now - lastThemeSignalWriteAt < 5_000L) return
+        if (junction?.id != themeSignalJunctionId) {
+            write(buildNavText("", OutboundId.MESSAGE_ROW1))
+            delay(60L)
+            write(buildNavText((junction?.name ?: "SIGNAL")
+                .take(com.jupiterconnect.nav.NavScroll.WIDTH), OutboundId.MESSAGE_ROW1))
+            themeSignalJunctionId = junction?.id ?: ""
+        }
+        write(buildNavText("", OutboundId.MESSAGE_ROW2))
+        delay(60L)
+        write(buildNavText(text.take(com.jupiterconnect.nav.NavScroll.WIDTH),
+            OutboundId.MESSAGE_ROW2))
+        lastThemeSignalText = text
+        lastThemeSignalWriteAt = now
+        themeSignalShown = true
+    }
+
+    /** Hand the theme rows back once the junction is behind us. */
+    private suspend fun releaseThemeSignalRow() {
+        if (!themeSignalShown) return
+        write(buildNavText("", OutboundId.MESSAGE_ROW1))
+        write(buildNavText("", OutboundId.MESSAGE_ROW2))
+        themeSignalShown = false
+        lastThemeSignalText = ""
+        themeSignalJunctionId = ""
+    }
+
     /** Cluster media buttons (0x6B byte 2) drive Android's media session. */
     private fun startMediaKeyBridge() {
         if (mediaKeyJob?.isActive == true) return
@@ -4435,6 +4477,17 @@ class ClusterService : Service() {
             val cricketCooldownMs = 6 * 60_000L
             val cricketHoldMs = 10_000L
             while (isActive) {
+                // Signal countdown outranks the rotating screens on the theme
+                // screen: it is time critical and works without navigation.
+                val signal = if (!ClusterRepository.mirroring.value &&
+                    phoneEventJob?.isActive != true
+                ) signalLineText(System.currentTimeMillis()) else null
+                if (signal != null) {
+                    writeThemeSignalRow(signal.first, signal.second)
+                    delay(1_000L)
+                    continue
+                }
+                releaseThemeSignalRow()
                 if (!ClusterRepository.trafficEnabled.value) {
                     ClusterRepository.trafficStatus.value = "Off"
                     delay(1000L)
