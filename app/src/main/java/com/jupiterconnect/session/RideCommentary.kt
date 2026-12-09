@@ -25,6 +25,8 @@ object RideCommentaryEngine {
         val bullets: List<String>,
         /** Single next-ride focus, or null when nothing needs fixing. */
         val focusTip: String?,
+        /** Estimated petrol used and its cost, when mileage and price are credible. */
+        val costLine: String? = null,
         val ecoScore: Int,
         val smoothScore: Int?,
     )
@@ -75,6 +77,19 @@ object RideCommentaryEngine {
             it.distanceKm >= 3.0 && it.tripMileageKmpl > 0
         }.take(15).map { it.tripMileageKmpl.toDouble() }
             .takeIf { it.size >= 3 }?.let { median(it) }
+
+        // Petrol used and its rupee cost: the ride's own mileage first, then
+        // the rider's recent median. Only shown with credible values.
+        val price = fuelPricePerLitreRupees
+        val rideKmpl = ride.tripMileageKmpl.takeIf { it in 15..90 }?.toDouble()
+            ?: baselineMileage?.takeIf { it in 15.0..90.0 }
+        val costLine = if (price != null && price in 50.0..200.0 && rideKmpl != null &&
+            ride.distanceKm > 0.3
+        ) {
+            val litres = ride.distanceKm / rideKmpl
+            "~%.2f L \u00b7 ~\u20b9%.0f this ride (%.0f km/L \u00b7 \u20b9%.1f/L)".format(
+                litres, litres * price, rideKmpl, price)
+        } else null
 
         // Overspeed vs the rider's own limit (live counter, else estimate).
         val (overMin, overMax) = overspeedOf(ride, overspeedLimitKmh)
@@ -145,20 +160,37 @@ object RideCommentaryEngine {
             )
         }
 
-        // Idling waste (money only with a credible price).
+        // Idling waste: engine-on time at zero speed only. ISS time is engine
+        // off, so it must not be blamed on the rider (money with a real price).
         val durationMs = (ride.durationMin * 60_000L).coerceAtLeast(1L)
-        val idleShare = ride.idleMs.toDouble() / durationMs
-        if (idleShare >= 0.25 && ride.idleMin >= 3) {
+        val engineOnIdleMs = (ride.idleMs - ride.issMs).coerceAtLeast(0L)
+        val idleShare = engineOnIdleMs.toDouble() / durationMs
+        val idleMin = engineOnIdleMs / 60_000L
+        if (idleShare >= 0.25 && idleMin >= 3) {
             val money = fuelPricePerLitreRupees?.let { price ->
                 // ~0.4 ml/s while idling on a small scooter engine.
-                val litres = ride.idleMin * 60.0 * 0.0004
-                if (litres * price >= 2.0) " — about ₹%.0f of fuel".format(litres * price) else ""
+                val litres = idleMin * 60.0 * 0.0004
+                if (litres * price >= 2.0) " \u2014 about \u20b9%.0f of fuel".format(litres * price) else ""
             } ?: ""
             findings += Finding(
                 severity = idleShare * 2.0,
-                bullet = "Idled ${ride.idleMin} min (${pct(idleShare)} of the ride)$money",
+                bullet = "Idled $idleMin min (${pct(idleShare)} of the ride)$money",
                 tip = "Let idle-stop cut the engine at long waits, or switch off " +
                     "when you'll be stopped over a minute.",
+            )
+        }
+
+        // Idle-stop credit from the cluster's own ISS counter: the engine was
+        // off at signals, so that fuel was not burnt at all.
+        if (ride.issMs >= 10_000L) {
+            val litres = ride.issMs / 1000.0 * 0.0004
+            val money = fuelPricePerLitreRupees?.let { " \u00b7 \u20b9%.0f".format(litres * it) } ?: ""
+            findings += Finding(
+                severity = 0.3,
+                positive = true,
+                bullet = "Idle-stop saved ~%.2f L%s \u2014 engine off %d min at signals"
+                    .format(litres, money, (ride.issMs / 60_000L).coerceAtLeast(1)),
+                tip = null,
             )
         }
 
@@ -247,6 +279,7 @@ object RideCommentaryEngine {
             snippet = snippet,
             bullets = bullets,
             focusTip = top?.takeIf { it.severity >= 0.7 }?.tip,
+            costLine = costLine,
             ecoScore = eco.score,
             smoothScore = smooth,
         )

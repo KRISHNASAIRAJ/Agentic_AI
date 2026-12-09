@@ -57,6 +57,8 @@ data class Ride(
     val powerModeMs: Long = 0L,
     /** Ms of strong throttle while the engine was still below 57°C. */
     val coldHeavyThrottleMs: Long = 0L,
+    /** Ms the engine was off at signals via idle-stop (ISS) during this ride. */
+    val issMs: Long = 0L,
 ) {
     val dateLabel: String
         get() {
@@ -478,6 +480,7 @@ object RideStore {
     private var rideEcoModeMs = 0L
     private var ridePowerModeMs = 0L
     private var rideColdHeavyMs = 0L
+    private var rideIssMs = 0L
     private var lastEventSpeedKmh = -1
     private var lastEventAtMs = 0L
     private var lastHarshBrakeAtMs = 0L
@@ -631,20 +634,25 @@ object RideStore {
      * so a value already known locally always wins — the cloud copy only
      * rescues an update/reinstall that wiped the local last reading.
      */
-    fun adoptCloudLastValues(distanceToEmptyKm: Int, averageFuelEconomy: Int) {
+    fun adoptCloudLastValues(distanceToEmptyKm: Int, averageFuelEconomy: Int, fuelBars: Int = 0) {
         val prev = _lastReading.value
         val reading = prev.copy(
             distanceToEmptyKm = if (prev.distanceToEmptyKm > 0) prev.distanceToEmptyKm
                 else distanceToEmptyKm.coerceAtLeast(0),
             averageFuelEconomy = if (prev.averageFuelEconomy > 0) prev.averageFuelEconomy
                 else averageFuelEconomy.coerceAtLeast(0),
-            hasData = prev.hasData || distanceToEmptyKm > 0 || averageFuelEconomy > 0,
+            // Fuel level is backed up while connected so an update/reinstall
+            // still shows the last known bars on Home until the next link.
+            fuelBars = if (prev.fuelBars > 0) prev.fuelBars else fuelBars.coerceIn(0, 6),
+            hasData = prev.hasData || distanceToEmptyKm > 0 || averageFuelEconomy > 0 ||
+                fuelBars > 0,
         )
         if (reading == prev) return
         _lastReading.value = reading
         prefs?.edit()
             ?.putInt(KEY_LAST_DTE, reading.distanceToEmptyKm)
             ?.putInt(KEY_LAST_ECON, reading.averageFuelEconomy)
+            ?.putInt(KEY_LAST_FUEL, reading.fuelBars)
             ?.putBoolean(KEY_LAST_HAS, reading.hasData)
             ?.apply()
     }
@@ -708,6 +716,7 @@ object RideStore {
         rideEcoModeMs = 0L
         ridePowerModeMs = 0L
         rideColdHeavyMs = 0L
+        rideIssMs = 0L
         lastEventSpeedKmh = -1
         lastEventAtMs = 0L
         lastHarshBrakeAtMs = 0L
@@ -766,6 +775,14 @@ object RideStore {
         // it as a floor (true "from day one" carbon) while keeping app-tracked
         // deltas as a fallback for clusters that reset it per ride.
         if (t.issDuration > 0) {
+            val observed = t.issDuration.toLong()
+            // Per-ride ISS time: the counter is cumulative, so the frame
+            // delta is engine-off time. A counter reset (observed < last)
+            // gives no trustworthy delta and is skipped.
+            if (active && lastIssDuration >= 0 && observed >= lastIssDuration) {
+                val delta = observed - lastIssDuration
+                if (delta <= 120) rideIssMs += delta
+            }
             val totals = foldIssDuration(
                 _issSavedSeconds.value, lastIssDuration, t.issDuration.toLong())
             if (totals.seconds != _issSavedSeconds.value) {
@@ -953,6 +970,7 @@ object RideStore {
         rideEcoModeMs = 0L
         ridePowerModeMs = 0L
         rideColdHeavyMs = 0L
+        rideIssMs = 0L
         lastEventSpeedKmh = -1
         lastEventAtMs = 0L
         active = false
@@ -1004,6 +1022,7 @@ object RideStore {
             ecoModeMs = rideEcoModeMs,
             powerModeMs = ridePowerModeMs,
             coldHeavyThrottleMs = rideColdHeavyMs,
+            issMs = rideIssMs,
         )
         // A ride finalised from saved/imported data can carry a higher top than
         // this session saw live; keep the all-time best in step with the Rides tab.
@@ -1161,7 +1180,7 @@ object RideStore {
             // Coach counters (fields 14..20 in the 21-field format).
             r.overspeedMs, r.overspeedMaxKmh.toLong(), r.harshBrakeCount.toLong(),
             r.harshAccelCount.toLong(), r.ecoModeMs, r.powerModeMs,
-            r.coldHeavyThrottleMs,
+            r.coldHeavyThrottleMs, r.issMs,
         ).joinToString(",")
     }
 
@@ -1193,6 +1212,8 @@ object RideStore {
                         ecoModeMs = f[18].toLong(),
                         powerModeMs = f[19].toLong(),
                         coldHeavyThrottleMs = f[20].toLong(),
+                        // Added later: old 21-field rows simply have no ISS.
+                        issMs = f.getOrNull(21)?.toLongOrNull() ?: 0L,
                     )
                     // Legacy 16-field format: 11=ISS, 12/13=fuel bars, 14=maxRpm, 15=ETA.
                     f.size >= 16 -> Ride(

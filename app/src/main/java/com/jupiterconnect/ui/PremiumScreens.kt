@@ -91,7 +91,7 @@ import kotlinx.coroutines.launch
 @Composable
 private fun Screen(content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState()).padding(horizontal = 16.dp),
         content = content,
     )
 }

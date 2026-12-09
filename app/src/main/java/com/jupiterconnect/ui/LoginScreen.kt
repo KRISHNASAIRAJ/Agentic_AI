@@ -185,7 +185,7 @@ private fun LoginContent(
     Box(Modifier.fillMaxSize().background(Background)) {
         Column(
             Modifier.fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rememberPersistentScrollState())
                 .imePadding()
                 .padding(horizontal = 24.dp, vertical = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,

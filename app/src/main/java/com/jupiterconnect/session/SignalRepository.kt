@@ -225,6 +225,20 @@ object SignalRepository {
     fun recordStop(stop: StopEvent) {
         val nearest = nearest(stop.lat, stop.lng, MATCH_RADIUS_M)
         if (nearest != null) {
+            // Queue creep splits one red into several short stops (stop, roll
+            // 10 m, stop again). If the previous auto sample at the same
+            // junction and side ended less than a minute ago, this is the same
+            // red - extend it instead of counting a second, shorter one.
+            val last = _samples.value.lastOrNull()
+            if (last != null && last.junctionId == nearest.id && last.side == stop.side &&
+                last.source == SampleSource.AUTO_STOP && last.color == SignalColor.RED &&
+                stop.startMs - (last.atMs + last.waitMs) in 0L..60_000L
+            ) {
+                _samples.value = _samples.value.dropLast(1) +
+                    last.copy(waitMs = last.waitMs + stop.waitMs)
+                persistSamples()
+                return
+            }
             addSample(SignalSample(
                 junctionId = nearest.id,
                 side = stop.side,

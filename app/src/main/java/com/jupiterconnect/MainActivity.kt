@@ -56,6 +56,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -131,6 +132,9 @@ fun JupiterApp() {
     var mirroring by remember { mutableStateOf(ClusterRepository.mirroring.value) }
     var phoneMirroring by remember { mutableStateOf(loadPhoneMirroring(context)) }
     val drivingMode by ClusterRepository.drivingMode.collectAsState()
+    // Each tab keeps its scroll position (rememberSaveable) while another tab
+    // is shown; without the holder the offset resets on every switch.
+    val tabStates = rememberSaveableStateHolder()
 
     // OEM battery optimisation freezes BLE reconnects once the screen is off.
     // Ask once when driving mode is enabled; the partial wake lock handles the
@@ -450,6 +454,7 @@ fun JupiterApp() {
                     },
                     label = "tabSwitch",
                 ) { tab ->
+        tabStates.SaveableStateProvider(tab) {
         when (tab) {
             0 -> HomeScreenV2(
                 telemetry = telemetry,
@@ -525,6 +530,7 @@ fun JupiterApp() {
                 onRequestPermissions = { launcher.launch(permissions) },
             )
                     }
+            }
                 }
             }
         }

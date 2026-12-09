@@ -52,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -556,6 +557,8 @@ fun FindScreenV2(
     var signalsView by remember { mutableStateOf(SignalsView.CARD) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var detailSide by remember { mutableStateOf(Side.NORTH) }
+    // Keeps each Signals sub-view's scroll while another one is shown.
+    val signalStates = rememberSaveableStateHolder()
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -601,7 +604,8 @@ fun FindScreenV2(
         near = (nearestDistanceM ?: Float.MAX_VALUE) < 250f,
     )
 
-    when (signalsView) {
+    signalStates.SaveableStateProvider(signalsView.name + (selectedId ?: "")) {
+        when (signalsView) {
         SignalsView.CARD -> FindView(
             spot = spot,
             address = address,
@@ -715,11 +719,9 @@ fun FindScreenV2(
                             SignalRepository.remove(junction.id)
                             signalsView = SignalsView.LIST
                         },
-                        onRecorded = { segments ->
-                            segments.forEach { s ->
-                                SignalRepository.addRecordedSegment(junction.id, detailSide,
-                                    s.color, s.startMs, s.durationMs)
-                            }
+                        onRecorded = { side, s ->
+                            SignalRepository.addRecordedSegment(junction.id, side,
+                                s.color, s.startMs, s.durationMs)
                         },
                         onGreenTap = {
                             SignalRepository.addGreenTap(junction.id, detailSide)
@@ -733,6 +735,7 @@ fun FindScreenV2(
                     )
                 }
             }
+        }
         }
     }
 }

@@ -244,13 +244,14 @@ internal fun SignalDetailsContent(
     onBack: () -> Unit,
     onRename: (String) -> Unit,
     onDelete: () -> Unit,
-    onRecorded: (List<RecordedSegment>) -> Unit,
+    onRecorded: (Side, RecordedSegment) -> Unit,
     onGreenTap: () -> Unit,
     onFreeLeft: (Boolean) -> Unit,
     onClearSamples: () -> Unit,
 ) {
     var showRename by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf(junction.name) }
+    val clipboard = LocalClipboardManager.current
     val counts = Side.values().map { s -> samples.count { it.side == s } }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -330,17 +331,26 @@ internal fun SignalDetailsContent(
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
-        SignalRecorder(onRecorded)
+        SignalRecorder(side, onRecorded)
         Spacer(Modifier.height(10.dp))
         SecondaryButton("Green now - tap when it turns green", onGreenTap,
             Modifier.fillMaxWidth())
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
-        Label("RECENT SAMPLES")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Label("RECENT SAMPLES")
+            Spacer(Modifier.weight(1f))
+            if (samples.isNotEmpty()) {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(exportSamples(samples)))
+                }) { Text("Copy all") }
+            }
+        }
         Spacer(Modifier.height(8.dp))
         if (samples.isEmpty()) {
-            Text("Nothing yet - stop at this signal while riding.",
+            Text("Nothing yet. Auto samples need the cluster connected while you " +
+                "stop here; or record with the buttons above.",
                 fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
         }
         val fmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
@@ -386,21 +396,34 @@ private fun signalName(color: SignalColor): String = when (color) {
     SignalColor.RED -> "Red"
 }
 
+/** One sample per line: time, side, colour, source, wait s, duration s. */
+private fun exportSamples(samples: List<SignalSample>): String {
+    val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+    return samples.joinToString("\n") { s ->
+        listOf(
+            fmt.format(Date(s.atMs)), s.side.name, s.color.name, s.source.name,
+            s.waitMs / 1000L, s.durationMs / 1000L,
+        ).joinToString(",")
+    }
+}
+
 /** One timed colour segment from the recorder. */
 data class RecordedSegment(val color: SignalColor, val startMs: Long, val durationMs: Long)
 
+/** A running colour count on one side. */
+private data class SideRec(val color: SignalColor, val startMs: Long)
+
 /**
- * Cycle recorder: tap the colour showing now to start, tap each change and
- * the seconds are counted for you. Stop saves every segment as a manual
- * sample for the selected side.
+ * Cycle recorder with one independent count per side: switching the side chip
+ * never stops another side's timer, and every segment is saved under the side
+ * it was recorded on. Tap the colour showing now; tapping another colour
+ * closes the previous segment and starts the next.
  */
 @Composable
-private fun SignalRecorder(onRecorded: (List<RecordedSegment>) -> Unit) {
-    var recording by remember { mutableStateOf(false) }
-    var active by remember { mutableStateOf<SignalColor?>(null) }
-    var segStart by remember { mutableLongStateOf(0L) }
-    var done by remember { mutableStateOf<List<RecordedSegment>>(emptyList()) }
+private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Unit) {
+    var recs by remember { mutableStateOf<Map<Side, SideRec>>(emptyMap()) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val recording = recs.isNotEmpty()
     LaunchedEffect(recording) {
         while (recording) {
             now = System.currentTimeMillis()
@@ -408,49 +431,44 @@ private fun SignalRecorder(onRecorded: (List<RecordedSegment>) -> Unit) {
         }
     }
 
+    fun emit(s: Side, rec: SideRec, endMs: Long) {
+        val segment = RecordedSegment(rec.color, rec.startMs, endMs - rec.startMs)
+        if (segment.durationMs >= 1_000L) onRecorded(s, segment)
+    }
+
     fun tap(color: SignalColor) {
         val t = System.currentTimeMillis()
-        if (!recording) {
-            recording = true
-            active = color
-            segStart = t
-            done = emptyList()
-            return
-        }
-        val current = active ?: return
-        if (color == current) return
-        done = done + RecordedSegment(current, segStart, t - segStart)
-        active = color
-        segStart = t
+        val prev = recs[side]
+        if (prev?.color == color) return
+        if (prev != null) emit(side, prev, t)
+        recs = recs + (side to SideRec(color, t))
     }
 
-    fun stop() {
+    fun stopAll() {
         val t = System.currentTimeMillis()
-        active?.let { done = done + RecordedSegment(it, segStart, t - segStart) }
-        recording = false
-        active = null
-        if (done.isNotEmpty()) onRecorded(done)
-        done = emptyList()
+        recs.forEach { (s, rec) -> emit(s, rec, t) }
+        recs = emptyMap()
     }
 
+    val active = recs[side]
     Row(verticalAlignment = Alignment.CenterVertically) {
         Label("RECORD CYCLE")
         Spacer(Modifier.weight(1f))
-        if (recording) {
-            Text("${(now - segStart) / 1000}s", fontSize = 16.sp,
+        active?.let {
+            Text("${side.arrow} ${(now - it.startMs) / 1000}s", fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold, color = JupiterColors.OnSurface)
         }
     }
     Spacer(Modifier.height(6.dp))
     Text(
-        if (!recording) "Tap the colour showing now to start. Tap each change - Stop saves it."
-        else "Tap when the light changes.",
+        if (!recording) "Tap the colour showing now. Each side counts on its own."
+        else "Tap when the light changes. Other sides keep counting.",
         fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant,
     )
     Spacer(Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(SignalColor.RED, SignalColor.AMBER, SignalColor.GREEN).forEach { color ->
-            val isActive = recording && color == active
+            val isActive = active?.color == color
             Box(Modifier.weight(1f).height(52.dp)
                 .clip(RoundedCornerShape(JupiterMetrics.Chip))
                 .background(phaseColorOf(color).copy(alpha = if (isActive) 1f else 0.35f))
@@ -464,15 +482,14 @@ private fun SignalRecorder(onRecorded: (List<RecordedSegment>) -> Unit) {
             }
         }
     }
-    if (done.isNotEmpty()) {
-        Spacer(Modifier.height(8.dp))
-        Text(done.joinToString("  \u00b7  ") {
-            "${signalName(it.color)} ${it.durationMs / 1000}s"
-        }, fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
-    }
     if (recording) {
         Spacer(Modifier.height(8.dp))
-        SecondaryButton("Stop", ::stop, Modifier.fillMaxWidth())
+        recs.forEach { (s, rec) ->
+            Text("${s.arrow} ${signalName(rec.color)} - ${(now - rec.startMs) / 1000}s",
+                fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+        }
+        Spacer(Modifier.height(8.dp))
+        SecondaryButton("Stop all", ::stopAll, Modifier.fillMaxWidth())
     }
 }
 

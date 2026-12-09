@@ -761,6 +761,8 @@ class ClusterService : Service() {
     /** Signal learning cloud sync: pull once per session, push only on change. */
     private var signalRestored = false
     private var lastSignalUploadVersion = -1L
+    /** True once the account app-state has been pulled this process. */
+    @Volatile private var accountStateRestored = false
     /** Repeated Sync taps inside this window reuse the pass already starting. */
     private var lastManualSyncMs = 0L
     /** Single-flight odometer backup so a burst of frames cannot queue uploads. */
@@ -881,6 +883,10 @@ class ClusterService : Service() {
     private var lastThemeSignalText = ""
     private var lastThemeSignalWriteAt = 0L
     private var themeSignalJunctionId = ""
+    // Rider-photo transfer bookkeeping: the init is re-sent after an update
+    // (the cluster can drop the stored photo) but never while one is running.
+    @Volatile private var photoInitAtMs = 0L
+    @Volatile private var lastPhotoRequestMs = 0L
     // BLE callbacks are delivered on the main looper. Keep GPS callbacks on a
     // separate thread so a burst of fixes cannot delay them.
     private var gpsThread: HandlerThread? = null
@@ -2480,6 +2486,9 @@ class ClusterService : Service() {
     /** Adopt account state (greeting and daily cold-start) from `jc_app_state`. */
     private suspend fun restoreAccountStateFromCloud(token: String) {
         val state = SupabaseClient.downloadAppState(token) ?: return
+        // The cloud copy is in hand: event-driven uploads may run again
+        // without overwriting it with fresh local defaults.
+        accountStateRestored = true
         val cloudName = state.optString("rider_name", "").trim()
         if (cloudName.isNotEmpty() && ClusterRepository.riderName.value.trim() == "Rider") {
             ClusterRepository.setRiderName(cloudName)
@@ -2492,15 +2501,18 @@ class ClusterService : Service() {
         // the marker and the warm-up baseline before the next telemetry frame.
         if (state.has("warmup_last_run_ms")) {
             val ms = state.optLong("warmup_last_run_ms", 0L)
-            if (ms > 0L) {
+            // Never move the baseline backwards: adopting a stale cloud copy
+            // would make today look cold again right after an update.
+            if (ms > RideStore.warmupLastRunMs) {
                 RideStore.warmupLastRunMs = ms
                 coldStartTracker.setLastRunMs(ms)
             }
         }
         // Cold-start completion day travels too: after a reinstall/update on
-        // the same day the tracker must not restart the sequence.
+        // the same day the tracker must not restart the sequence. Dates are
+        // yyyy-MM-dd, so the newer one is simply the greater string.
         val completedDay = state.optString("warmup_completed_day", "")
-        if (completedDay.isNotBlank()) {
+        if (completedDay.isNotBlank() && completedDay > RideStore.warmupCompletedDay) {
             RideStore.warmupCompletedDay = completedDay
             coldStartTracker.setCompletedDay(completedDay)
         }
@@ -2578,6 +2590,7 @@ class ClusterService : Service() {
         RideStore.adoptCloudLastValues(
             distanceToEmptyKm = state.optInt("range_km", 0),
             averageFuelEconomy = state.optInt("economy_kmpl", 0),
+            fuelBars = state.optInt("fuel_bars", 0),
         )
     }
 
@@ -3011,15 +3024,30 @@ class ClusterService : Service() {
         // on every connect/ignition kept restarting it from frame 0.
         if (ClusterImageTransfer.hasImage && photoPending()) {
             FrameLog.note("PHOTO init ${ClusterImageTransfer.frameCount} frames")
+            photoInitAtMs = System.currentTimeMillis()
             write(ClusterImageTransfer.initFrame())
         }
     }
 
     private val photoPrefs by lazy { getSharedPreferences("jupiter_photo", MODE_PRIVATE) }
 
-    /** True while the cached photo has not been committed on the cluster. */
-    private fun photoPending(): Boolean =
-        photoPrefs.getString(KEY_PHOTO_SENT, null) != ClusterImageTransfer.contentKey
+    /**
+     * True while the cached photo has not been committed on the cluster.
+     * Re-announced once after an app update (the cluster can drop it), but
+     * never while a transfer is already running - a second init restarts it
+     * from frame 0, which is exactly what the frame log showed.
+     */
+    private fun photoPending(): Boolean {
+        val sent = photoPrefs.getString(KEY_PHOTO_SENT, null)
+        if (sent == null) return true
+        val sentVersion = photoPrefs.getInt(KEY_PHOTO_SENT_VERSION, 0)
+        val upToDate = sent == ClusterImageTransfer.contentKey &&
+            sentVersion == com.jupiterconnect.BuildConfig.VERSION_CODE
+        if (upToDate) return false
+        // A transfer announced or requested moments ago is in progress.
+        val now = System.currentTimeMillis()
+        return now - maxOf(photoInitAtMs, lastPhotoRequestMs) >= 20_000L
+    }
 
     @Volatile private var photoMismatchLogged = false
 
@@ -3029,6 +3057,7 @@ class ClusterService : Service() {
      * can never overtake its last chunk.
      */
     private fun servePhotoRequest(raw: ByteArray) {
+        lastPhotoRequestMs = System.currentTimeMillis()
         val replies = ClusterImageTransfer.onRequest(raw)
         if (replies.isEmpty()) {
             // A request for another picNo (or an empty transfer) is dropped -
@@ -3048,7 +3077,9 @@ class ClusterService : Service() {
             // accepted - remember the image so it is not re-sent on connect.
             if (ok && replies.size > 1) {
                 photoPrefs.edit()
-                    .putString(KEY_PHOTO_SENT, ClusterImageTransfer.contentKey).apply()
+                    .putString(KEY_PHOTO_SENT, ClusterImageTransfer.contentKey)
+                    .putInt(KEY_PHOTO_SENT_VERSION, com.jupiterconnect.BuildConfig.VERSION_CODE)
+                    .apply()
                 FrameLog.note("PHOTO complete ${ClusterImageTransfer.frameCount} frames")
             }
         }
@@ -3674,6 +3705,14 @@ class ClusterService : Service() {
         scope.launch {
             val token = SupabaseClient.currentToken()
             if (!token.isNullOrBlank()) {
+                // A fresh process must not push local defaults (cold-start
+                // markers, greeting, settings) over the cloud copy before it
+                // has restored it - that made every update look cold again.
+                // The sync loop restores first, then uploads.
+                if (!accountStateRestored) {
+                    FrameLog.note("APP STATE BACKUP held - cloud restore first")
+                    return@launch
+                }
                 val err = SupabaseClient.uploadAppState(buildAppStateJsonSafe(), token)
                 FrameLog.note(
                     if (err == null) "APP STATE BACKUP sent"
@@ -4645,15 +4684,20 @@ class ClusterService : Service() {
         if (lastWriteAtMs > 0L && since < 25L) delay(25L - since)
         FrameLog.record("TX", bytes)
         FrameCatalog.observe(bytes, rx = false)
+        val isPhotoChunk = bytes.size > 2 &&
+            (bytes[0].toInt() and 0xFF) == 0x5A && (bytes[1].toInt() and 0xFF) == 0x55
         // Stock write type for every frame: no response, as TVS Connect does.
         // A frame longer than one ATT packet (photo chunks are 179 bytes) has
         // no no-response path - the stack refuses it - so it uses a
         // with-response long write, which the stack fragments properly.
         val writeType =
-            if (bytes.size <= negotiatedMtu - 3) {
-                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-            } else {
+            if (isPhotoChunk || bytes.size > negotiatedMtu - 3) {
+                // The cluster only asks for the next photo chunk after the
+                // previous one is acknowledged, so chunks always need the
+                // with-response write even at a large MTU.
                 BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            } else {
+                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
             }
         fun attempt(): Boolean = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -4875,6 +4919,8 @@ class ClusterService : Service() {
         private const val KEY_USER_DISCONNECTED = "user_disconnected"
         /** Content key of the rider photo already committed on the cluster. */
         private const val KEY_PHOTO_SENT = "photo_sent_key"
+        /** App version that committed the photo; a new build re-announces once. */
+        private const val KEY_PHOTO_SENT_VERSION = "photo_sent_version"
         /** TVS Connect lists the Jupiter cluster as `TVS BT...` / `TVSBT...`.
          * `TVSHD...` is kept too because older firmware advertised that name. */
         private val CLUSTER_NAME_RE = Regex("""\bTVS\s*(BT|HD)""", RegexOption.IGNORE_CASE)
