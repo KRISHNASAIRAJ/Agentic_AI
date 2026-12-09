@@ -33,13 +33,18 @@ object ClusterImageTransfer {
     private var picNo: Int = PIC_PROFILE
 
     val hasImage: Boolean get() = chunks.isNotEmpty()
+    val frameCount: Int get() = chunks.size
+    /** Stable identity of the cached image; the upload is skipped while it matches. */
+    @Volatile private var key: String = ""
+    val contentKey: String get() = key
 
-    fun clear() { chunks = emptyList() }
+    fun clear() { chunks = emptyList(); key = "" }
 
     /** Cache raw JPEG bytes and split them into 173-byte wire chunks. */
     fun loadBytes(bytes: ByteArray): Boolean {
         if (bytes.isEmpty()) return false
         chunks = bytes.asList().chunked(CHUNK).map { it.toByteArray() }
+        key = "${bytes.size}:${bytes.contentHashCode()}"
         picNo = PIC_PROFILE
         return true
     }
@@ -100,13 +105,26 @@ object ClusterImageTransfer {
         return b
     }
 
-    /** Handle an inbound 0x5A 54 request; returns a chunk frame to write. */
-    fun onRequest(raw: ByteArray): ByteArray? {
-        if (raw.size < 7 || (raw[1].toInt() and 0xFF) != 0x54) return null
+    /**
+     * Frames to write for an inbound 0x5A 54 request: the requested chunk and,
+     * once the last chunk has gone out, the state=3 completion frame. Without
+     * that completion frame the cluster has all the bytes but never commits
+     * the image, so the rider photo never appears - the genuine app sends it
+     * (BLEImageTransferUtils:320-366).
+     */
+    fun onRequest(raw: ByteArray): List<ByteArray> {
+        if (raw.size < 7 || (raw[1].toInt() and 0xFF) != 0x54) return emptyList()
         val requestedPic = raw[2].toInt() and 0xFF
-        if (requestedPic != picNo) return null
+        if (requestedPic != picNo) return emptyList()
         val frameNo = ((raw[5].toInt() and 0xFF) shl 8) or (raw[6].toInt() and 0xFF)
-        return chunkFrame(frameNo)
+        val chunk = chunkFrame(frameNo)
+        return when {
+            chunk != null && frameNo == chunks.lastIndex -> listOf(chunk, completedFrame())
+            chunk != null -> listOf(chunk)
+            // Asked past the end: every chunk is already with the cluster.
+            frameNo >= chunks.size && chunks.isNotEmpty() -> listOf(completedFrame())
+            else -> emptyList()
+        }
     }
 
     /** 0x5A 53 with state=3 marks the transfer complete. */

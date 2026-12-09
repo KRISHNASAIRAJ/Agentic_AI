@@ -686,9 +686,9 @@ fun HomeScreenV2(
                             }.format(java.util.Date(lastSeenMs))
                         } else null
                     }
-                    Box(Modifier.size(104.dp).align(Alignment.CenterHorizontally),
+                    Box(Modifier.size(120.dp).align(Alignment.CenterHorizontally),
                         contentAlignment = Alignment.Center) {
-                        Canvas(Modifier.size(104.dp)) {
+                        Canvas(Modifier.size(120.dp)) {
                             val stroke = 9.dp.toPx()
                             val inset = stroke / 2 + 3.dp.toPx()
                             val arc = Size(size.width - inset * 2, size.height - inset * 2)

@@ -738,6 +738,12 @@ class ClusterService : Service() {
     private var discoveryFailures = 0
     private var cccdRetryDone = false
     @Volatile private var lastWriteAtMs = 0L
+    /**
+     * ATT MTU the link settled on. Frames longer than mtu-3 (photo chunks,
+     * 179 bytes) cannot be written as no-response writes; they use a long
+     * write instead. Default 23 = one 20-byte frame until negotiated.
+     */
+    @Volatile private var negotiatedMtu = 23
     @Volatile private var lastAddress: String? = null
     private var keepaliveJob: Job? = null
     private var navJob: Job? = null
@@ -2940,7 +2946,52 @@ class ClusterService : Service() {
         repeat(3) { write(frame); delay(180L) }
         FrameLog.note("GREETING name='$name' id=0x52 ${hex(frame)}")
         FeatureVerification.unverifiable("Rider greeting", "name='$name' on 0x52", hex(frame))
-        if (ClusterImageTransfer.hasImage) write(ClusterImageTransfer.initFrame())
+        // The cluster keeps the committed photo across links, so only a new
+        // pick in the app (a new content key) starts a transfer. Re-announcing
+        // on every connect/ignition kept restarting it from frame 0.
+        if (ClusterImageTransfer.hasImage && photoPending()) {
+            FrameLog.note("PHOTO init ${ClusterImageTransfer.frameCount} frames")
+            write(ClusterImageTransfer.initFrame())
+        }
+    }
+
+    private val photoPrefs by lazy { getSharedPreferences("jupiter_photo", MODE_PRIVATE) }
+
+    /** True while the cached photo has not been committed on the cluster. */
+    private fun photoPending(): Boolean =
+        photoPrefs.getString(KEY_PHOTO_SENT, null) != ClusterImageTransfer.contentKey
+
+    @Volatile private var photoMismatchLogged = false
+
+    /**
+     * Answer a cluster 0x5A 54 photo-chunk request. The chunk and the final
+     * completion frame are written in order on one coroutine, so a completion
+     * can never overtake its last chunk.
+     */
+    private fun servePhotoRequest(raw: ByteArray) {
+        val replies = ClusterImageTransfer.onRequest(raw)
+        if (replies.isEmpty()) {
+            // A request for another picNo (or an empty transfer) is dropped -
+            // one log line so a rider log shows WHY the photo stalls.
+            if (!photoMismatchLogged) {
+                photoMismatchLogged = true
+                FrameLog.note(
+                    "PHOTO request ignored pic=${raw[2].toInt() and 0xFF} " +
+                        "(have ${ClusterImageTransfer.frameCount})")
+            }
+            return
+        }
+        scope.launch {
+            var ok = true
+            replies.forEach { if (!write(it)) ok = false }
+            // The cluster stores the photo itself once the state=3 frame is
+            // accepted - remember the image so it is not re-sent on connect.
+            if (ok && replies.size > 1) {
+                photoPrefs.edit()
+                    .putString(KEY_PHOTO_SENT, ClusterImageTransfer.contentKey).apply()
+                FrameLog.note("PHOTO complete ${ClusterImageTransfer.frameCount} frames")
+            }
+        }
     }
 
     /** Manual trigger so the voice flow can be tested without the bike. */
@@ -3198,6 +3249,7 @@ class ClusterService : Service() {
                     )
                     updateNotification()
                     writeChar = null
+                    negotiatedMtu = 23
                     discoveryStarted = false
                     keepaliveJob?.cancel()
                     keepaliveJob = null
@@ -3228,6 +3280,8 @@ class ClusterService : Service() {
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
             if (g !== gatt) return
             Log.i(TAG, "MTU=$mtu status=$status")
+            negotiatedMtu = mtu
+            FrameLog.note("MTU=$mtu status=$status")
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 FrameLog.note("MTU status=$status mtu=$mtu - discovering anyway")
             }
@@ -3326,9 +3380,7 @@ class ClusterService : Service() {
             FrameCatalog.observe(value, rx = true)
             lastFrameAtMs = System.currentTimeMillis()
             if (value.size > 6 && (value[1].toInt() and 0xFF) == 0x54) {
-                ClusterImageTransfer.onRequest(value)?.let { chunk ->
-                    scope.launch { write(chunk) }
-                }
+                servePhotoRequest(value)
             }
             decodeFrame(value, ClusterRepository.telemetry.value)?.let {
                 ClusterRepository.telemetry.value = it
@@ -3345,9 +3397,7 @@ class ClusterService : Service() {
             FrameCatalog.observe(v, rx = true)
             lastFrameAtMs = System.currentTimeMillis()
             if (v.size > 6 && (v[1].toInt() and 0xFF) == 0x54) {
-                ClusterImageTransfer.onRequest(v)?.let { chunk ->
-                    scope.launch { write(chunk) }
-                }
+                servePhotoRequest(v)
             }
             decodeFrame(v, ClusterRepository.telemetry.value)?.let {
                 ClusterRepository.telemetry.value = it
@@ -4420,7 +4470,15 @@ class ClusterService : Service() {
         FrameLog.record("TX", bytes)
         FrameCatalog.observe(bytes, rx = false)
         // Stock write type for every frame: no response, as TVS Connect does.
-        val writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        // A frame longer than one ATT packet (photo chunks are 179 bytes) has
+        // no no-response path - the stack refuses it - so it uses a
+        // with-response long write, which the stack fragments properly.
+        val writeType =
+            if (bytes.size <= negotiatedMtu - 3) {
+                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+            } else {
+                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+            }
         fun attempt(): Boolean = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 g.writeCharacteristic(ch, bytes, writeType) == BluetoothStatusCodes.SUCCESS
@@ -4639,6 +4697,8 @@ class ClusterService : Service() {
         private const val AUTO_RETRY_DELAY_MS = 10_000L
         private const val KEY_LINK_ADDRESS = "address"
         private const val KEY_USER_DISCONNECTED = "user_disconnected"
+        /** Content key of the rider photo already committed on the cluster. */
+        private const val KEY_PHOTO_SENT = "photo_sent_key"
         /** TVS Connect lists the Jupiter cluster as `TVS BT...` / `TVSBT...`.
          * `TVSHD...` is kept too because older firmware advertised that name. */
         private val CLUSTER_NAME_RE = Regex("""\bTVS\s*(BT|HD)""", RegexOption.IGNORE_CASE)

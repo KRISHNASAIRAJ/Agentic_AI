@@ -4,6 +4,7 @@ import com.jupiterconnect.profile.ClusterImageTransfer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ImageTransferTest {
@@ -50,10 +51,13 @@ class ImageTransferTest {
         request[0] = 0x5A; request[1] = 0x54; request[2] = 4
         request[5] = 0; request[6] = 1
         val response = ClusterImageTransfer.onRequest(request)
-        assertNotNull(response)
-        assertEquals(1, u(response!!, 3)) // frame No on the chunk
+        // Last chunk + the state=3 completion frame.
+        assertEquals(2, response.size)
+        assertEquals(1, u(response[0], 3)) // frame No on the chunk
+        assertEquals(0x53, u(response[1], 1))
+        assertEquals(3, u(response[1], 7))
         val wrongPic = request.copyOf(); wrongPic[2] = 5
-        assertNull(ClusterImageTransfer.onRequest(wrongPic))
+        assertTrue(ClusterImageTransfer.onRequest(wrongPic).isEmpty())
         ClusterImageTransfer.clear()
     }
 }

@@ -2,6 +2,7 @@ package com.jupiterconnect
 
 import com.jupiterconnect.nav.NavInstruction
 import com.jupiterconnect.nav.NavParsing
+import com.jupiterconnect.profile.ClusterImageTransfer
 import com.jupiterconnect.session.ColdStartTracker
 import com.jupiterconnect.session.FuelFill
 import com.jupiterconnect.session.RideAnalytics
@@ -369,6 +370,41 @@ class ProtocolTest {
         val plain = NavParsing.parse("At the roundabout", "", "", "")
         assertEquals(NavInstruction.ROUNDABOUT, plain.pictogram)
         assertEquals("At the roundabout", plain.maneuver)
+    }
+
+    @Test
+    fun photo_transfer_completes_after_the_last_chunk() {
+        // 400 bytes -> 173 + 173 + 54 = 3 wire chunks.
+        val bytes = ByteArray(400) { (it % 251).toByte() }
+        assertTrue(ClusterImageTransfer.loadBytes(bytes))
+        assertEquals(3, ClusterImageTransfer.frameCount)
+
+        fun request(frame: Int) = ByteArray(7).apply {
+            this[0] = 0x5A
+            this[1] = 0x54
+            this[2] = 4 // rider profile picNo
+            this[5] = (frame ushr 8).toByte()
+            this[6] = frame.toByte()
+        }
+
+        // Ordinary chunks are served alone.
+        val first = ClusterImageTransfer.onRequest(request(0))
+        assertEquals(1, first.size)
+        assertEquals(0x55, first[0][1].toInt() and 0xFF)
+
+        // The last chunk is followed by the state=3 completion frame - the
+        // cluster never shows the image without it.
+        val last = ClusterImageTransfer.onRequest(request(2))
+        assertEquals(2, last.size)
+        val done = last.last()
+        assertEquals(0x53, done[1].toInt() and 0xFF)
+        assertEquals(3, done[7].toInt())
+        assertEquals(3, ((done[5].toInt() and 0xFF) shl 8) or (done[6].toInt() and 0xFF))
+
+        // A repeated / past-the-end request still commits the transfer.
+        assertEquals(1, ClusterImageTransfer.onRequest(request(9)).size)
+        // Requests for another picture are ignored.
+        assertTrue(ClusterImageTransfer.onRequest(request(0).apply { this[2] = 5 }).isEmpty())
     }
 
     @Test
