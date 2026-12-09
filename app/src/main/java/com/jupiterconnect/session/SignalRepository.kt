@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Calendar
 import java.util.Locale
 
@@ -79,6 +81,10 @@ object SignalRepository {
     private val _lastDeleted = MutableStateFlow<Junction?>(null)
     val lastDeleted: StateFlow<Junction?> = _lastDeleted.asStateFlow()
     private val modelCache = HashMap<String, PhaseModel?>()
+
+    /** Bumped on every junction/sample change: the cloud upload skips unchanged data. */
+    @Volatile var version = 0L
+        private set
 
     /** The two junctions the rider sent coordinates for; imported once. */
     private val seeds = listOf(
@@ -302,6 +308,88 @@ object SignalRepository {
     private fun defaultName(lat: Double, lng: Double): String =
         "Signal ${"%.4f".format(Locale.US, lat)}, ${"%.4f".format(Locale.US, lng)}"
 
+    // ------------------------------------------------------------------ cloud
+
+    /** Whole signal database as one JSON document for the cloud backup. */
+    fun exportDocument(): JSONObject = JSONObject().apply {
+        val junctionArray = JSONArray()
+        _junctions.value.forEach {
+            junctionArray.put(JSONObject()
+                .put("id", it.id).put("name", it.name)
+                .put("lat", it.lat).put("lng", it.lng)
+                .put("seeded", it.seeded).put("created", it.createdAtMs)
+                .put("freeLeft", it.freeLeft))
+        }
+        put("junctions", junctionArray)
+        val sampleArray = JSONArray()
+        _samples.value.forEach {
+            sampleArray.put(JSONObject()
+                .put("j", it.junctionId).put("s", it.side.name)
+                .put("c", it.color.name).put("at", it.atMs)
+                .put("src", it.source.name).put("mv", it.movement.name)
+                .put("w", it.waitMs).put("d", it.durationMs))
+        }
+        put("samples", sampleArray)
+    }
+
+    /**
+     * Merge a cloud document into the local store: union only, never deletes,
+     * so a stale cloud copy cannot wipe newer local learning. Returns new rows.
+     */
+    @Synchronized
+    fun mergeDocument(o: JSONObject): Int {
+        var added = 0
+        val known = _junctions.value.map { it.id }.toMutableSet()
+        val junctionArray = o.optJSONArray("junctions") ?: JSONArray()
+        val newJunctions = mutableListOf<Junction>()
+        for (i in 0 until junctionArray.length()) {
+            val r = junctionArray.optJSONObject(i) ?: continue
+            val id = r.optString("id")
+            if (id.isBlank() || !known.add(id)) continue
+            newJunctions += Junction(id, r.optString("name"), r.optDouble("lat"),
+                r.optDouble("lng"), r.optBoolean("seeded"), r.optLong("created"),
+                r.optBoolean("freeLeft"))
+        }
+        if (newJunctions.isNotEmpty()) {
+            _junctions.value = _junctions.value + newJunctions
+            added += newJunctions.size
+        }
+        val seen = _samples.value.map { sampleKey(it) }.toHashSet()
+        val sampleArray = o.optJSONArray("samples") ?: JSONArray()
+        val newSamples = mutableListOf<SignalSample>()
+        for (i in 0 until sampleArray.length()) {
+            val r = sampleArray.optJSONObject(i) ?: continue
+            val junctionId = r.optString("j")
+            if (_junctions.value.none { it.id == junctionId }) continue
+            val s = SignalSample(
+                junctionId = junctionId,
+                side = runCatching { Side.valueOf(r.optString("s")) }.getOrDefault(Side.NORTH),
+                color = runCatching { SignalColor.valueOf(r.optString("c")) }
+                    .getOrDefault(SignalColor.RED),
+                atMs = r.optLong("at"),
+                source = runCatching { SampleSource.valueOf(r.optString("src")) }
+                    .getOrDefault(SampleSource.AUTO_STOP),
+                movement = runCatching { Movement.valueOf(r.optString("mv")) }
+                    .getOrDefault(Movement.UNKNOWN),
+                waitMs = r.optLong("w"),
+                durationMs = r.optLong("d"),
+            )
+            if (seen.add(sampleKey(s))) newSamples += s
+        }
+        if (newSamples.isNotEmpty()) {
+            _samples.value = (_samples.value + newSamples).takeLast(MAX_SAMPLES)
+            added += newSamples.size
+        }
+        if (added > 0) {
+            persistJunctions()
+            persistSamples()
+        }
+        return added
+    }
+
+    private fun sampleKey(s: SignalSample): String =
+        "${s.junctionId}|${s.atMs}|${s.side}|${s.color}|${s.source}"
+
     private fun junctionId(lat: Double, lng: Double): String =
         "%.4f,%.4f".format(Locale.US, lat, lng)
 
@@ -322,11 +410,13 @@ object SignalRepository {
     private fun persistJunctions(commit: Boolean = false) {
         val editor = prefs?.edit()?.putString(KEY_JUNCTIONS, encodeJunctions(_junctions.value))
         if (commit) editor?.commit() else editor?.apply()
+        version++
     }
 
     private fun persistSamples(commit: Boolean = false) {
         val editor = prefs?.edit()?.putString(KEY_SAMPLES, encodeSamples(_samples.value))
         if (commit) editor?.commit() else editor?.apply()
+        version++
     }
 
     private fun persistCandidates() {

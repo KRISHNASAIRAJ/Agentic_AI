@@ -758,6 +758,9 @@ class ClusterService : Service() {
     private var warmupNoticeJob: Job? = null
     private var speedAlertJob: Job? = null
     private var syncJob: Job? = null
+    /** Signal learning cloud sync: pull once per session, push only on change. */
+    private var signalRestored = false
+    private var lastSignalUploadVersion = -1L
     /** Repeated Sync taps inside this window reuse the pass already starting. */
     private var lastManualSyncMs = 0L
     /** Single-flight odometer backup so a burst of frames cannot queue uploads. */
@@ -2586,6 +2589,12 @@ class ClusterService : Service() {
         return RidePull(cloud.size, RideStore.restoreFromCloud(cloud))
     }
 
+    /** Merge the cloud signal document into the local store; null if unavailable. */
+    private suspend fun restoreSignalsFromCloud(token: String): Int? {
+        val doc = SupabaseClient.downloadSignalData(token) ?: return null
+        return SignalRepository.mergeDocument(doc)
+    }
+
     /**
      * Push every unsynced ride to `jc_rides`. Called both from the slow sync
      * loop and the instant a ride ends, so an APK update or a process kill
@@ -3745,6 +3754,24 @@ class ClusterService : Service() {
                             syncFailed = true
                             FrameLog.note("APP STATE SYNC failed: $appStateError")
                         }
+                        // Signals: restore once per session, upload only when the
+                        // local store changed. A missing table (migration 0003 not
+                        // applied) just logs - it never fails the whole sync.
+                        if (!signalRestored) {
+                            signalRestored = true
+                            val restored = restoreSignalsFromCloud(token)
+                            FrameLog.note("SIGNAL SYNC restore " +
+                                (restored?.let { "$it new rows" } ?: "skipped"))
+                        }
+                        if (SignalRepository.version != lastSignalUploadVersion) {
+                            val signalError = SupabaseClient.uploadSignalData(
+                                SignalRepository.exportDocument(), token)
+                            if (signalError == null) {
+                                lastSignalUploadVersion = SignalRepository.version
+                            } else {
+                                FrameLog.note("SIGNAL SYNC upload failed: $signalError")
+                            }
+                        }
                         val syncOk = appStateError == null && !syncFailed
                         ClusterRepository.setSyncStatus(
                             if (syncOk) {
@@ -4037,7 +4064,6 @@ class ClusterService : Service() {
         val junction = SignalRepository.nearest(fix.first, fix.second, 250.0) ?: return null
         val model = SignalRepository.modelFor(junction.id, Side.of(lastBearingDeg), nowMs)
             ?: return null
-        if (model.confidence < 0.5f) return null
         val p = model.predict(nowMs)
         val text = when (p.phase) {
             Phase.RED -> "GREEN IN ${p.secondsLeft}s"

@@ -187,7 +187,7 @@ private val MANUAL_PARTS: List<ManualPart> = listOf(
                     "Signals below: junctions are learned automatically from repeated stops while riding - no setup. The card shows the nearest junction, its per-side sample coverage (arrows), the learned green/amber/red timings and a live countdown when you are close.",
                     "Details: switch sides, mark a free left, or add a timing by hand (colour + how long it lasts). Junctions lists everything learned, with import/export.",
                 ),
-                note("The map needs internet for tiles; the saved coordinates and distance work offline. Signal learning stays on the phone."),
+                note("The map needs internet for tiles; the saved coordinates and distance work offline. Signal learning stays on the phone and is backed up to your account when signed in."),
             ),
             section(
                 "More", "Devices and settings",

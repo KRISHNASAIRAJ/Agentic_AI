@@ -384,6 +384,36 @@ object SupabaseClient {
         row.optJSONObject("details") ?: row
     }
 
+    /**
+     * Upsert the signal document (junctions + learned samples). Same shape as
+     * [uploadAppState]; needs the `jc_signal_data` table (migration 0003).
+     */
+    suspend fun uploadSignalData(details: JSONObject, token: String): String? =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+            val uid = prefs()?.getString(KEY_USER, null)?.takeIf { it.isNotBlank() }
+            if (uid != null) body.put("user_id", uid)
+            body.put("details", details)
+            body.put("updated_at", java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC)
+                .format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME))
+            val response = request(
+                "$URL_BASE/rest/v1/jc_signal_data?on_conflict=user_id", "POST", body,
+                authenticated = true, token = token,
+                prefer = "return=minimal,resolution=merge-duplicates",
+            )
+            if (response == null || response.has("error")) {
+                lastError?.let { "Signal upload failed: $it" } ?: "Signal upload failed"
+            } else null
+        }
+
+    /** Read the signal document back; null when offline or not created yet. */
+    suspend fun downloadSignalData(token: String): JSONObject? = withContext(Dispatchers.IO) {
+        val rows = getTable("jc_signal_data", "select=*&limit=1", token)
+            ?: return@withContext null
+        val row = rows.optJSONObject(0) ?: return@withContext null
+        row.optJSONObject("details") ?: row
+    }
+
     /** PostgREST accepts a JSON array for a batched upsert. */
     private fun requestArray(urlString: String, array: JSONArray, token: String): JSONObject? {
         var conn: HttpURLConnection? = null

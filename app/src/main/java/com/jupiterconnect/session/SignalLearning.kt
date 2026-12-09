@@ -190,8 +190,8 @@ object PhaseEstimator {
     const val AMBER_SEC = 3
     private const val MIN_CYCLE = 20
     private const val MAX_CYCLE = 240
-    private const val MIN_ANCHORS = 4
-    private const val MIN_CONCENTRATION = 0.6f
+    private const val MIN_ANCHORS = 3
+    private const val MIN_CONCENTRATION = 0.5f
 
     fun estimate(samples: List<TimingSample>): PhaseModel? {
         val greenStarts = samples.mapNotNull { greenAnchorMs(it) }
