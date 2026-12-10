@@ -387,35 +387,24 @@ private fun ColdStartCardV2() {
 
     val targetProgress = if (engineOff || noData) 0f
         else state.progress.coerceIn(0, 100) / 100f
-    // Continuous fill, not 3%-per-degree steps: the cluster reports whole
-    // degrees, so real progress jumps by 100/span at a time, and a short
-    // tween finishes and freezes until the next degree. Spread each move
-    // over the time the next degree is expected to take (measured warm-up
-    // slope, conservative default until enough samples exist) so the bar
-    // creeps without stopping - and never shows more than the real value.
+    // Short, honest tween: the cluster reports whole degrees, so progress
+    // arrives in ~3% steps. 650 ms smooths each step. (The old code stretched
+    // the tween over a predicted "time until the next degree", which made the
+    // bar crawl at 1% while the engine was already 6°C warmer than start.)
     val progressAnim = remember { Animatable(targetProgress) }
     LaunchedEffect(targetProgress) {
-        val spanC = (state.targetC - state.startTemp).coerceAtLeast(1)
-        val slope = state.slopeCPerMin
         // Idle-stop cuts the engine at signals: hold the bar there instead of
-        // emptying a warm engine's progress back to zero on every red light.
-        if (reduceMotion || engineOff || noData) return@LaunchedEffect
-        if (state.phase == WarmupPhase.READY ||
-            targetProgress <= progressAnim.value
-        ) {
+        // emptying a warm engine's progress on every red light. Same when the
+        // cluster has no temperature data.
+        if (engineOff || noData) return@LaunchedEffect
+        if (reduceMotion || targetProgress <= progressAnim.value) {
             progressAnim.snapTo(targetProgress)
-            return@LaunchedEffect
+        } else {
+            progressAnim.animateTo(
+                targetProgress,
+                tween(650, easing = FastOutSlowInEasing),
+            )
         }
-        // Seconds per degree: from the measured slope when known, else a
-        // middle-of-the-road guess so the very first degree still glides.
-        // Deliberately paced 25% slower than measured: arriving a little late
-        // is invisible, arriving early freezes the bar until the next degree.
-        val secPerDegree =
-            if (slope > 0.05) (60.0 / slope).coerceIn(12.0, 150.0) * 1.25 else 40.0
-        val deltaDegrees = (targetProgress - progressAnim.value) * spanC
-        val durationMs = (deltaDegrees * secPerDegree * 1000.0)
-            .toInt().coerceIn(600, 180_000)
-        progressAnim.animateTo(targetProgress, tween(durationMs, easing = LinearEasing))
     }
     val progress = progressAnim.value
     val chevronTurn by animateFloatAsState(

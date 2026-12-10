@@ -354,6 +354,13 @@ class ProtocolTest {
         assertEquals(NavInstruction.ROUNDABOUT, second.pictogram)
         assertEquals("EXIT 2 - MG Road", second.maneuver)
 
+        // First and third exits get their own roundabout arrows instead of
+        // the straight one every roundabout used to show.
+        val first = NavParsing.parse("At the roundabout, take the 1st exit onto A St", "", "", "")
+        assertEquals(com.jupiterconnect.nav.Pictograms.ROUNDABOUT_SLIGHT_LEFT, first.pictogram)
+        val third = NavParsing.parse("At the roundabout, take the 3rd exit onto B St", "", "", "")
+        assertEquals(com.jupiterconnect.nav.Pictograms.ROUNDABOUT_RIGHT, third.pictogram)
+
         // Exit only in the text field, road name beside it.
         val inText = NavParsing.parse("Roundabout", "Take the 2nd exit onto Ring Rd", "", "")
         assertEquals("EXIT 2 - Ring Rd", inText.maneuver)

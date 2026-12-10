@@ -26,11 +26,26 @@ object Pictograms {
     const val HEAD_NORTHWEST = 57
     const val ROUNDABOUT = 68
 
+    // Roundabout arrows by exit (India drives on the left, so exits go
+    // clockwise): first exit is a left-ish turn, second straight, third
+    // right, fourth and beyond a U-turn back.
+    const val ROUNDABOUT_SLIGHT_LEFT = 65
+    const val ROUNDABOUT_RIGHT = 69
+    const val ROUNDABOUT_U_TURN = 71
+
+    /** Exit number (1-based, as Maps counts them) -> matching arrow. */
+    fun roundaboutForExit(exit: Int): Int = when (exit) {
+        1 -> ROUNDABOUT_SLIGHT_LEFT
+        2 -> ROUNDABOUT
+        3 -> ROUNDABOUT_RIGHT
+        else -> ROUNDABOUT_U_TURN
+    }
+
     /** Text -> pictogram. Order matters: specific rules before general. */
     private val rules: List<Pair<Regex, Int>> = listOf(
         Regex("u[- ]?turn|make a u", RegexOption.IGNORE_CASE) to U_TURN,
+        Regex("\\bfirst exit\\b", RegexOption.IGNORE_CASE) to ROUNDABOUT_SLIGHT_LEFT,
         Regex("\\broundabout\\b", RegexOption.IGNORE_CASE) to ROUNDABOUT,
-        Regex("\\bfirst exit\\b|\\bexit.*roundabout\\b", RegexOption.IGNORE_CASE) to 65,
         Regex("\\bsharp left\\b", RegexOption.IGNORE_CASE) to SHARP_LEFT,
         Regex("\\bslight left\\b|\\bkeep left\\b", RegexOption.IGNORE_CASE) to SLIGHT_LEFT,
         Regex("\\bsharp right\\b", RegexOption.IGNORE_CASE) to SHARP_RIGHT,

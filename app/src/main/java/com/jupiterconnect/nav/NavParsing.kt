@@ -414,7 +414,7 @@ object NavParsing {
         // reaches the rider. Restructure the line to lead with the exit so
         // the first window already says which exit to take.
         val exit = roundaboutExit(maneuverSource, title, text, bigText, subText)
-        val pictogram = if (exit > 0) Pictograms.ROUNDABOUT
+        val pictogram = if (exit > 0) Pictograms.roundaboutForExit(exit)
             else Pictograms.fromText(maneuverSource)
                 ?: Pictograms.fromText(title)
                 ?: Pictograms.fromText(all)
