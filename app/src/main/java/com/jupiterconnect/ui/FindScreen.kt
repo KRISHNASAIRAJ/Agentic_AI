@@ -752,6 +752,12 @@ fun FindScreenV2(
                         onClearSamples = {
                             SignalRepository.clearSamples(junction.id)
                         },
+                        onDeleteSample = {
+                            SignalRepository.removeSample(it)
+                        },
+                        onUndoSampleDelete = {
+                            SignalRepository.addSample(it)
+                        },
                     )
                 }
             }

@@ -1,5 +1,6 @@
 package com.jupiterconnect.session
 
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -195,7 +196,11 @@ object PhaseEstimator {
 
     fun estimate(samples: List<TimingSample>): PhaseModel? {
         val greenStarts = samples.mapNotNull { greenAnchorMs(it) }
-        if (greenStarts.size < MIN_ANCHORS) return null
+        // Too few green anchors for the rotation fit: fall back to a single
+        // completely recorded GREEN -> AMBER -> RED pass, when there is one.
+        // With 3+ anchors a scattered fit still means "adaptive signal" and
+        // stays hidden - the fallback must not paper over that.
+        if (greenStarts.size < MIN_ANCHORS) return estimateFromCycle(samples)
         val (cycle, concentration) = bestCycle(greenStarts)
         if (concentration < MIN_CONCENTRATION) return null
         val offset = circularMeanSec(greenStarts, cycle)
@@ -292,6 +297,57 @@ object PhaseEstimator {
         }
         val mean = atan2(sumSin, sumCos) / (2 * Math.PI) * cycle
         return ((mean % cycle + cycle) % cycle).toInt()
+    }
+
+    /** One completely recorded GREEN -> AMBER -> RED rotation. */
+    private data class CycleTriple(
+        val greenStartMs: Long,
+        val greenSec: Int,
+        val amberSec: Int,
+        val redSec: Int,
+    )
+
+    /**
+     * Learn the cycle from one recorded rotation instead of many green
+     * anchors: the rider tapped GREEN at onset, then AMBER, then RED, then
+     * GREEN again, which saves a GREEN_DURATION + AMBER_START + RED_DURATION
+     * chain whose timestamps must line up. The newest complete chain wins;
+     * confidence stays low until anchor fits take over. Null without a chain.
+     */
+    private fun estimateFromCycle(samples: List<TimingSample>): PhaseModel? {
+        val greens = samples.filter { it.kind == TimingSample.Kind.GREEN_DURATION }
+            .sortedBy { it.atMs }
+        val ambers = samples.filter { it.kind == TimingSample.Kind.AMBER_START }
+        val reds = samples.filter { it.kind == TimingSample.Kind.RED_DURATION }
+        val triples = mutableListOf<CycleTriple>()
+        for (g in greens) {
+            // The amber tap ends the green segment, so it lands on its end.
+            val a = ambers.firstOrNull {
+                abs(it.atMs - (g.atMs + g.durationMs)) <= 3_000L
+            } ?: continue
+            val r = reds.firstOrNull {
+                it.atMs - a.atMs in 2_000L..10_000L
+            } ?: continue
+            val greenSec = ((a.atMs - g.atMs) / 1000L).toInt()
+            val amberSec = ((r.atMs - a.atMs) / 1000L).toInt()
+            val redSec = (r.durationMs / 1000L).toInt()
+            val cycleSec = greenSec + amberSec + redSec
+            if (greenSec !in 5..150 || amberSec !in 2..10 ||
+                redSec !in 5..180 || cycleSec !in MIN_CYCLE..MAX_CYCLE
+            ) continue
+            triples += CycleTriple(g.atMs, greenSec, amberSec, redSec)
+        }
+        val t = triples.lastOrNull() ?: return null
+        val cycleSec = t.greenSec + t.amberSec + t.redSec
+        return PhaseModel(
+            cycleSec = cycleSec,
+            greenSec = t.greenSec,
+            amberSec = t.amberSec,
+            redSec = t.redSec,
+            greenStartSec = ((t.greenStartMs / 1000L) % cycleSec).toInt(),
+            confidence = if (triples.size >= 2) 0.55f else 0.4f,
+            samples = samples.size,
+        )
     }
 }
 

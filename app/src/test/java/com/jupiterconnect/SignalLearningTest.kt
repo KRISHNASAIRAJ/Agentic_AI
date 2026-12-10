@@ -3,12 +3,16 @@ package com.jupiterconnect
 import com.jupiterconnect.session.JunctionClusterer
 import com.jupiterconnect.session.Phase
 import com.jupiterconnect.session.PhaseEstimator
+import com.jupiterconnect.session.SampleSource
 import com.jupiterconnect.session.Side
+import com.jupiterconnect.session.SignalColor
 import com.jupiterconnect.session.SignalFix
+import com.jupiterconnect.session.SignalSample
 import com.jupiterconnect.session.StopEvent
 import com.jupiterconnect.session.StopTracker
 import com.jupiterconnect.session.TimingSample
 import com.jupiterconnect.session.distanceM
+import com.jupiterconnect.session.removeFirstSample
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -148,5 +152,54 @@ class SignalLearningTest {
         var list = JunctionClusterer.add(emptyList(), stop(17.4140, 0L))
         list = JunctionClusterer.add(list, stop(17.5000, 60_000L))
         assertEquals(2, list.size)
+    }
+
+    @Test
+    fun estimator_learns_cycle_from_one_recorded_rotation() {
+        // One GREEN -> AMBER -> RED pass: 25 s green, 3 s amber, 32 s red.
+        val onePass = listOf(
+            TimingSample(10_000L, TimingSample.Kind.GREEN_DURATION, durationMs = 25_000L),
+            TimingSample(35_000L, TimingSample.Kind.AMBER_START),
+            TimingSample(38_000L, TimingSample.Kind.RED_DURATION, durationMs = 32_000L),
+        )
+        val model = PhaseEstimator.estimate(onePass)
+        assertNotNull(model)
+        assertEquals(60, model!!.cycleSec)
+        assertEquals(25, model.greenSec)
+        assertEquals(3, model.amberSec)
+        assertEquals(32, model.redSec)
+        assertEquals(10, model.greenStartSec)
+        assertTrue(model.confidence < 0.5f)
+        val soon = model.predict(15_000L)
+        assertEquals(Phase.GREEN, soon.phase)
+        assertEquals(20, soon.secondsLeft)
+    }
+
+    @Test
+    fun estimator_rejects_a_broken_rotation_chain() {
+        // Amber tap lands long after the green segment ended: not one pass.
+        val broken = listOf(
+            TimingSample(10_000L, TimingSample.Kind.GREEN_DURATION, durationMs = 25_000L),
+            TimingSample(50_000L, TimingSample.Kind.AMBER_START),
+            TimingSample(53_000L, TimingSample.Kind.RED_DURATION, durationMs = 32_000L),
+        )
+        assertNull(PhaseEstimator.estimate(broken))
+    }
+
+    @Test
+    fun remove_first_sample_drops_only_the_matched_row() {
+        val bad = SignalSample("j1", Side.EAST, SignalColor.RED, 1_000L,
+            SampleSource.AUTO_STOP, waitMs = 11_000L)
+        val good = bad.copy(atMs = 61_000L, waitMs = 55_000L)
+        assertEquals(listOf(good), removeFirstSample(listOf(bad, good), bad))
+    }
+
+    @Test
+    fun remove_first_sample_keeps_duplicates_and_absent_rows() {
+        val dup = SignalSample("j1", Side.NORTH, SignalColor.GREEN, 5_000L,
+            SampleSource.MANUAL_TAP)
+        assertEquals(1, removeFirstSample(listOf(dup, dup), dup).size)
+        val absent = dup.copy(atMs = 9_000L)
+        assertEquals(listOf(dup), removeFirstSample(listOf(dup), absent))
     }
 }
