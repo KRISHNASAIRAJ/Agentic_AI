@@ -65,6 +65,7 @@ object SignalRepository {
     private const val KEY_RESEED = "reseed_v2"
     private const val KEY_DELETED = "deleted_junction"
     private const val KEY_DELETED_SAMPLES = "deleted_samples"
+    private const val KEY_SEEDED_SAMPLES = "seeded_samples_v1"
 
     /** Junction match radius for a stop, in metres. */
     const val MATCH_RADIUS_M = 80.0
@@ -108,6 +109,10 @@ object SignalRepository {
             // (which also dropped its samples): put the seeds back once.
             seeds.forEach { (name, lat, lng) -> addJunction(name, lat, lng, seeded = true) }
             p.edit().putBoolean(KEY_RESEED, true).apply()
+        }
+        if (!p.getBoolean(KEY_SEEDED_SAMPLES, false)) {
+            seedGtReddyTimings()
+            p.edit().putBoolean(KEY_SEEDED_SAMPLES, true).commit()
         }
     }
 
@@ -198,6 +203,40 @@ object SignalRepository {
         persistSamples(commit = true)
         return true
     }
+
+    /**
+     * GT Reddy Circle timings as dictated by the rider (2026-12-10), seeded
+     * once as SEEDED samples aligned to that day's recorded green onsets:
+     * small roads 27 s green / 110 s red, main roads 37 s green / 100 s red,
+     * amber 3 s (140 s cycle). Predictions run on these until the rider's
+     * own tapped anchors take over (see modelFor); every seeded row stays
+     * individually deletable like any other sample.
+     */
+    private fun seedGtReddyTimings() {
+        val junctionId = "17.4140,78.3330"
+        if (_junctions.value.none { it.id == junctionId }) return
+        val now = System.currentTimeMillis()
+        val specs = listOf(
+            // side, greenSec, redSec, observed green onset (epoch ms, IST)
+            SeedSpec(Side.EAST, 27, 110, 1796896644000L),
+            SeedSpec(Side.WEST, 27, 110, 1796896575000L),
+            SeedSpec(Side.SOUTH, 37, 100, 1796896533000L),
+            SeedSpec(Side.NORTH, 33, 104, 1796896606000L),
+        )
+        val seeded = specs.flatMap {
+            seededSamplesFor(junctionId, it.side, it.greenSec, it.redSec, it.refOnsetMs, now)
+        }
+        _samples.value = (_samples.value + seeded).takeLast(MAX_SAMPLES)
+        modelCache.clear()
+        persistSamples(commit = true)
+    }
+
+    private data class SeedSpec(
+        val side: Side,
+        val greenSec: Int,
+        val redSec: Int,
+        val refOnsetMs: Long,
+    )
 
     @Synchronized
     fun addSample(sample: SignalSample) {
@@ -295,9 +334,19 @@ object SignalRepository {
                 s.source == SampleSource.AUTO_STOP && s.color == SignalColor.RED &&
                 s.waitMs < 30_000L)
         }
-        if (all.isEmpty()) return null
+        // Dictated seed timings only stand in until the rider's own tapped
+        // anchors take over (3+ manual anchors on this side): after that the
+        // seeds must not drag the fit if the controller ever re-times.
+        val real = all.filter { it.source != SampleSource.SEEDED }
+        val realManual = real.count {
+            val t = it.toTiming()
+            t?.kind == TimingSample.Kind.GREEN_START ||
+                t?.kind == TimingSample.Kind.RED_DURATION
+        }
+        val pool = if (realManual >= 3) real else all
+        if (pool.isEmpty()) return null
         val bucket = timeBucket(atMs)
-        val bucketed = all.filter { timeBucket(it.atMs) == bucket }
+        val bucketed = pool.filter { timeBucket(it.atMs) == bucket }
         val chosen = if (bucketed.size >= 10) bucketed else all
         val key = "$junctionId|$side|${if (bucketed.size >= 10) bucket else -1}|${chosen.size}"
         return synchronized(modelCache) {
@@ -503,4 +552,31 @@ internal fun removeFirstSample(
     val i = list.indexOf(sample)
     if (i < 0) return list
     return list.toMutableList().also { it.removeAt(i) }
+}
+
+/**
+ * Dictated seed samples for one approach: the last four GREEN/RED segment
+ * pairs at or before [nowMs], chained on the observed phase [refOnsetMs].
+ * Green segments carry green+amber (3 s) like free-form tap recordings.
+ */
+internal fun seededSamplesFor(
+    junctionId: String,
+    side: Side,
+    greenSec: Int,
+    redSec: Int,
+    refOnsetMs: Long,
+    nowMs: Long,
+): List<SignalSample> {
+    val cycleMs = (greenSec + 3 + redSec) * 1000L
+    val greenSegMs = (greenSec + 3) * 1000L
+    val lastK = Math.floorDiv(nowMs - refOnsetMs, cycleMs)
+    val out = mutableListOf<SignalSample>()
+    for (k in lastK - 3..lastK) {
+        val onset = refOnsetMs + k * cycleMs
+        out += SignalSample(junctionId, side, SignalColor.GREEN, onset,
+            SampleSource.SEEDED, durationMs = greenSegMs)
+        out += SignalSample(junctionId, side, SignalColor.RED, onset + greenSegMs,
+            SampleSource.SEEDED, durationMs = redSec * 1000L)
+    }
+    return out
 }

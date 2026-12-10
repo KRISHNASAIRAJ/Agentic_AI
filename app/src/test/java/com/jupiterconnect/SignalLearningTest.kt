@@ -13,6 +13,7 @@ import com.jupiterconnect.session.StopTracker
 import com.jupiterconnect.session.TimingSample
 import com.jupiterconnect.session.distanceM
 import com.jupiterconnect.session.removeFirstSample
+import com.jupiterconnect.session.seededSamplesFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -201,5 +202,98 @@ class SignalLearningTest {
         assertEquals(1, removeFirstSample(listOf(dup, dup), dup).size)
         val absent = dup.copy(atMs = 9_000L)
         assertEquals(listOf(dup), removeFirstSample(listOf(dup), absent))
+    }
+
+    /** One 140 s pass: 28 s green segment (amber inside), 112 s red segment. */
+    private fun segPass(atSec: Long): List<TimingSample> = listOf(
+        TimingSample(atSec * 1000L, TimingSample.Kind.GREEN_DURATION, durationMs = 28_000L),
+        TimingSample((atSec + 28L) * 1000L, TimingSample.Kind.RED_DURATION,
+            durationMs = 112_000L),
+    )
+
+    @Test
+    fun segment_lengths_block_the_half_cycle_alias() {
+        // Anchors repeat every 140 s and alias neatly onto 70 s too; the
+        // recorded 28 s + 112 s segments rule the shorter period out, and
+        // the green estimate comes from the segments (28 - 3 amber), not
+        // from splitting the cycle in half.
+        val model = PhaseEstimator.estimate(segPass(0L) + segPass(140L) + segPass(280L))
+        assertNotNull(model)
+        assertEquals(140, model!!.cycleSec)
+        assertEquals(25, model.greenSec)
+        assertEquals(3, model.amberSec)
+        assertEquals(112, model.redSec)
+        assertEquals(0, model.greenStartSec)
+    }
+
+    @Test
+    fun manual_tap_anchors_win_over_auto_waits() {
+        // Same passes plus queue-creep stops whose move-off moments are not
+        // green onsets. The fit must follow the taps, offset untouched.
+        val creep = listOf(
+            TimingSample(10_000L, TimingSample.Kind.RED_WAIT, waitMs = 5_000L),
+            TimingSample(95_000L, TimingSample.Kind.RED_WAIT, waitMs = 5_000L),
+        )
+        val model = PhaseEstimator.estimate(segPass(0L) + segPass(140L) + segPass(280L) + creep)
+        assertNotNull(model)
+        assertEquals(140, model!!.cycleSec)
+        assertEquals(0, model.greenStartSec)
+    }
+
+    @Test
+    fun red_direct_pass_learns_cycle_without_amber_taps() {
+        // One GREEN -> RED pass (amber skipped), with the next green tap
+        // landing exactly on the red segment's end to validate the pass.
+        val samples = segPass(0L) +
+            TimingSample(140_000L, TimingSample.Kind.GREEN_DURATION, durationMs = 20_000L)
+        val model = PhaseEstimator.estimate(samples)
+        assertNotNull(model)
+        assertEquals(140, model!!.cycleSec)
+        assertEquals(25, model.greenSec)
+        assertEquals(112, model.redSec)
+        assertEquals(0, model.greenStartSec)
+        assertTrue(model.confidence < 0.5f)
+    }
+
+    @Test
+    fun scattered_auto_waits_fall_back_to_the_recorded_pass() {
+        // Creep stops scatter every auto anchor so no rotation fit is
+        // trustworthy, but one clean tapped pass still carries the cycle.
+        val creep = listOf(
+            TimingSample(0L, TimingSample.Kind.RED_WAIT, waitMs = 30_000L),
+            TimingSample(40_000L, TimingSample.Kind.RED_WAIT, waitMs = 20_000L),
+            TimingSample(90_000L, TimingSample.Kind.RED_WAIT, waitMs = 10_000L),
+            TimingSample(150_000L, TimingSample.Kind.RED_WAIT, waitMs = 25_000L),
+        )
+        val pass = listOf(
+            TimingSample(200_000L, TimingSample.Kind.GREEN_DURATION, durationMs = 23_000L),
+            TimingSample(223_000L, TimingSample.Kind.RED_DURATION, durationMs = 110_000L),
+            TimingSample(333_000L, TimingSample.Kind.GREEN_DURATION, durationMs = 5_000L),
+        )
+        val model = PhaseEstimator.estimate(creep + pass)
+        assertNotNull(model)
+        assertEquals(133, model!!.cycleSec)
+        assertEquals(20, model.greenSec)
+        assertEquals(110, model.redSec)
+    }
+
+    @Test
+    fun seeded_samples_reproduce_the_dictated_cycle() {
+        // GT Reddy small-road spec (27 s green / 110 s red, 140 s cycle)
+        // anchored to a real observed green onset.
+        val ref = 1796896644000L
+        val seeds = seededSamplesFor("17.4140,78.3330", Side.EAST, 27, 110, ref, ref + 500_000L)
+        assertEquals(8, seeds.size)
+        assertTrue(seeds.all { it.source == SampleSource.SEEDED })
+        val onsets = seeds.filter { it.color == SignalColor.GREEN }.map { it.atMs }
+        assertTrue(onsets.all { it <= ref + 500_000L })
+        assertTrue(onsets.all { (it - ref) % 140_000L == 0L })
+        val model = PhaseEstimator.estimate(seeds.mapNotNull { it.toTiming() })
+        assertNotNull(model)
+        assertEquals(140, model!!.cycleSec)
+        assertEquals(27, model.greenSec)
+        assertEquals(3, model.amberSec)
+        assertEquals(110, model.redSec)
+        assertEquals(((ref / 1000L) % 140L).toInt(), model.greenStartSec)
     }
 }
