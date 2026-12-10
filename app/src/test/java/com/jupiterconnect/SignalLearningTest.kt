@@ -1,10 +1,12 @@
 package com.jupiterconnect
 
+import com.jupiterconnect.session.Junction
 import com.jupiterconnect.session.JunctionClusterer
 import com.jupiterconnect.session.Phase
 import com.jupiterconnect.session.PhaseEstimator
 import com.jupiterconnect.session.SampleSource
 import com.jupiterconnect.session.Side
+import com.jupiterconnect.session.SideRecording
 import com.jupiterconnect.session.SignalColor
 import com.jupiterconnect.session.SignalFix
 import com.jupiterconnect.session.SignalSample
@@ -13,6 +15,7 @@ import com.jupiterconnect.session.StopTracker
 import com.jupiterconnect.session.TimingSample
 import com.jupiterconnect.session.distanceM
 import com.jupiterconnect.session.removeFirstSample
+import com.jupiterconnect.session.recorderTap
 import com.jupiterconnect.session.seededSamplesFor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -202,6 +205,63 @@ class SignalLearningTest {
         assertEquals(1, removeFirstSample(listOf(dup, dup), dup).size)
         val absent = dup.copy(atMs = 9_000L)
         assertEquals(listOf(dup), removeFirstSample(listOf(dup), absent))
+    }
+
+    @Test
+    fun three_way_junction_has_no_missing_approach() {
+        // TNGOS: arms run west/east/north - heading north into it is impossible.
+        val tngos = Junction("17.4270,78.3340", "TNGOS", 17.426957, 78.334019,
+            seeded = true, createdAtMs = 0L, missingSide = Side.NORTH)
+        assertEquals(listOf(Side.EAST, Side.SOUTH, Side.WEST), tngos.sides)
+        val fourWay = tngos.copy(missingSide = null)
+        assertEquals(Side.values().toList(), fourWay.sides)
+    }
+
+    @Test
+    fun green_tap_on_other_side_stops_the_existing_recording() {
+        // EAST still counting its red; GREEN tapped on NORTH closes EAST at
+        // the tap moment and leaves NORTH as the only running count.
+        val recs = mapOf(Side.EAST to SideRecording(SignalColor.RED, 10_000L))
+        val tap = recorderTap(recs, Side.NORTH, SignalColor.GREEN, 40_000L)
+        assertEquals(1, tap.closed.size)
+        assertEquals(Side.EAST, tap.closed[0].side)
+        assertEquals(SignalColor.RED, tap.closed[0].recording.color)
+        assertEquals(30_000L, tap.closed[0].endMs - tap.closed[0].recording.startMs)
+        assertEquals(mapOf(Side.NORTH to
+            SideRecording(SignalColor.GREEN, 40_000L)), tap.recordings)
+    }
+
+    @Test
+    fun green_tap_on_same_side_also_stops_other_sides() {
+        val recs = mapOf(
+            Side.EAST to SideRecording(SignalColor.RED, 0L),
+            Side.WEST to SideRecording(SignalColor.RED, 5_000L),
+        )
+        val tap = recorderTap(recs, Side.EAST, SignalColor.GREEN, 35_000L)
+        // EAST's own red closes, and WEST's running red is stopped too.
+        assertEquals(setOf(Side.EAST, Side.WEST), tap.closed.map { it.side }.toSet())
+        assertEquals(mapOf(Side.EAST to
+            SideRecording(SignalColor.GREEN, 35_000L)), tap.recordings)
+    }
+
+    @Test
+    fun non_green_tap_on_other_side_keeps_the_existing_recording() {
+        val recs = mapOf(Side.EAST to SideRecording(SignalColor.RED, 10_000L))
+        val tap = recorderTap(recs, Side.NORTH, SignalColor.RED, 40_000L)
+        assertTrue(tap.closed.isEmpty())
+        assertEquals(SideRecording(SignalColor.RED, 10_000L), tap.recordings[Side.EAST])
+        assertEquals(SideRecording(SignalColor.RED, 40_000L), tap.recordings[Side.NORTH])
+    }
+
+    @Test
+    fun repeating_the_showing_colour_changes_nothing() {
+        val recs = mapOf(
+            Side.EAST to SideRecording(SignalColor.GREEN, 10_000L),
+            Side.WEST to SideRecording(SignalColor.RED, 12_000L),
+        )
+        val tap = recorderTap(recs, Side.EAST, SignalColor.GREEN, 40_000L)
+        assertEquals(recs, tap.recordings)
+        assertTrue(tap.closed.isEmpty())
     }
 
     /** One 140 s pass: 28 s green segment (amber inside), 112 s red segment. */

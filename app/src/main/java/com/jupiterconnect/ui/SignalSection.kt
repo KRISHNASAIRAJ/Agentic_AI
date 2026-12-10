@@ -51,9 +51,11 @@ import com.jupiterconnect.session.PhaseModel
 import com.jupiterconnect.session.PhasePrediction
 import com.jupiterconnect.session.SampleSource
 import com.jupiterconnect.session.Side
+import com.jupiterconnect.session.SideRecording
 import com.jupiterconnect.session.SignalColor
 import com.jupiterconnect.session.SignalRepository
 import com.jupiterconnect.session.SignalSample
+import com.jupiterconnect.session.recorderTap
 import com.jupiterconnect.ui.theme.JupiterColors
 import com.jupiterconnect.ui.theme.JupiterMetrics
 import kotlinx.coroutines.delay
@@ -95,7 +97,6 @@ internal fun SignalsCard(
     ui: SignalsUi,
     onOpen: () -> Unit,
     onList: () -> Unit,
-    onGreenTap: () -> Unit,
 ) {
     RedCard(bar = true) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -153,9 +154,6 @@ internal fun SignalsCard(
                             fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                PrimaryButton("Green now - tap when it turns green", onGreenTap,
-                    Modifier.fillMaxWidth())
             }
             model != null -> {
                 Text("Green ${model.greenSec} s \u00b7 Amber ${model.amberSec} s \u00b7 Red ~${model.redSec} s",
@@ -211,9 +209,10 @@ internal fun SignalRing(prediction: PhasePrediction, model: PhaseModel, sizeDp: 
 }
 
 @Composable
-private fun SideChips(counts: List<Int>, selected: Side?, onSelect: (Side) -> Unit) {
+private fun SideChips(counts: List<Int>, selected: Side?, missingSide: Side?,
+    onSelect: (Side) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Side.values().forEach { side ->
+        Side.values().filter { it != missingSide }.forEach { side ->
             val selectedNow = side == selected
             Column(
                 Modifier.weight(1f).clip(RoundedCornerShape(JupiterMetrics.Chip))
@@ -247,7 +246,6 @@ internal fun SignalDetailsContent(
     onRename: (String) -> Unit,
     onDelete: () -> Unit,
     onRecorded: (Side, RecordedSegment) -> Unit,
-    onGreenTap: () -> Unit,
     onFreeLeft: (Boolean) -> Unit,
     onClearSamples: () -> Unit,
     onDeleteSample: (SignalSample) -> Unit,
@@ -257,6 +255,9 @@ internal fun SignalDetailsContent(
     var renameText by remember { mutableStateOf(junction.name) }
     val clipboard = LocalClipboardManager.current
     val counts = Side.values().map { s -> samples.count { it.side == s } }
+    // A 3-way junction has no approach for missingSide: never show, diagram
+    // or record it, even if the caller opened details on that side.
+    val shownSide = if (side == junction.missingSide) junction.sides.first() else side
     var deletedSample by remember(junction.id) { mutableStateOf<SignalSample?>(null) }
     var showAllSamples by remember(junction.id) { mutableStateOf(false) }
 
@@ -314,12 +315,23 @@ internal fun SignalDetailsContent(
     RedCard {
         Label("SIDES OF THE JUNCTION")
         Spacer(Modifier.height(8.dp))
-        SideChips(counts, side, onSide)
+        SideChips(counts, shownSide, junction.missingSide, onSide)
         Spacer(Modifier.height(8.dp))
-        ApproachDiagram(side)
+        ApproachDiagram(shownSide)
         Spacer(Modifier.height(6.dp))
         Text("Arrow = the direction you ride on approach. Each side learns separately.",
             fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
+        junction.missingSide?.let { ms ->
+            val from = when (ms) {
+                Side.NORTH -> "south"
+                Side.SOUTH -> "north"
+                Side.EAST -> "west"
+                Side.WEST -> "east"
+            }
+            Spacer(Modifier.height(2.dp))
+            Text("3-way junction - there is no approach from the $from.",
+                fontSize = 11.sp, color = JupiterColors.Accent)
+        }
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Free left here", fontSize = 13.sp, color = JupiterColors.OnSurface)
@@ -337,10 +349,7 @@ internal fun SignalDetailsContent(
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
-        SignalRecorder(side, onRecorded)
-        Spacer(Modifier.height(10.dp))
-        SecondaryButton("Green now - tap when it turns green", onGreenTap,
-            Modifier.fillMaxWidth())
+        SignalRecorder(shownSide, onRecorded)
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
@@ -450,14 +459,13 @@ private fun exportSamples(samples: List<SignalSample>): String {
 /** One timed colour segment from the recorder. */
 data class RecordedSegment(val color: SignalColor, val startMs: Long, val durationMs: Long)
 
-/** A running colour count on one side. */
-private data class SideRec(val color: SignalColor, val startMs: Long)
-
 /**
- * Cycle recorder with one independent count per side: switching the side chip
- * never stops another side's timer, and every segment is saved under the side
- * it was recorded on. Tap the colour showing now; tapping another colour
- * closes the previous segment and starts the next.
+ * Cycle recorder. Tapping GREEN on any side starts that side and stops
+ * (closes and saves) every other side's running segment: the rider records
+ * one direction at a time, so a green tapped elsewhere ends the existing
+ * count instead of letting it run on. Tapping RED/AMBER on another side
+ * leaves the other counts running. Tap the colour showing now; tapping
+ * another colour on the same side closes its previous segment.
  *
  * "Record one full cycle" guides a single GREEN -> AMBER -> RED -> GREEN
  * rotation on the selected side; those chained segments alone are enough
@@ -466,9 +474,10 @@ private data class SideRec(val color: SignalColor, val startMs: Long)
  */
 @Composable
 private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Unit) {
-    var recs by remember { mutableStateOf<Map<Side, SideRec>>(emptyMap()) }
+    var recs by remember { mutableStateOf<Map<Side, SideRecording>>(emptyMap()) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var cycleStep by remember { mutableStateOf<Int?>(null) }
+    var cycleSide by remember { mutableStateOf<Side?>(null) }
     var cycleGreenMs by remember { mutableLongStateOf(0L) }
     var cycleAmberMs by remember { mutableLongStateOf(0L) }
     var cycleRedMs by remember { mutableLongStateOf(0L) }
@@ -481,7 +490,7 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
         }
     }
 
-    fun emit(s: Side, rec: SideRec, endMs: Long) {
+    fun emit(s: Side, rec: SideRecording, endMs: Long) {
         val segment = RecordedSegment(rec.color, rec.startMs, endMs - rec.startMs)
         if (segment.durationMs >= 1_000L) onRecorded(s, segment)
     }
@@ -489,7 +498,14 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
     fun tap(color: SignalColor) {
         val t = System.currentTimeMillis()
         val step = cycleStep
-        if (step != null) {
+        if (step != null && side != cycleSide) {
+            // A guided pass belongs to the side it started on. GREEN tapped
+            // on another direction abandons it (and below stops that side's
+            // existing count); other colours there do not disturb it.
+            if (color != SignalColor.GREEN) return
+            cycleStep = null
+            cycleSide = null
+        } else if (step != null) {
             val expected = listOf(
                 SignalColor.GREEN, SignalColor.AMBER, SignalColor.RED, SignalColor.GREEN,
             )[step]
@@ -511,18 +527,21 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
                         "That pass did not form one clean cycle - try again"
                     }
                     cycleStep = null
+                    cycleSide = null
                 }
             }
             if (step < 3) cycleStep = step + 1
         }
-        val prev = recs[side]
-        if (prev?.color == color) return
-        if (prev != null) emit(side, prev, t)
-        recs = recs + (side to SideRec(color, t))
+        // recorderTap closes this side's previous segment and, for GREEN,
+        // every other side's running segment (saved via emit).
+        val result = recorderTap(recs, side, color, t)
+        result.closed.forEach { emit(it.side, it.recording, it.endMs) }
+        recs = result.recordings
     }
 
     fun stopAll() {
         cycleStep = null
+        cycleSide = null
         val t = System.currentTimeMillis()
         recs.forEach { (s, rec) -> emit(s, rec, t) }
         recs = emptyMap()
@@ -548,8 +567,8 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
     Text(
         when {
             stepNow != null -> cyclePrompts[stepNow]
-            !recording -> "Tap the colour showing now. Each side counts on its own."
-            else -> "Tap when the light changes. Other sides keep counting."
+            !recording -> "Tap the colour showing now. Green on a side stops the others."
+            else -> "Tap when the light changes. Green on another side stops the existing one."
         },
         fontSize = 12.sp,
         color = if (stepNow != null) JupiterColors.Accent
@@ -559,12 +578,16 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
         Spacer(Modifier.height(8.dp))
         SecondaryButton("Record one full cycle", {
             cycleResult = null
+            cycleSide = side
             cycleStep = 0
         }, Modifier.fillMaxWidth())
     }
     if (stepNow != null) {
         Spacer(Modifier.height(8.dp))
-        SecondaryButton("Cancel cycle", { cycleStep = null }, Modifier.fillMaxWidth())
+        SecondaryButton("Cancel cycle", {
+            cycleStep = null
+            cycleSide = null
+        }, Modifier.fillMaxWidth())
     }
     Spacer(Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

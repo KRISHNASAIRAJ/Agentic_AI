@@ -20,8 +20,16 @@ data class Junction(
     val createdAtMs: Long,
     /** Left turns from here are uncontrolled; short blocked stops are queue, not red. */
     val freeLeft: Boolean = false,
+    /**
+     * Approach direction of travel that does not exist here (3-way junction):
+     * no samples or model are ever recorded for it. Null for 4-way junctions.
+     */
+    val missingSide: Side? = null,
 ) {
     val coordinates: String get() = "%.5f, %.5f".format(Locale.US, lat, lng)
+
+    /** Approaches a rider can actually arrive on at this junction. */
+    val sides: List<Side> get() = Side.values().filter { it != missingSide }
 }
 
 /** One colour observation on one approach, auto or entered by the rider. */
@@ -65,7 +73,7 @@ object SignalRepository {
     private const val KEY_RESEED = "reseed_v2"
     private const val KEY_DELETED = "deleted_junction"
     private const val KEY_DELETED_SAMPLES = "deleted_samples"
-    private const val KEY_SEEDED_SAMPLES = "seeded_samples_v1"
+    private const val KEY_SEEDED_SAMPLES = "seeded_samples_v2"
 
     /** Junction match radius for a stop, in metres. */
     const val MATCH_RADIUS_M = 80.0
@@ -88,9 +96,18 @@ object SignalRepository {
         private set
 
     /** The two junctions the rider sent coordinates for; imported once. */
+    private data class JunctionSeed(
+        val name: String,
+        val lat: Double,
+        val lng: Double,
+        val missingSide: Side? = null,
+    )
+
     private val seeds = listOf(
-        Triple("GT Reddy Circle", 17.414029, 78.333048),
-        Triple("TNGOS", 17.426957, 78.334019),
+        JunctionSeed("GT Reddy Circle", 17.414029, 78.333048),
+        // 3-way junction: arms run west, east and north - no south arm, so
+        // nobody ever approaches heading north (Side.NORTH).
+        JunctionSeed("TNGOS", 17.426957, 78.334019, missingSide = Side.NORTH),
     )
 
     fun init(context: Context) {
@@ -102,13 +119,29 @@ object SignalRepository {
         _candidates.value = parseCandidates(p.getString(KEY_CANDIDATES, "").orEmpty())
         _lastDeleted.value = parseJunctions(p.getString(KEY_DELETED, "").orEmpty()).firstOrNull()
         if (!p.getBoolean(KEY_SEEDED, false)) {
-            seeds.forEach { (name, lat, lng) -> addJunction(name, lat, lng, seeded = true) }
+            seeds.forEach { addJunction(it.name, it.lat, it.lng, seeded = true,
+                missingSide = it.missingSide) }
             p.edit().putBoolean(KEY_SEEDED, true).apply()
         } else if (!p.getBoolean(KEY_RESEED, false)) {
             // A seeded junction was deleted by mistake on an earlier build
             // (which also dropped its samples): put the seeds back once.
-            seeds.forEach { (name, lat, lng) -> addJunction(name, lat, lng, seeded = true) }
+            seeds.forEach { addJunction(it.name, it.lat, it.lng, seeded = true,
+                missingSide = it.missingSide) }
             p.edit().putBoolean(KEY_RESEED, true).apply()
+        }
+        // TNGOS was seeded before 3-way support: mark its missing northbound
+        // approach and drop any bogus heading-north samples (exit-queue noise
+        // matched to the junction - there is no south arm to approach from).
+        val tngosId = junctionId(17.426957, 78.334019)
+        if (_junctions.value.any { it.id == tngosId && it.missingSide == null }) {
+            _junctions.value = _junctions.value.map {
+                if (it.id == tngosId) it.copy(missingSide = Side.NORTH) else it
+            }
+            _samples.value = _samples.value.filterNot {
+                it.junctionId == tngosId && it.side == Side.NORTH
+            }
+            persistJunctions()
+            persistSamples()
         }
         if (!p.getBoolean(KEY_SEEDED_SAMPLES, false)) {
             seedGtReddyTimings()
@@ -117,10 +150,12 @@ object SignalRepository {
     }
 
     @Synchronized
-    fun addJunction(name: String, lat: Double, lng: Double, seeded: Boolean = false): Junction {
+    fun addJunction(name: String, lat: Double, lng: Double, seeded: Boolean = false,
+        missingSide: Side? = null): Junction {
         val id = junctionId(lat, lng)
         _junctions.value.firstOrNull { it.id == id }?.let { return it }
-        val junction = Junction(id, name, lat, lng, seeded, System.currentTimeMillis())
+        val junction = Junction(id, name, lat, lng, seeded, System.currentTimeMillis(),
+            missingSide = missingSide)
         _junctions.value = _junctions.value + junction
         _candidates.value = _candidates.value.filter {
             distanceM(it.lat, it.lng, lat, lng) > MATCH_RADIUS_M
@@ -207,10 +242,11 @@ object SignalRepository {
     /**
      * GT Reddy Circle timings as dictated by the rider (2026-12-10), seeded
      * once as SEEDED samples aligned to that day's recorded green onsets:
-     * small roads 27 s green / 110 s red, main roads 37 s green / 100 s red,
-     * amber 3 s (140 s cycle). Predictions run on these until the rider's
-     * own tapped anchors take over (see modelFor); every seeded row stays
-     * individually deletable like any other sample.
+     * small roads 27 s green / 110 s red, main roads 37 s green / 100 s red
+     * (including towards Gachibowli), amber 3 s (140 s cycle). Predictions
+     * run on these until the rider's own tapped anchors take over (see
+     * modelFor); every seeded row stays individually deletable like any
+     * other sample.
      */
     private fun seedGtReddyTimings() {
         val junctionId = "17.4140,78.3330"
@@ -221,12 +257,16 @@ object SignalRepository {
             SeedSpec(Side.EAST, 27, 110, 1796896644000L),
             SeedSpec(Side.WEST, 27, 110, 1796896575000L),
             SeedSpec(Side.SOUTH, 37, 100, 1796896533000L),
-            SeedSpec(Side.NORTH, 33, 104, 1796896606000L),
+            SeedSpec(Side.NORTH, 37, 100, 1796896606000L), // towards Gachibowli
         )
         val seeded = specs.flatMap {
             seededSamplesFor(junctionId, it.side, it.greenSec, it.redSec, it.refOnsetMs, now)
         }
-        _samples.value = (_samples.value + seeded).takeLast(MAX_SAMPLES)
+        // Re-seeding (v2+) replaces stale seeded rows instead of adding to them.
+        val kept = _samples.value.filterNot {
+            it.junctionId == junctionId && it.source == SampleSource.SEEDED
+        }
+        _samples.value = (kept + seeded).takeLast(MAX_SAMPLES)
         modelCache.clear()
         persistSamples(commit = true)
     }
@@ -240,15 +280,12 @@ object SignalRepository {
 
     @Synchronized
     fun addSample(sample: SignalSample) {
-        if (_junctions.value.none { it.id == sample.junctionId }) return
+        val junction = _junctions.value.firstOrNull { it.id == sample.junctionId } ?: return
+        // Approaches that do not exist (3-way junction) never record.
+        if (sample.side == junction.missingSide) return
         val list = (_samples.value + sample)
         _samples.value = if (list.size > MAX_SAMPLES) list.takeLast(MAX_SAMPLES) else list
         persistSamples()
-    }
-
-    /** Rider tapped GREEN while stopped at [junctionId] on [side]. */
-    fun addGreenTap(junctionId: String, side: Side, atMs: Long = System.currentTimeMillis()) {
-        addSample(SignalSample(junctionId, side, SignalColor.GREEN, atMs, SampleSource.MANUAL_TAP))
     }
 
     /** Rider entered a colour and how long it lasts. */
@@ -327,6 +364,7 @@ object SignalRepository {
      */
     fun modelFor(junctionId: String, side: Side, atMs: Long): PhaseModel? {
         val junction = _junctions.value.firstOrNull { it.id == junctionId }
+        if (junction != null && side == junction.missingSide) return null
         // On a free-left junction a short stop is usually a blocked queue,
         // not red - it would drag the red estimate down.
         val all = samplesFor(junctionId).filter { s ->
@@ -396,11 +434,15 @@ object SignalRepository {
                 .put("id", it.id).put("name", it.name)
                 .put("lat", it.lat).put("lng", it.lng)
                 .put("seeded", it.seeded).put("created", it.createdAtMs)
-                .put("freeLeft", it.freeLeft))
+                .put("freeLeft", it.freeLeft)
+                .put("missingSide", it.missingSide?.name ?: ""))
         }
         put("junctions", junctionArray)
         val sampleArray = JSONArray()
         _samples.value.forEach {
+            // Seeded rows are regenerated locally on every install; syncing
+            // them would resurrect stale seeds after a re-seed.
+            if (it.source == SampleSource.SEEDED) return@forEach
             sampleArray.put(JSONObject()
                 .put("j", it.junctionId).put("s", it.side.name)
                 .put("c", it.color.name).put("at", it.atMs)
@@ -426,7 +468,9 @@ object SignalRepository {
             if (id.isBlank() || !known.add(id)) continue
             newJunctions += Junction(id, r.optString("name"), r.optDouble("lat"),
                 r.optDouble("lng"), r.optBoolean("seeded"), r.optLong("created"),
-                r.optBoolean("freeLeft"))
+                r.optBoolean("freeLeft"),
+                missingSide = r.optString("missingSide").takeIf { it.isNotBlank() }
+                    ?.let { runCatching { Side.valueOf(it) }.getOrNull() })
         }
         if (newJunctions.isNotEmpty()) {
             _junctions.value = _junctions.value + newJunctions
@@ -452,6 +496,9 @@ object SignalRepository {
                 waitMs = r.optLong("w"),
                 durationMs = r.optLong("d"),
             )
+            // Seeded rows from an older cloud backup must not come back:
+            // seedGtReddyTimings regenerates the current set locally.
+            if (s.source == SampleSource.SEEDED) continue
             if (seen.add(sampleKey(s))) newSamples += s
         }
         if (newSamples.isNotEmpty()) {
@@ -476,7 +523,7 @@ object SignalRepository {
     private fun encodeJunctions(list: List<Junction>): String = list.joinToString(";") {
         listOf(it.id, it.name, it.lat.toString(), it.lng.toString(),
             if (it.seeded) "1" else "0", it.createdAtMs.toString(),
-            if (it.freeLeft) "1" else "0").joinToString("|")
+            if (it.freeLeft) "1" else "0", it.missingSide?.name ?: "").joinToString("|")
     }
 
     private fun encodeSamples(list: List<SignalSample>): String = list.joinToString(";") {
@@ -512,7 +559,9 @@ object SignalRepository {
             val lat = p[2].toDoubleOrNull() ?: return@mapNotNull null
             val lng = p[3].toDoubleOrNull() ?: return@mapNotNull null
             Junction(p[0], p[1], lat, lng, p[4] == "1", p[5].toLongOrNull() ?: 0L,
-                freeLeft = p.getOrNull(6) == "1")
+                freeLeft = p.getOrNull(6) == "1",
+                missingSide = p.getOrNull(7)?.takeIf { it.isNotBlank() }
+                    ?.let { runCatching { Side.valueOf(it) }.getOrNull() })
         }
 
     private fun parseSamples(text: String): List<SignalSample> =
@@ -552,6 +601,46 @@ internal fun removeFirstSample(
     val i = list.indexOf(sample)
     if (i < 0) return list
     return list.toMutableList().also { it.removeAt(i) }
+}
+
+/** One running recorder count: [color] showing on an approach since [startMs]. */
+data class SideRecording(val color: SignalColor, val startMs: Long)
+
+/** A running count closed by a tap at [endMs]. */
+data class ClosedRecording(val side: Side, val recording: SideRecording, val endMs: Long)
+
+/** Recorder state after one tap, plus every segment the tap closed. */
+data class RecorderTapResult(
+    val recordings: Map<Side, SideRecording>,
+    val closed: List<ClosedRecording>,
+)
+
+/**
+ * Apply one recorder tap on [side] at [atMs]. A tap repeating the colour
+ * already showing on that side changes nothing. Otherwise that side's
+ * previous segment closes - and a GREEN tap also closes every other side:
+ * the rider records one direction at a time, so a green tapped on another
+ * approach ends the existing count instead of letting it run on.
+ */
+internal fun recorderTap(
+    recordings: Map<Side, SideRecording>,
+    side: Side,
+    color: SignalColor,
+    atMs: Long,
+): RecorderTapResult {
+    val prev = recordings[side]
+    if (prev?.color == color) return RecorderTapResult(recordings, emptyList())
+    val closed = mutableListOf<ClosedRecording>()
+    prev?.let { closed += ClosedRecording(side, it, atMs) }
+    val kept = if (color == SignalColor.GREEN) {
+        recordings.keys.filter { it != side }.forEach { other ->
+            recordings[other]?.let { closed += ClosedRecording(other, it, atMs) }
+        }
+        emptyMap()
+    } else {
+        recordings
+    }
+    return RecorderTapResult(kept + (side to SideRecording(color, atMs)), closed)
 }
 
 /**

@@ -509,7 +509,6 @@ internal fun FindView(
     signals: SignalsUi,
     onOpenSignals: () -> Unit,
     onOpenSignalList: () -> Unit,
-    onGreenTap: () -> Unit,
     onTab: (Int) -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -520,7 +519,7 @@ internal fun FindView(
         ParkingInfoCard(spot, address, loading, distanceM, bearing, heading,
             compassAvailable, locationGranted, onNavigate, onShare, onSaveCurrent)
         Spacer(Modifier.height(10.dp))
-        SignalsCard(signals, onOpenSignals, onOpenSignalList, onGreenTap)
+        SignalsCard(signals, onOpenSignals, onOpenSignalList)
         Spacer(Modifier.height(10.dp))
     }
 }
@@ -684,11 +683,12 @@ fun FindScreenV2(
             signals = signalsUi,
             onOpenSignals = {
                 selectedId = nearest?.id
-                detailSide = liveSide
+                detailSide = nearest?.let { j ->
+                    if (liveSide == j.missingSide) j.sides.first() else liveSide
+                } ?: liveSide
                 signalsView = SignalsView.DETAILS
             },
             onOpenSignalList = { signalsView = SignalsView.LIST },
-            onGreenTap = { nearest?.let { SignalRepository.addGreenTap(it.id, liveSide) } },
             onTab = onTab,
             onSettings = onSettings,
         )
@@ -702,7 +702,7 @@ fun FindScreenV2(
                 onRestore = { SignalRepository.restoreLastDeleted() },
                 onOpen = {
                     selectedId = it.id
-                    detailSide = liveSide
+                    detailSide = if (liveSide == it.missingSide) it.sides.first() else liveSide
                     signalsView = SignalsView.DETAILS
                 },
                 onBack = { signalsView = SignalsView.CARD },
@@ -743,9 +743,6 @@ fun FindScreenV2(
                             SignalRepository.addRecordedSegment(junction.id, side,
                                 s.color, s.startMs, s.durationMs)
                         },
-                        onGreenTap = {
-                            SignalRepository.addGreenTap(junction.id, detailSide)
-                        },
                         onFreeLeft = {
                             SignalRepository.setFreeLeft(junction.id, it)
                         },
@@ -776,7 +773,7 @@ private fun PreviewFindEmpty() {
             bearing = 0f, heading = 0f, compassAvailable = false,
             locationGranted = true, activeTab = 3, savedAtMs = 0L,
             onSaved = {}, onNavigate = {}, onShare = {}, onSaveCurrent = {},
-            signals = SignalsUi(), onOpenSignals = {}, onOpenSignalList = {}, onGreenTap = {},
+            signals = SignalsUi(), onOpenSignals = {}, onOpenSignalList = {},
             onTab = {}, onSettings = {},
         )
     }
@@ -795,7 +792,7 @@ private fun PreviewFindSaved() {
             compassAvailable = true, locationGranted = true,
             activeTab = 3, savedAtMs = System.currentTimeMillis(),
             onSaved = {}, onNavigate = {}, onShare = {}, onSaveCurrent = {},
-            signals = SignalsUi(), onOpenSignals = {}, onOpenSignalList = {}, onGreenTap = {},
+            signals = SignalsUi(), onOpenSignals = {}, onOpenSignalList = {},
             onTab = {}, onSettings = {},
         )
     }
@@ -811,7 +808,7 @@ private fun PreviewFindLoading() {
             bearing = 0f, heading = 0f, compassAvailable = false,
             locationGranted = true, activeTab = 3, savedAtMs = 0L,
             onSaved = {}, onNavigate = {}, onShare = {}, onSaveCurrent = {},
-            signals = SignalsUi(), onOpenSignals = {}, onOpenSignalList = {}, onGreenTap = {},
+            signals = SignalsUi(), onOpenSignals = {}, onOpenSignalList = {},
             onTab = {}, onSettings = {},
         )
     }
