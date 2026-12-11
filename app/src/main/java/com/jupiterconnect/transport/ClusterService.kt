@@ -4105,7 +4105,7 @@ class ClusterService : Service() {
     private fun signalLineText(nowMs: Long): Pair<String, Int>? {
         val fix = liveLatLng ?: return null
         if (nowMs - liveFixAtMs > 60_000L) return null
-        val junction = SignalRepository.nearest(fix.first, fix.second, 250.0) ?: return null
+        val junction = SignalRepository.nearest(fix.first, fix.second, 500.0) ?: return null
         val model = SignalRepository.modelFor(junction.id, Side.of(lastBearingDeg), nowMs)
             ?: return null
         val p = model.predict(nowMs)
@@ -4140,7 +4140,7 @@ class ClusterService : Service() {
      * the countdown outranks the rotating screens while approaching.
      */
     private suspend fun writeThemeSignalRow(text: String, secondsLeft: Int) {
-        val junction = liveLatLng?.let { SignalRepository.nearest(it.first, it.second, 250.0) }
+        val junction = liveLatLng?.let { SignalRepository.nearest(it.first, it.second, 500.0) }
         val now = System.currentTimeMillis()
         if (text == lastThemeSignalText) return
         if (now - lastThemeSignalWriteAt < 1_000L) return

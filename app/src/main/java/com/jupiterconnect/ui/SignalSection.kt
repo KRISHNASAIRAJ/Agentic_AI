@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
@@ -40,10 +41,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.jupiterconnect.session.Junction
 import com.jupiterconnect.session.JunctionCandidate
 import com.jupiterconnect.session.Phase
@@ -56,9 +59,12 @@ import com.jupiterconnect.session.SignalColor
 import com.jupiterconnect.session.SignalRepository
 import com.jupiterconnect.session.SignalSample
 import com.jupiterconnect.session.recorderTap
+import com.jupiterconnect.session.towardsPlaceLabel
 import com.jupiterconnect.ui.theme.JupiterColors
 import com.jupiterconnect.ui.theme.JupiterMetrics
 import kotlinx.coroutines.delay
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.MapView
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -135,7 +141,9 @@ internal fun SignalsCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(ui.side?.arrow ?: "\u2022", fontSize = 16.sp, color = JupiterColors.Accent)
             Spacer(Modifier.width(6.dp))
-            Text("your approach", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+            Text(
+                ui.side?.let { towardsPlaceLabel(junction.id, it) } ?: "your approach",
+                fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
         }
         Spacer(Modifier.height(10.dp))
         val model = ui.model
@@ -317,7 +325,7 @@ internal fun SignalDetailsContent(
         Spacer(Modifier.height(8.dp))
         SideChips(counts, shownSide, junction.missingSide, onSide)
         Spacer(Modifier.height(8.dp))
-        ApproachDiagram(shownSide)
+        JunctionMap(junction, shownSide)
         Spacer(Modifier.height(6.dp))
         Text("Arrow = the direction you ride on approach. Each side learns separately.",
             fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
@@ -622,11 +630,81 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
 }
 
 /**
- * Schematic of the junction: the selected approach enters from the side the
- * rider comes from, with the arrow pointing at the centre.
+ * Real map of the junction (dark-tinted OSM tiles, centred on the junction)
+ * with the selected approach drawn over the actual roads: an accent arrow
+ * along the arm the rider comes from, pointing at the junction dot. The
+ * schematic below is only the preview fallback (no tiles/GPS in previews).
  */
 @Composable
-private fun ApproachDiagram(side: Side) {
+private fun JunctionMap(junction: Junction, side: Side) {
+    if (LocalInspectionMode.current) {
+        ApproachDiagram(junction, side)
+        return
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier.fillMaxWidth().height(170.dp)
+                .clip(RoundedCornerShape(JupiterMetrics.Chip))
+                .background(JupiterColors.Low)
+                .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Chip)),
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    configureOsmdroid(ctx)
+                    MapView(ctx).apply {
+                        setTileSource(mapTileSource())
+                        setMultiTouchControls(false)
+                        isClickable = false
+                        controller.setZoom(17.0)
+                    }
+                },
+                update = { map ->
+                    map.controller.setCenter(GeoPoint(junction.lat, junction.lng))
+                },
+            )
+            // Same dark tint as the parked-spot map.
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
+            Canvas(Modifier.fillMaxSize()) {
+                val cx = size.width / 2
+                val cy = size.height / 2
+                val dir = when (side) {
+                    Side.NORTH -> Offset(0f, -1f)
+                    Side.EAST -> Offset(1f, 0f)
+                    Side.SOUTH -> Offset(0f, 1f)
+                    Side.WEST -> Offset(-1f, 0f)
+                }
+                val perp = Offset(-dir.y, dir.x)
+                val stub = minOf(cx, cy) - 8.dp.toPx()
+                val start = Offset(cx - dir.x * stub, cy - dir.y * stub)
+                val tip = Offset(cx - dir.x * 12.dp.toPx(), cy - dir.y * 12.dp.toPx())
+                val back = Offset(tip.x - dir.x * 11.dp.toPx(), tip.y - dir.y * 11.dp.toPx())
+                val w = 3.5.dp.toPx()
+                drawCircle(JupiterColors.Accent, 6.dp.toPx(), Offset(cx, cy))
+                drawLine(JupiterColors.Accent, start, tip, w, StrokeCap.Round)
+                drawLine(JupiterColors.Accent, tip,
+                    Offset(back.x + perp.x * 7.dp.toPx(), back.y + perp.y * 7.dp.toPx()),
+                    w, StrokeCap.Round)
+                drawLine(JupiterColors.Accent, tip,
+                    Offset(back.x - perp.x * 7.dp.toPx(), back.y - perp.y * 7.dp.toPx()),
+                    w, StrokeCap.Round)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            towardsPlaceLabel(junction.id, side)
+                ?: "You approach ${side.name.lowercase()}bound",
+            fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant,
+            modifier = Modifier.align(Alignment.CenterHorizontally))
+    }
+}
+
+/**
+ * Schematic of the junction (preview fallback): the selected approach enters
+ * from the side the rider comes from, with the arrow pointing at the centre.
+ */
+@Composable
+private fun ApproachDiagram(junction: Junction, side: Side) {
     Column(Modifier.fillMaxWidth()) {
         Canvas(Modifier.fillMaxWidth().height(110.dp)) {
             val cx = size.width / 2
@@ -655,7 +733,9 @@ private fun ApproachDiagram(side: Side) {
                 Offset(back.x - perp.x * 7.dp.toPx(), back.y - perp.y * 7.dp.toPx()),
                 w, StrokeCap.Round)
         }
-        Text("You approach ${side.name.lowercase()}bound",
+        Text(
+            towardsPlaceLabel(junction.id, side)
+                ?: "You approach ${side.name.lowercase()}bound",
             fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant,
             modifier = Modifier.align(Alignment.CenterHorizontally))
     }

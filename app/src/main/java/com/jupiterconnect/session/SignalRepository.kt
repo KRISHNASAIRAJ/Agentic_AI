@@ -249,7 +249,7 @@ object SignalRepository {
      * other sample.
      */
     private fun seedGtReddyTimings() {
-        val junctionId = "17.4140,78.3330"
+        val junctionId = GT_REDDY_JUNCTION_ID
         if (_junctions.value.none { it.id == junctionId }) return
         val now = System.currentTimeMillis()
         val specs = listOf(
@@ -385,8 +385,12 @@ object SignalRepository {
         if (pool.isEmpty()) return null
         val bucket = timeBucket(atMs)
         val bucketed = pool.filter { timeBucket(it.atMs) == bucket }
-        val chosen = if (bucketed.size >= 10) bucketed else all
-        val key = "$junctionId|$side|${if (bucketed.size >= 10) bucket else -1}|${chosen.size}"
+        // Seeded rows are dictated stand-ins, not evidence for this time of
+        // day: a fresh re-seed must not trigger a bucket-only fit on its own.
+        val realInBucket = bucketed.count { it.source != SampleSource.SEEDED }
+        val useBucket = realInBucket >= 10
+        val chosen = if (useBucket) bucketed else all
+        val key = "$junctionId|$side|${if (useBucket) bucket else -1}|${chosen.size}"
         return synchronized(modelCache) {
             if (modelCache.containsKey(key)) modelCache[key]
             else PhaseEstimator.estimate(chosen.mapNotNull { it.toTiming() })
@@ -601,6 +605,25 @@ internal fun removeFirstSample(
     val i = list.indexOf(sample)
     if (i < 0) return list
     return list.toMutableList().also { it.removeAt(i) }
+}
+
+/** Junction id of GT Reddy Circle (see [seedGtReddyTimings]). */
+internal const val GT_REDDY_JUNCTION_ID = "17.4140,78.3330"
+
+/**
+ * Place a rider on [side] at GT Reddy Circle is heading towards, for display
+ * instead of compass words: ISB Road NE is towards Gachibowli, ISB Road SW
+ * towards Kokapet, the cross road east runs to Medicover Hospital, and west
+ * along Prism Road. Null for every other junction.
+ */
+internal fun towardsPlaceLabel(junctionId: String, side: Side): String? {
+    if (junctionId != GT_REDDY_JUNCTION_ID) return null
+    return when (side) {
+        Side.NORTH -> "Towards Gachibowli"
+        Side.SOUTH -> "Towards Kokapet"
+        Side.EAST -> "Towards Medicover Hospital"
+        Side.WEST -> "Towards Prism Road"
+    }
 }
 
 /** One running recorder count: [color] showing on an approach since [startMs]. */

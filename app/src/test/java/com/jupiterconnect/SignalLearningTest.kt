@@ -15,6 +15,7 @@ import com.jupiterconnect.session.StopTracker
 import com.jupiterconnect.session.TimingSample
 import com.jupiterconnect.session.distanceM
 import com.jupiterconnect.session.removeFirstSample
+import com.jupiterconnect.session.towardsPlaceLabel
 import com.jupiterconnect.session.recorderTap
 import com.jupiterconnect.session.seededSamplesFor
 import org.junit.Assert.assertEquals
@@ -205,6 +206,22 @@ class SignalLearningTest {
         assertEquals(1, removeFirstSample(listOf(dup, dup), dup).size)
         val absent = dup.copy(atMs = 9_000L)
         assertEquals(listOf(dup), removeFirstSample(listOf(dup), absent))
+    }
+
+    @Test
+    fun gt_reddy_approaches_are_named_by_destination() {
+        // ISB Road axis (NORTH/SOUTH headings) is the main road; the cross
+        // road (EAST/WEST headings) is the small one.
+        assertEquals("Towards Gachibowli",
+            towardsPlaceLabel("17.4140,78.3330", Side.NORTH))
+        assertEquals("Towards Kokapet",
+            towardsPlaceLabel("17.4140,78.3330", Side.SOUTH))
+        assertEquals("Towards Medicover Hospital",
+            towardsPlaceLabel("17.4140,78.3330", Side.EAST))
+        assertEquals("Towards Prism Road",
+            towardsPlaceLabel("17.4140,78.3330", Side.WEST))
+        // Every other junction keeps the generic compass wording.
+        assertNull(towardsPlaceLabel("17.4270,78.3340", Side.NORTH))
     }
 
     @Test

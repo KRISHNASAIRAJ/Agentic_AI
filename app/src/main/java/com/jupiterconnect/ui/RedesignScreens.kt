@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -1166,7 +1167,9 @@ fun RidesScreenV2(
             Spacer(Modifier.height(10.dp))
             EnterFade(index = coachIndex + 2, modifier = Modifier.fillMaxWidth()) {
             val expanded = expandedId == r.startedAt
-            RedCard(modifier = Modifier.clickable {
+            RedCard(modifier = Modifier
+                .animateContentSize(tween(260, easing = FastOutSlowInEasing))
+                .clickable {
                 expandedId = if (expanded) null else r.startedAt
             }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1192,16 +1195,10 @@ fun RidesScreenV2(
                 val coach = if (coachOn) {
                     RideCommentaryEngine.forRide(r, rides, overLimit, latestFuelPrice)
                 } else null
-                if (coach != null && !expanded) {
-                    Spacer(Modifier.height(8.dp))
-                    // Collapsed teaser: exactly one line, trimmed with an
-                    // ellipsis. The full coach text is in the expanded
-                    // RideCoachBlock below - no duplicate line while open.
-                    Text("COACH · ${coach.snippet}", fontSize = 12.sp,
-                        color = JupiterColors.Accent, maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                }
-                AnimatedExpand(expanded) {
+                // Exactly one of the teaser / expanded block is composed at a
+                // time (the card height animates instead): showing both
+                // during an expand/collapse printed them on the same line.
+                if (expanded) {
                     Spacer(Modifier.height(12.dp))
                     Text("Idle ${r.idleMin} min · Max ${r.topSpeedKmh} km/h",
                         fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
@@ -1211,6 +1208,13 @@ fun RidesScreenV2(
                     }
                     // Per-ride speed/throttle sparklines removed by request -
                     // they cluttered every card. The numbers above remain.
+                } else if (coach != null) {
+                    Spacer(Modifier.height(8.dp))
+                    // Collapsed teaser: exactly one line, trimmed with an
+                    // ellipsis. The full coach text is in RideCoachBlock.
+                    Text("COACH · ${coach.snippet}", fontSize = 12.sp,
+                        color = JupiterColors.Accent, maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
             }
             }
@@ -1290,7 +1294,9 @@ private fun RideCard(
         if (coachOn) RideCommentaryEngine.forRide(
             r, historyDesc, overspeedLimitKmh, fuelPricePerLitreRupees) else null
     }
-    RedCard(modifier = Modifier.pressClickable { onToggle() }) {
+    RedCard(modifier = Modifier
+        .animateContentSize(tween(260, easing = FastOutSlowInEasing))
+        .pressClickable { onToggle() }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             ScooterBadge("Ride")
             Spacer(Modifier.width(12.dp))
@@ -1314,15 +1320,9 @@ private fun RideCard(
                     color = JupiterColors.OnSurfaceVariant)
             }
         }
-        if (coach != null && !expanded) {
-            Spacer(Modifier.height(8.dp))
-            // Collapsed teaser: exactly one line, trimmed with an ellipsis.
-            // The full coach text is in the expanded RideCoachBlock below.
-            Text("COACH · ${coach.snippet}", fontSize = 12.sp,
-                color = JupiterColors.Accent, maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-        }
-        AnimatedExpand(expanded) {
+        // Exactly one of teaser / expanded block is composed (see Rides tab
+        // card): both at once during a transition overlapped on one line.
+        if (expanded) {
             Spacer(Modifier.height(12.dp))
             val eco = RideAnalytics.ecoScore(r)
             Text("Idle ${r.idleMin} min · Eco ${eco.score}/100",
@@ -1333,6 +1333,13 @@ private fun RideCard(
             }
             // Per-ride speed/throttle sparklines removed by request -
             // they cluttered every card. The numbers above remain.
+        } else if (coach != null) {
+            Spacer(Modifier.height(8.dp))
+            // Collapsed teaser: exactly one line, trimmed with an ellipsis.
+            // The full coach text is in the expanded RideCoachBlock below.
+            Text("COACH · ${coach.snippet}", fontSize = 12.sp,
+                color = JupiterColors.Accent, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
     }
 }
