@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -248,11 +249,15 @@ internal fun SignalDetailsContent(
     onGreenTap: () -> Unit,
     onFreeLeft: (Boolean) -> Unit,
     onClearSamples: () -> Unit,
+    onDeleteSample: (SignalSample) -> Unit,
+    onUndoSampleDelete: (SignalSample) -> Unit,
 ) {
     var showRename by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf(junction.name) }
     val clipboard = LocalClipboardManager.current
     val counts = Side.values().map { s -> samples.count { it.side == s } }
+    var deletedSample by remember(junction.id) { mutableStateOf<SignalSample?>(null) }
+    var showAllSamples by remember(junction.id) { mutableStateOf(false) }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("\u2190 Back", fontSize = 14.sp, color = JupiterColors.Accent,
@@ -354,7 +359,13 @@ internal fun SignalDetailsContent(
                 fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
         }
         val fmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
-        samples.takeLast(8).reversed().forEach { s ->
+        if (samples.isNotEmpty()) {
+            Text("Delete removes just that one entry.",
+                fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
+            Spacer(Modifier.height(4.dp))
+        }
+        val shown = (if (showAllSamples) samples else samples.takeLast(8)).reversed()
+        shown.forEach { s ->
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(phaseColorOf(s.color)))
@@ -373,6 +384,30 @@ internal fun SignalDetailsContent(
                 Spacer(Modifier.width(8.dp))
                 Text(if (s.source == SampleSource.AUTO_STOP) "auto" else "manual",
                     fontSize = 11.sp, color = JupiterColors.Accent)
+                TextButton(
+                    onClick = {
+                        deletedSample = s
+                        onDeleteSample(s)
+                    },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                ) { Text("Delete", fontSize = 12.sp, color = JupiterColors.Red) }
+            }
+        }
+        if (samples.size > 8) {
+            TextButton(onClick = { showAllSamples = !showAllSamples }) {
+                Text(if (showAllSamples) "Show less"
+                    else "Show all ${samples.size} samples",
+                    fontSize = 12.sp, color = JupiterColors.Accent)
+            }
+        }
+        deletedSample?.let { gone ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Sample deleted", fontSize = 12.sp,
+                    color = JupiterColors.OnSurfaceVariant, modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    deletedSample = null
+                    onUndoSampleDelete(gone)
+                }) { Text("Undo", fontSize = 12.sp, color = JupiterColors.Accent) }
             }
         }
     }
@@ -418,11 +453,21 @@ private data class SideRec(val color: SignalColor, val startMs: Long)
  * never stops another side's timer, and every segment is saved under the side
  * it was recorded on. Tap the colour showing now; tapping another colour
  * closes the previous segment and starts the next.
+ *
+ * "Record one full cycle" guides a single GREEN -> AMBER -> RED -> GREEN
+ * rotation on the selected side; those chained segments alone are enough
+ * for the estimator to learn that side's cycle without waiting for 3+
+ * green anchors on separate passes.
  */
 @Composable
 private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Unit) {
     var recs by remember { mutableStateOf<Map<Side, SideRec>>(emptyMap()) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var cycleStep by remember { mutableStateOf<Int?>(null) }
+    var cycleGreenMs by remember { mutableLongStateOf(0L) }
+    var cycleAmberMs by remember { mutableLongStateOf(0L) }
+    var cycleRedMs by remember { mutableLongStateOf(0L) }
+    var cycleResult by remember { mutableStateOf<String?>(null) }
     val recording = recs.isNotEmpty()
     LaunchedEffect(recording) {
         while (recording) {
@@ -438,6 +483,33 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
 
     fun tap(color: SignalColor) {
         val t = System.currentTimeMillis()
+        val step = cycleStep
+        if (step != null) {
+            val expected = listOf(
+                SignalColor.GREEN, SignalColor.AMBER, SignalColor.RED, SignalColor.GREEN,
+            )[step]
+            if (color != expected) return
+            when (step) {
+                0 -> cycleGreenMs = t
+                1 -> cycleAmberMs = t
+                2 -> cycleRedMs = t
+                3 -> {
+                    val green = (cycleAmberMs - cycleGreenMs) / 1000L
+                    val amber = (cycleRedMs - cycleAmberMs) / 1000L
+                    val red = (t - cycleRedMs) / 1000L
+                    cycleResult = if (green in 5L..150L && amber in 2L..10L &&
+                        red in 5L..180L && green + amber + red in 20L..240L
+                    ) {
+                        "Cycle ${green + amber + red} s \u00b7 Green $green \u00b7 " +
+                            "Amber $amber \u00b7 Red $red - learning from it"
+                    } else {
+                        "That pass did not form one clean cycle - try again"
+                    }
+                    cycleStep = null
+                }
+            }
+            if (step < 3) cycleStep = step + 1
+        }
         val prev = recs[side]
         if (prev?.color == color) return
         if (prev != null) emit(side, prev, t)
@@ -445,12 +517,20 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
     }
 
     fun stopAll() {
+        cycleStep = null
         val t = System.currentTimeMillis()
         recs.forEach { (s, rec) -> emit(s, rec, t) }
         recs = emptyMap()
     }
 
     val active = recs[side]
+    val stepNow = cycleStep
+    val cyclePrompts = listOf(
+        "Tap GREEN when it turns green to start the cycle.",
+        "Now tap AMBER when green ends.",
+        "Now tap RED when amber ends.",
+        "Tap GREEN when it comes back green to finish the cycle.",
+    )
     Row(verticalAlignment = Alignment.CenterVertically) {
         Label("RECORD CYCLE")
         Spacer(Modifier.weight(1f))
@@ -461,10 +541,26 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
     }
     Spacer(Modifier.height(6.dp))
     Text(
-        if (!recording) "Tap the colour showing now. Each side counts on its own."
-        else "Tap when the light changes. Other sides keep counting.",
-        fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant,
+        when {
+            stepNow != null -> cyclePrompts[stepNow]
+            !recording -> "Tap the colour showing now. Each side counts on its own."
+            else -> "Tap when the light changes. Other sides keep counting."
+        },
+        fontSize = 12.sp,
+        color = if (stepNow != null) JupiterColors.Accent
+        else JupiterColors.OnSurfaceVariant,
     )
+    if (stepNow == null && recs[side] == null) {
+        Spacer(Modifier.height(8.dp))
+        SecondaryButton("Record one full cycle", {
+            cycleResult = null
+            cycleStep = 0
+        }, Modifier.fillMaxWidth())
+    }
+    if (stepNow != null) {
+        Spacer(Modifier.height(8.dp))
+        SecondaryButton("Cancel cycle", { cycleStep = null }, Modifier.fillMaxWidth())
+    }
     Spacer(Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(SignalColor.RED, SignalColor.AMBER, SignalColor.GREEN).forEach { color ->
@@ -481,6 +577,10 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
                     color = if (isActive) Color.White else JupiterColors.OnSurface)
             }
         }
+    }
+    cycleResult?.let {
+        Spacer(Modifier.height(8.dp))
+        Text(it, fontSize = 12.sp, color = JupiterColors.Accent)
     }
     if (recording) {
         Spacer(Modifier.height(8.dp))

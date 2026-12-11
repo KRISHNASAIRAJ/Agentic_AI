@@ -184,6 +184,21 @@ object SignalRepository {
         persistSamples(commit = true)
     }
 
+    /**
+     * Delete one sample (e.g. a queue-creep stop that is not a real red).
+     * Only the first exactly-matching row goes, so duplicates stay intact.
+     * The caller keeps the row to offer undo via [addSample].
+     */
+    @Synchronized
+    fun removeSample(sample: SignalSample): Boolean {
+        val next = removeFirstSample(_samples.value, sample)
+        if (next.size == _samples.value.size) return false
+        _samples.value = next
+        modelCache.clear()
+        persistSamples(commit = true)
+        return true
+    }
+
     @Synchronized
     fun addSample(sample: SignalSample) {
         if (_junctions.value.none { it.id == sample.junctionId }) return
@@ -478,4 +493,14 @@ object SignalRepository {
             JunctionCandidate(lat, lng, p[2].toIntOrNull() ?: 1,
                 p[3].toLongOrNull() ?: 0L, p[4].toLongOrNull() ?: 0L)
         }
+}
+
+/** [list] without the first row equal to [sample]; unchanged when absent. */
+internal fun removeFirstSample(
+    list: List<SignalSample>,
+    sample: SignalSample,
+): List<SignalSample> {
+    val i = list.indexOf(sample)
+    if (i < 0) return list
+    return list.toMutableList().also { it.removeAt(i) }
 }
