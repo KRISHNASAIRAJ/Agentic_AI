@@ -75,12 +75,19 @@ jobs:
           gradle-version: ${{ env.GRADLE_VERSION }}
       - name: Write local.properties
         run: echo "sdk.dir=$ANDROID_HOME" >> local.properties
-      - name: Build debug APK
-        run: bash ./gradlew :app:assembleDebug --no-daemon --stacktrace
+      - name: Build debug APK (R8-shrunk)
+        run: bash ./gradlew :app:assembleDebug -PminifyDebug=true --no-daemon --stacktrace
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 30
+      - name: Upload R8 mapping
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-mapping
+          path: app/build/outputs/mapping/debug/mapping.txt
+          if-no-files-found: ignore
           retention-days: 30

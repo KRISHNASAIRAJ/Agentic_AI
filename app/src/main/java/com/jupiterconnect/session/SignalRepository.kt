@@ -1,0 +1,481 @@
+package com.jupiterconnect.session
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Calendar
+import java.util.Locale
+
+/** One signalised junction the rider crosses. */
+data class Junction(
+    val id: String,
+    val name: String,
+    val lat: Double,
+    val lng: Double,
+    val seeded: Boolean = false,
+    val createdAtMs: Long,
+    /** Left turns from here are uncontrolled; short blocked stops are queue, not red. */
+    val freeLeft: Boolean = false,
+) {
+    val coordinates: String get() = "%.5f, %.5f".format(Locale.US, lat, lng)
+}
+
+/** One colour observation on one approach, auto or entered by the rider. */
+data class SignalSample(
+    val junctionId: String,
+    val side: Side,
+    val color: SignalColor,
+    val atMs: Long,
+    val source: SampleSource,
+    val movement: Movement = Movement.UNKNOWN,
+    /** AUTO_STOP red: how long the rider stood still until moving. */
+    val waitMs: Long = 0L,
+    /** MANUAL_ENTRY: how long the tapped colour lasts. */
+    val durationMs: Long = 0L,
+) {
+    fun toTiming(): TimingSample? = when {
+        source == SampleSource.AUTO_STOP && color == SignalColor.RED ->
+            TimingSample(atMs, TimingSample.Kind.RED_WAIT, waitMs = waitMs)
+        color == SignalColor.GREEN && durationMs > 0 ->
+            TimingSample(atMs, TimingSample.Kind.GREEN_DURATION, durationMs = durationMs)
+        color == SignalColor.GREEN -> TimingSample(atMs, TimingSample.Kind.GREEN_START)
+        color == SignalColor.AMBER -> TimingSample(atMs, TimingSample.Kind.AMBER_START)
+        color == SignalColor.RED && durationMs > 0 ->
+            TimingSample(atMs, TimingSample.Kind.RED_DURATION, durationMs = durationMs)
+        else -> null
+    }
+}
+
+/**
+ * Local store for junctions and signal samples, in the same SharedPreferences
+ * style as the rest of the app. Junctions are discovered from movement
+ * (repeated stops) or seeded from coordinates the rider pasted; samples come
+ * from stops and manual entries. Nothing leaves the phone.
+ */
+object SignalRepository {
+    private const val PREFS = "jupiter_signals"
+    private const val KEY_JUNCTIONS = "junctions"
+    private const val KEY_SAMPLES = "samples"
+    private const val KEY_CANDIDATES = "candidates"
+    private const val KEY_SEEDED = "seeded_v1"
+    private const val KEY_RESEED = "reseed_v2"
+    private const val KEY_DELETED = "deleted_junction"
+    private const val KEY_DELETED_SAMPLES = "deleted_samples"
+
+    /** Junction match radius for a stop, in metres. */
+    const val MATCH_RADIUS_M = 80.0
+    private const val MAX_SAMPLES = 1500
+    private const val MAX_CANDIDATES = 200
+
+    private var prefs: SharedPreferences? = null
+    private val _junctions = MutableStateFlow<List<Junction>>(emptyList())
+    val junctions: StateFlow<List<Junction>> = _junctions.asStateFlow()
+    private val _samples = MutableStateFlow<List<SignalSample>>(emptyList())
+    val samples: StateFlow<List<SignalSample>> = _samples.asStateFlow()
+    private val _candidates = MutableStateFlow<List<JunctionCandidate>>(emptyList())
+    val candidates: StateFlow<List<JunctionCandidate>> = _candidates.asStateFlow()
+    private val _lastDeleted = MutableStateFlow<Junction?>(null)
+    val lastDeleted: StateFlow<Junction?> = _lastDeleted.asStateFlow()
+    private val modelCache = HashMap<String, PhaseModel?>()
+
+    /** Bumped on every junction/sample change: the cloud upload skips unchanged data. */
+    @Volatile var version = 0L
+        private set
+
+    /** The two junctions the rider sent coordinates for; imported once. */
+    private val seeds = listOf(
+        Triple("GT Reddy Circle", 17.414029, 78.333048),
+        Triple("TNGOS", 17.426957, 78.334019),
+    )
+
+    fun init(context: Context) {
+        if (prefs != null) return
+        prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val p = prefs ?: return
+        _junctions.value = parseJunctions(p.getString(KEY_JUNCTIONS, "").orEmpty())
+        _samples.value = parseSamples(p.getString(KEY_SAMPLES, "").orEmpty())
+        _candidates.value = parseCandidates(p.getString(KEY_CANDIDATES, "").orEmpty())
+        _lastDeleted.value = parseJunctions(p.getString(KEY_DELETED, "").orEmpty()).firstOrNull()
+        if (!p.getBoolean(KEY_SEEDED, false)) {
+            seeds.forEach { (name, lat, lng) -> addJunction(name, lat, lng, seeded = true) }
+            p.edit().putBoolean(KEY_SEEDED, true).apply()
+        } else if (!p.getBoolean(KEY_RESEED, false)) {
+            // A seeded junction was deleted by mistake on an earlier build
+            // (which also dropped its samples): put the seeds back once.
+            seeds.forEach { (name, lat, lng) -> addJunction(name, lat, lng, seeded = true) }
+            p.edit().putBoolean(KEY_RESEED, true).apply()
+        }
+    }
+
+    @Synchronized
+    fun addJunction(name: String, lat: Double, lng: Double, seeded: Boolean = false): Junction {
+        val id = junctionId(lat, lng)
+        _junctions.value.firstOrNull { it.id == id }?.let { return it }
+        val junction = Junction(id, name, lat, lng, seeded, System.currentTimeMillis())
+        _junctions.value = _junctions.value + junction
+        _candidates.value = _candidates.value.filter {
+            distanceM(it.lat, it.lng, lat, lng) > MATCH_RADIUS_M
+        }
+        persistJunctions(commit = true)
+        persistCandidates()
+        return junction
+    }
+
+    @Synchronized
+    fun rename(id: String, name: String) {
+        _junctions.value = _junctions.value.map { if (it.id == id) it.copy(name = name) else it }
+        persistJunctions()
+    }
+
+    /** Mark a junction where the left turn is free (but often blocked). */
+    @Synchronized
+    fun setFreeLeft(id: String, on: Boolean) {
+        _junctions.value = _junctions.value.map { if (it.id == id) it.copy(freeLeft = on) else it }
+        modelCache.clear()
+        persistJunctions()
+    }
+
+    /**
+     * Delete a junction but keep it (with its samples) as the one undo slot,
+     * so a mistaken delete is recoverable from the junction list.
+     */
+    @Synchronized
+    fun remove(id: String) {
+        val junction = _junctions.value.firstOrNull { it.id == id } ?: return
+        val lost = _samples.value.filter { it.junctionId == id }
+        _junctions.value = _junctions.value.filterNot { it.id == id }
+        _samples.value = _samples.value.filterNot { it.junctionId == id }
+        modelCache.clear()
+        _lastDeleted.value = junction
+        prefs?.edit()
+            ?.putString(KEY_DELETED, encodeJunctions(listOf(junction)))
+            ?.putString(KEY_DELETED_SAMPLES, encodeSamples(lost))
+            ?.commit()
+        persistJunctions(commit = true)
+        persistSamples(commit = true)
+    }
+
+    /** Bring back the last deleted junction and its samples. */
+    @Synchronized
+    fun restoreLastDeleted(): Boolean {
+        val junction = _lastDeleted.value ?: return false
+        if (_junctions.value.none { it.id == junction.id }) {
+            _junctions.value = _junctions.value + junction
+            _samples.value = _samples.value +
+                parseSamples(prefs?.getString(KEY_DELETED_SAMPLES, "").orEmpty())
+        }
+        _lastDeleted.value = null
+        modelCache.clear()
+        prefs?.edit()?.remove(KEY_DELETED)?.remove(KEY_DELETED_SAMPLES)?.apply()
+        persistJunctions(commit = true)
+        persistSamples(commit = true)
+        return true
+    }
+
+    /** Drop every learned sample of a junction but keep the junction. */
+    @Synchronized
+    fun clearSamples(id: String) {
+        _samples.value = _samples.value.filterNot { it.junctionId == id }
+        modelCache.clear()
+        persistSamples(commit = true)
+    }
+
+    @Synchronized
+    fun addSample(sample: SignalSample) {
+        if (_junctions.value.none { it.id == sample.junctionId }) return
+        val list = (_samples.value + sample)
+        _samples.value = if (list.size > MAX_SAMPLES) list.takeLast(MAX_SAMPLES) else list
+        persistSamples()
+    }
+
+    /** Rider tapped GREEN while stopped at [junctionId] on [side]. */
+    fun addGreenTap(junctionId: String, side: Side, atMs: Long = System.currentTimeMillis()) {
+        addSample(SignalSample(junctionId, side, SignalColor.GREEN, atMs, SampleSource.MANUAL_TAP))
+    }
+
+    /** Rider entered a colour and how long it lasts. */
+    fun addManualEntry(junctionId: String, side: Side, color: SignalColor, durationSec: Int) {
+        addSample(SignalSample(junctionId, side, color, System.currentTimeMillis(),
+            SampleSource.MANUAL_ENTRY, durationMs = durationSec * 1000L))
+    }
+
+    /** One segment timed with the recorder: colour, when it started, how long it ran. */
+    fun addRecordedSegment(
+        junctionId: String,
+        side: Side,
+        color: SignalColor,
+        startMs: Long,
+        durationMs: Long,
+    ) {
+        if (durationMs < 1_000L) return
+        addSample(SignalSample(junctionId, side, color, startMs, SampleSource.MANUAL_ENTRY,
+            durationMs = durationMs))
+    }
+
+    /**
+     * Feed one completed stop. Matches a known junction and records the red
+     * wait; otherwise clusters it and promotes the cluster to a junction once
+     * it is clearly a repeated signal.
+     */
+    @Synchronized
+    fun recordStop(stop: StopEvent) {
+        val nearest = nearest(stop.lat, stop.lng, MATCH_RADIUS_M)
+        if (nearest != null) {
+            // Queue creep splits one red into several short stops (stop, roll
+            // 10 m, stop again). If the previous auto sample at the same
+            // junction and side ended less than a minute ago, this is the same
+            // red - extend it instead of counting a second, shorter one.
+            val last = _samples.value.lastOrNull()
+            if (last != null && last.junctionId == nearest.id && last.side == stop.side &&
+                last.source == SampleSource.AUTO_STOP && last.color == SignalColor.RED &&
+                stop.startMs - (last.atMs + last.waitMs) in 0L..60_000L
+            ) {
+                _samples.value = _samples.value.dropLast(1) +
+                    last.copy(waitMs = last.waitMs + stop.waitMs)
+                persistSamples()
+                return
+            }
+            addSample(SignalSample(
+                junctionId = nearest.id,
+                side = stop.side,
+                color = SignalColor.RED,
+                atMs = stop.startMs,
+                source = SampleSource.AUTO_STOP,
+                waitMs = stop.waitMs,
+            ))
+            return
+        }
+        _candidates.value = JunctionClusterer.add(_candidates.value, stop)
+            .takeLast(MAX_CANDIDATES)
+        val ready = _candidates.value.firstOrNull { it.promote() }
+        if (ready != null) {
+            addJunction(defaultName(ready.lat, ready.lng), ready.lat, ready.lng)
+            _candidates.value = _candidates.value.filterNot { it === ready }
+        }
+        persistCandidates()
+    }
+
+    fun nearest(lat: Double, lng: Double, maxM: Double = Double.MAX_VALUE): Junction? =
+        _junctions.value.minByOrNull { distanceM(lat, lng, it.lat, it.lng) }
+            ?.takeIf { distanceM(lat, lng, it.lat, it.lng) <= maxM }
+
+    fun samplesFor(junctionId: String): List<SignalSample> =
+        _samples.value.filter { it.junctionId == junctionId }
+
+    /**
+     * The learned model for one approach, using the current time-of-day
+     * bucket when it has enough samples, else the whole day. Null when the
+     * data is too thin or too scattered to be trusted.
+     */
+    fun modelFor(junctionId: String, side: Side, atMs: Long): PhaseModel? {
+        val junction = _junctions.value.firstOrNull { it.id == junctionId }
+        // On a free-left junction a short stop is usually a blocked queue,
+        // not red - it would drag the red estimate down.
+        val all = samplesFor(junctionId).filter { s ->
+            s.side == side && !(junction?.freeLeft == true &&
+                s.source == SampleSource.AUTO_STOP && s.color == SignalColor.RED &&
+                s.waitMs < 30_000L)
+        }
+        if (all.isEmpty()) return null
+        val bucket = timeBucket(atMs)
+        val bucketed = all.filter { timeBucket(it.atMs) == bucket }
+        val chosen = if (bucketed.size >= 10) bucketed else all
+        val key = "$junctionId|$side|${if (bucketed.size >= 10) bucket else -1}|${chosen.size}"
+        return synchronized(modelCache) {
+            if (modelCache.containsKey(key)) modelCache[key]
+            else PhaseEstimator.estimate(chosen.mapNotNull { it.toTiming() })
+                .also { modelCache[key] = it }
+        }
+    }
+
+    /** 6-hour buckets: night / morning / afternoon / evening. */
+    private fun timeBucket(atMs: Long): Int {
+        val c = Calendar.getInstance().apply { timeInMillis = atMs }
+        return c.get(Calendar.HOUR_OF_DAY) / 6
+    }
+
+    fun exportJunctions(): String = _junctions.value.joinToString("\n") {
+        "${it.name}, ${"%.6f".format(Locale.US, it.lat)}, ${"%.6f".format(Locale.US, it.lng)}"
+    }
+
+    /** Import "name, lat, lng" lines; returns how many were added. */
+    @Synchronized
+    fun importJunctions(text: String): Int {
+        var added = 0
+        text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+            .forEach { line ->
+                val parts = line.split(',').map { it.trim() }
+                if (parts.size < 3) return@forEach
+                val lat = parts[1].toDoubleOrNull() ?: return@forEach
+                val lng = parts[2].toDoubleOrNull() ?: return@forEach
+                val before = _junctions.value.size
+                addJunction(parts[0], lat, lng)
+                if (_junctions.value.size > before) added++
+            }
+        return added
+    }
+
+    private fun defaultName(lat: Double, lng: Double): String =
+        "Signal ${"%.4f".format(Locale.US, lat)}, ${"%.4f".format(Locale.US, lng)}"
+
+    // ------------------------------------------------------------------ cloud
+
+    /** Whole signal database as one JSON document for the cloud backup. */
+    fun exportDocument(): JSONObject = JSONObject().apply {
+        val junctionArray = JSONArray()
+        _junctions.value.forEach {
+            junctionArray.put(JSONObject()
+                .put("id", it.id).put("name", it.name)
+                .put("lat", it.lat).put("lng", it.lng)
+                .put("seeded", it.seeded).put("created", it.createdAtMs)
+                .put("freeLeft", it.freeLeft))
+        }
+        put("junctions", junctionArray)
+        val sampleArray = JSONArray()
+        _samples.value.forEach {
+            sampleArray.put(JSONObject()
+                .put("j", it.junctionId).put("s", it.side.name)
+                .put("c", it.color.name).put("at", it.atMs)
+                .put("src", it.source.name).put("mv", it.movement.name)
+                .put("w", it.waitMs).put("d", it.durationMs))
+        }
+        put("samples", sampleArray)
+    }
+
+    /**
+     * Merge a cloud document into the local store: union only, never deletes,
+     * so a stale cloud copy cannot wipe newer local learning. Returns new rows.
+     */
+    @Synchronized
+    fun mergeDocument(o: JSONObject): Int {
+        var added = 0
+        val known = _junctions.value.map { it.id }.toMutableSet()
+        val junctionArray = o.optJSONArray("junctions") ?: JSONArray()
+        val newJunctions = mutableListOf<Junction>()
+        for (i in 0 until junctionArray.length()) {
+            val r = junctionArray.optJSONObject(i) ?: continue
+            val id = r.optString("id")
+            if (id.isBlank() || !known.add(id)) continue
+            newJunctions += Junction(id, r.optString("name"), r.optDouble("lat"),
+                r.optDouble("lng"), r.optBoolean("seeded"), r.optLong("created"),
+                r.optBoolean("freeLeft"))
+        }
+        if (newJunctions.isNotEmpty()) {
+            _junctions.value = _junctions.value + newJunctions
+            added += newJunctions.size
+        }
+        val seen = _samples.value.map { sampleKey(it) }.toHashSet()
+        val sampleArray = o.optJSONArray("samples") ?: JSONArray()
+        val newSamples = mutableListOf<SignalSample>()
+        for (i in 0 until sampleArray.length()) {
+            val r = sampleArray.optJSONObject(i) ?: continue
+            val junctionId = r.optString("j")
+            if (_junctions.value.none { it.id == junctionId }) continue
+            val s = SignalSample(
+                junctionId = junctionId,
+                side = runCatching { Side.valueOf(r.optString("s")) }.getOrDefault(Side.NORTH),
+                color = runCatching { SignalColor.valueOf(r.optString("c")) }
+                    .getOrDefault(SignalColor.RED),
+                atMs = r.optLong("at"),
+                source = runCatching { SampleSource.valueOf(r.optString("src")) }
+                    .getOrDefault(SampleSource.AUTO_STOP),
+                movement = runCatching { Movement.valueOf(r.optString("mv")) }
+                    .getOrDefault(Movement.UNKNOWN),
+                waitMs = r.optLong("w"),
+                durationMs = r.optLong("d"),
+            )
+            if (seen.add(sampleKey(s))) newSamples += s
+        }
+        if (newSamples.isNotEmpty()) {
+            _samples.value = (_samples.value + newSamples).takeLast(MAX_SAMPLES)
+            added += newSamples.size
+        }
+        if (added > 0) {
+            persistJunctions()
+            persistSamples()
+        }
+        return added
+    }
+
+    private fun sampleKey(s: SignalSample): String =
+        "${s.junctionId}|${s.atMs}|${s.side}|${s.color}|${s.source}"
+
+    private fun junctionId(lat: Double, lng: Double): String =
+        "%.4f,%.4f".format(Locale.US, lat, lng)
+
+    // ------------------------------------------------------------ persistence
+
+    private fun encodeJunctions(list: List<Junction>): String = list.joinToString(";") {
+        listOf(it.id, it.name, it.lat.toString(), it.lng.toString(),
+            if (it.seeded) "1" else "0", it.createdAtMs.toString(),
+            if (it.freeLeft) "1" else "0").joinToString("|")
+    }
+
+    private fun encodeSamples(list: List<SignalSample>): String = list.joinToString(";") {
+        listOf(it.junctionId, it.side.name, it.color.name, it.atMs.toString(),
+            it.source.name, it.movement.name, it.waitMs.toString(),
+            it.durationMs.toString()).joinToString("|")
+    }
+
+    private fun persistJunctions(commit: Boolean = false) {
+        val editor = prefs?.edit()?.putString(KEY_JUNCTIONS, encodeJunctions(_junctions.value))
+        if (commit) editor?.commit() else editor?.apply()
+        version++
+    }
+
+    private fun persistSamples(commit: Boolean = false) {
+        val editor = prefs?.edit()?.putString(KEY_SAMPLES, encodeSamples(_samples.value))
+        if (commit) editor?.commit() else editor?.apply()
+        version++
+    }
+
+    private fun persistCandidates() {
+        val text = _candidates.value.joinToString(";") {
+            listOf(it.lat.toString(), it.lng.toString(), it.stops.toString(),
+                it.firstMs.toString(), it.lastMs.toString()).joinToString("|")
+        }
+        prefs?.edit()?.putString(KEY_CANDIDATES, text)?.apply()
+    }
+
+    private fun parseJunctions(text: String): List<Junction> =
+        text.split(';').mapNotNull { row ->
+            val p = row.split('|')
+            if (p.size < 6) return@mapNotNull null
+            val lat = p[2].toDoubleOrNull() ?: return@mapNotNull null
+            val lng = p[3].toDoubleOrNull() ?: return@mapNotNull null
+            Junction(p[0], p[1], lat, lng, p[4] == "1", p[5].toLongOrNull() ?: 0L,
+                freeLeft = p.getOrNull(6) == "1")
+        }
+
+    private fun parseSamples(text: String): List<SignalSample> =
+        text.split(';').mapNotNull { row ->
+            val p = row.split('|')
+            if (p.size < 8) return@mapNotNull null
+            SignalSample(
+                junctionId = p[0],
+                side = runCatching { Side.valueOf(p[1]) }.getOrDefault(Side.NORTH),
+                color = runCatching { SignalColor.valueOf(p[2]) }.getOrDefault(SignalColor.RED),
+                atMs = p[3].toLongOrNull() ?: return@mapNotNull null,
+                source = runCatching { SampleSource.valueOf(p[4]) }
+                    .getOrDefault(SampleSource.AUTO_STOP),
+                movement = runCatching { Movement.valueOf(p[5]) }
+                    .getOrDefault(Movement.UNKNOWN),
+                waitMs = p[6].toLongOrNull() ?: 0L,
+                durationMs = p[7].toLongOrNull() ?: 0L,
+            )
+        }
+
+    private fun parseCandidates(text: String): List<JunctionCandidate> =
+        text.split(';').mapNotNull { row ->
+            val p = row.split('|')
+            if (p.size < 5) return@mapNotNull null
+            val lat = p[0].toDoubleOrNull() ?: return@mapNotNull null
+            val lng = p[1].toDoubleOrNull() ?: return@mapNotNull null
+            JunctionCandidate(lat, lng, p[2].toIntOrNull() ?: 1,
+                p[3].toLongOrNull() ?: 0L, p[4].toLongOrNull() ?: 0L)
+        }
+}

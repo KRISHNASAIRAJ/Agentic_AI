@@ -2,6 +2,7 @@ package com.jupiterconnect
 
 import com.jupiterconnect.nav.NavInstruction
 import com.jupiterconnect.nav.NavParsing
+import com.jupiterconnect.profile.ClusterImageTransfer
 import com.jupiterconnect.session.ColdStartTracker
 import com.jupiterconnect.session.FuelFill
 import com.jupiterconnect.session.RideAnalytics
@@ -341,6 +342,76 @@ class ProtocolTest {
         // last real turn instead - that is what stops the cluster blinking.
         assertEquals("5 m", mapplsReal.maneuver)
         assertEquals(NavInstruction.STRAIGHT, mapplsReal.pictogram)
+    }
+
+    @Test
+    fun roundabout_instruction_leads_with_the_exit_number() {
+        // Google's wording, exit in the title: the first 17-byte window must
+        // already say which exit to take, with the road name after it.
+        val title = "At the roundabout, take the 2nd exit onto MG Road"
+        assertEquals(2, NavParsing.roundaboutExit(title))
+        val second = NavParsing.parse(title, "", "", "")
+        assertEquals(NavInstruction.ROUNDABOUT, second.pictogram)
+        assertEquals("EXIT 2 - MG Road", second.maneuver)
+
+        // First and third exits get their own roundabout arrows instead of
+        // the straight one every roundabout used to show.
+        val first = NavParsing.parse("At the roundabout, take the 1st exit onto A St", "", "", "")
+        assertEquals(com.jupiterconnect.nav.Pictograms.ROUNDABOUT_SLIGHT_LEFT, first.pictogram)
+        val third = NavParsing.parse("At the roundabout, take the 3rd exit onto B St", "", "", "")
+        assertEquals(com.jupiterconnect.nav.Pictograms.ROUNDABOUT_RIGHT, third.pictogram)
+
+        // Exit only in the text field, road name beside it.
+        val inText = NavParsing.parse("Roundabout", "Take the 2nd exit onto Ring Rd", "", "")
+        assertEquals("EXIT 2 - Ring Rd", inText.maneuver)
+
+        // Ordinal words, no road name anywhere.
+        assertEquals(2, NavParsing.roundaboutExit("Take the second exit"))
+        val word = NavParsing.parse("Take the second exit", "", "", "")
+        assertEquals(2, NavParsing.roundaboutExit("Take the second exit"))
+        assertEquals("EXIT 2", word.maneuver)
+
+        // A highway exit is not a roundabout - leave the instruction alone.
+        assertEquals(-1, NavParsing.roundaboutExit("Take exit 2 towards Airport"))
+        // A roundabout without an exit number keeps its usual line and icon.
+        val plain = NavParsing.parse("At the roundabout", "", "", "")
+        assertEquals(NavInstruction.ROUNDABOUT, plain.pictogram)
+        assertEquals("At the roundabout", plain.maneuver)
+    }
+
+    @Test
+    fun photo_transfer_completes_after_the_last_chunk() {
+        // 400 bytes -> 173 + 173 + 54 = 3 wire chunks.
+        val bytes = ByteArray(400) { (it % 251).toByte() }
+        assertTrue(ClusterImageTransfer.loadBytes(bytes))
+        assertEquals(3, ClusterImageTransfer.frameCount)
+
+        fun request(frame: Int) = ByteArray(7).apply {
+            this[0] = 0x5A
+            this[1] = 0x54
+            this[2] = 4 // rider profile picNo
+            this[5] = (frame ushr 8).toByte()
+            this[6] = frame.toByte()
+        }
+
+        // Ordinary chunks are served alone.
+        val first = ClusterImageTransfer.onRequest(request(0))
+        assertEquals(1, first.size)
+        assertEquals(0x55, first[0][1].toInt() and 0xFF)
+
+        // The last chunk is followed by the state=3 completion frame - the
+        // cluster never shows the image without it.
+        val last = ClusterImageTransfer.onRequest(request(2))
+        assertEquals(2, last.size)
+        val done = last.last()
+        assertEquals(0x53, done[1].toInt() and 0xFF)
+        assertEquals(3, done[7].toInt())
+        assertEquals(3, ((done[5].toInt() and 0xFF) shl 8) or (done[6].toInt() and 0xFF))
+
+        // A repeated / past-the-end request still commits the transfer.
+        assertEquals(1, ClusterImageTransfer.onRequest(request(9)).size)
+        // Requests for another picture are ignored.
+        assertTrue(ClusterImageTransfer.onRequest(request(0).apply { this[2] = 5 }).isEmpty())
     }
 
     @Test

@@ -15,12 +15,19 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Looper
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -49,8 +56,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,11 +80,15 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.jupiterconnect.session.ParkingRepository
 import com.jupiterconnect.session.ParkingSpot
+import com.jupiterconnect.session.Side
+import com.jupiterconnect.session.SignalRepository
+import com.jupiterconnect.session.distanceM
 import com.jupiterconnect.transport.ClusterRepository
 import com.jupiterconnect.ui.theme.JupiterColors
 import com.jupiterconnect.ui.theme.JupiterConnectTheme
 import com.jupiterconnect.ui.theme.JupiterMetrics
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
@@ -493,6 +506,10 @@ internal fun FindView(
     onNavigate: () -> Unit,
     onShare: () -> Unit,
     onSaveCurrent: () -> Unit,
+    signals: SignalsUi,
+    onOpenSignals: () -> Unit,
+    onOpenSignalList: () -> Unit,
+    onGreenTap: () -> Unit,
     onTab: (Int) -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -503,8 +520,13 @@ internal fun FindView(
         ParkingInfoCard(spot, address, loading, distanceM, bearing, heading,
             compassAvailable, locationGranted, onNavigate, onShare, onSaveCurrent)
         Spacer(Modifier.height(10.dp))
+        SignalsCard(signals, onOpenSignals, onOpenSignalList, onGreenTap)
+        Spacer(Modifier.height(10.dp))
     }
 }
+
+/** Which part of the Signals section the Find tab is showing. */
+private enum class SignalsView { CARD, DETAILS, LIST }
 
 /** Find tab: a phone-GPS parked-location helper. The BLE cluster cannot be
  * found once the ignition is off, so there is no "Find my cluster" control. */
@@ -535,64 +557,208 @@ fun FindScreenV2(
     }
     fun tick() = haptic.performHapticFeedback(HapticFeedbackType.LongPress)
 
-    FindView(
-        spot = spot,
-        address = address,
-        loading = loading,
-        distanceM = distanceM,
-        bearing = bearing,
-        heading = heading,
-        compassAvailable = current != null,
-        locationGranted = hasLocation(context),
-        activeTab = activeTab,
-        savedAtMs = spot?.atMs ?: 0L,
-        onSaved = {},
-        onNavigate = {
-            tick()
-            val dest = spot?.let { "${it.lat},${it.lng}" } ?: return@FindView
-            val uri = Uri.parse(
-                "https://www.google.com/maps/dir/?api=1&destination=$dest&travelmode=walking")
-            val maps = Intent(Intent.ACTION_VIEW, uri)
-                .setPackage("com.google.android.apps.maps")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (runCatching { context.startActivity(maps) }.isFailure) {
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW,
-                        Uri.parse("google.navigation:q=$dest&mode=w"))
-                        .setPackage("com.google.android.apps.maps")
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }
-            }
+    val junctions by SignalRepository.junctions.collectAsState()
+    val allSamples by SignalRepository.samples.collectAsState()
+    val candidates by SignalRepository.candidates.collectAsState()
+    val lastDeleted by SignalRepository.lastDeleted.collectAsState()
+    var signalsView by remember { mutableStateOf(SignalsView.CARD) }
+    var selectedId by remember { mutableStateOf<String?>(null) }
+    var detailSide by remember { mutableStateOf(Side.NORTH) }
+    // Keeps each Signals sub-view's scroll while another one is shown.
+    val signalStates = rememberSaveableStateHolder()
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    // Nearest junction to the rider; approach side from the GPS bearing,
+    // with the compass as a fallback while a fix has no bearing.
+    val nearest = remember(current, junctions) {
+        val loc = current
+        if (loc != null) SignalRepository.nearest(loc.latitude, loc.longitude, 2_000.0)
+        else junctions.firstOrNull()
+    }
+    val nearestDistanceM = remember(current, nearest) {
+        val loc = current
+        val junction = nearest
+        if (loc != null && junction != null) {
+            distanceM(loc.latitude, loc.longitude, junction.lat, junction.lng).toFloat()
+        } else null
+    }
+    val liveSide = remember(current, heading) {
+        val fix = current
+        if (fix != null && fix.hasBearing()) Side.of(fix.bearing) else Side.of(heading)
+    }
+    val model = remember(nearest, liveSide, nowMs / 30_000L, allSamples.size) {
+        nearest?.let { SignalRepository.modelFor(it.id, liveSide, nowMs) }
+    }
+    val sampleCounts = remember(junctions, allSamples) {
+        allSamples.groupingBy { it.junctionId }.eachCount()
+    }
+    val signalsUi = SignalsUi(
+        junction = nearest,
+        distanceM = nearestDistanceM,
+        side = liveSide,
+        model = model,
+        prediction = model?.predict(nowMs),
+        samples = nearest?.let { sampleCounts[it.id] ?: 0 } ?: 0,
+        junctionCount = junctions.size,
+        sideCounts = Side.values().map { side ->
+            allSamples.count { it.junctionId == nearest?.id && it.side == side }
         },
-        onShare = {
-            tick()
-            val link = spot?.let { "https://www.google.com/maps/search/?api=1&query=${it.lat},${it.lng}" }
-                ?: return@FindView
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, "Scooter parked here: $link")
-            }
-            runCatching {
-                context.startActivity(Intent.createChooser(send, "Share location"))
-            }
-        },
-        onSaveCurrent = {
-            tick()
-            if (!hasLocation(context)) {
-                onRequestLocationPermission()
-            } else {
-                val fix = current
-                if (fix != null) {
-                    ParkingRepository.save(fix.latitude, fix.longitude, fix.accuracy,
-                        System.currentTimeMillis(), approximate = fix.accuracy > 50f)
-                } else {
-                    ClusterRepository.refreshParkedLocation()
-                }
-            }
-        },
-        onTab = onTab,
-        onSettings = onSettings,
+        near = (nearestDistanceM ?: Float.MAX_VALUE) < 250f,
     )
+
+    AnimatedContent(
+        targetState = signalsView,
+        transitionSpec = {
+            // Deeper views (details/list) come in from the right; going back
+            // to the card comes in from the left.
+            val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+            (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { dir * it / 5 }) togetherWith
+                (fadeOut(tween(160)) +
+                    slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -dir * it / 8 })
+        },
+        label = "signalsView",
+    ) { view ->
+    signalStates.SaveableStateProvider(view.name + (selectedId ?: "")) {
+        when (view) {
+        SignalsView.CARD -> FindView(
+            spot = spot,
+            address = address,
+            loading = loading,
+            distanceM = distanceM,
+            bearing = bearing,
+            heading = heading,
+            compassAvailable = current != null,
+            locationGranted = hasLocation(context),
+            activeTab = activeTab,
+            savedAtMs = spot?.atMs ?: 0L,
+            onSaved = {},
+            onNavigate = {
+                tick()
+                val dest = spot?.let { "${it.lat},${it.lng}" } ?: return@FindView
+                val uri = Uri.parse(
+                    "https://www.google.com/maps/dir/?api=1&destination=$dest&travelmode=walking")
+                val maps = Intent(Intent.ACTION_VIEW, uri)
+                    .setPackage("com.google.android.apps.maps")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (runCatching { context.startActivity(maps) }.isFailure) {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW,
+                            Uri.parse("google.navigation:q=$dest&mode=w"))
+                            .setPackage("com.google.android.apps.maps")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                }
+            },
+            onShare = {
+                tick()
+                val link = spot?.let { "https://www.google.com/maps/search/?api=1&query=${it.lat},${it.lng}" }
+                    ?: return@FindView
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, "Scooter parked here: $link")
+                }
+                runCatching {
+                    context.startActivity(Intent.createChooser(send, "Share location"))
+                }
+            },
+            onSaveCurrent = {
+                tick()
+                if (!hasLocation(context)) {
+                    onRequestLocationPermission()
+                } else {
+                    val fix = current
+                    if (fix != null) {
+                        ParkingRepository.save(fix.latitude, fix.longitude, fix.accuracy,
+                            System.currentTimeMillis(), approximate = fix.accuracy > 50f)
+                    } else {
+                        ClusterRepository.refreshParkedLocation()
+                    }
+                }
+            },
+            signals = signalsUi,
+            onOpenSignals = {
+                selectedId = nearest?.id
+                detailSide = liveSide
+                signalsView = SignalsView.DETAILS
+            },
+            onOpenSignalList = { signalsView = SignalsView.LIST },
+            onGreenTap = { nearest?.let { SignalRepository.addGreenTap(it.id, liveSide) } },
+            onTab = onTab,
+            onSettings = onSettings,
+        )
+
+        SignalsView.LIST -> JupiterShell("Signals", "ALL JUNCTIONS", activeTab, onTab, onSettings) {
+            SignalListContent(
+                junctions = junctions,
+                sampleCounts = sampleCounts,
+                candidates = candidates,
+                lastDeleted = lastDeleted,
+                onRestore = { SignalRepository.restoreLastDeleted() },
+                onOpen = {
+                    selectedId = it.id
+                    detailSide = liveSide
+                    signalsView = SignalsView.DETAILS
+                },
+                onBack = { signalsView = SignalsView.CARD },
+                onImport = { SignalRepository.importJunctions(it) },
+            )
+        }
+
+        SignalsView.DETAILS -> {
+            val junction = junctions.firstOrNull { it.id == selectedId }
+            if (junction == null) {
+                JupiterShell("Signals", "JUNCTION", activeTab, onTab, onSettings) {
+                    Text("This junction no longer exists.", fontSize = 14.sp,
+                        color = JupiterColors.OnSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                    SecondaryButton("Back", { signalsView = SignalsView.LIST })
+                }
+            } else {
+                val junctionSamples = allSamples.filter { it.junctionId == junction.id }
+                val detailModel = remember(junction.id, detailSide, nowMs / 30_000L,
+                    junctionSamples.size) {
+                    SignalRepository.modelFor(junction.id, detailSide, nowMs)
+                }
+                JupiterShell("Signals", "JUNCTION", activeTab, onTab, onSettings) {
+                    SignalDetailsContent(
+                        junction = junction,
+                        samples = junctionSamples,
+                        side = detailSide,
+                        onSide = { detailSide = it },
+                        model = detailModel,
+                        prediction = detailModel?.predict(nowMs),
+                        onBack = { signalsView = SignalsView.CARD },
+                        onRename = { SignalRepository.rename(junction.id, it) },
+                        onDelete = {
+                            SignalRepository.remove(junction.id)
+                            signalsView = SignalsView.LIST
+                        },
+                        onRecorded = { side, s ->
+                            SignalRepository.addRecordedSegment(junction.id, side,
+                                s.color, s.startMs, s.durationMs)
+                        },
+                        onGreenTap = {
+                            SignalRepository.addGreenTap(junction.id, detailSide)
+                        },
+                        onFreeLeft = {
+                            SignalRepository.setFreeLeft(junction.id, it)
+                        },
+                        onClearSamples = {
+                            SignalRepository.clearSamples(junction.id)
+                        },
+                    )
+                }
+            }
+        }
+        }
+        }
+    }
 }
 
 @Preview(showBackground = true, name = "No location saved")
@@ -604,6 +770,7 @@ private fun PreviewFindEmpty() {
             bearing = 0f, heading = 0f, compassAvailable = false,
             locationGranted = true, activeTab = 3, savedAtMs = 0L,
             onSaved = {}, onNavigate = {}, onShare = {}, onSaveCurrent = {},
+            signals = SignalsUi(), onOpenSignals = {}, onOpenSignalList = {}, onGreenTap = {},
             onTab = {}, onSettings = {},
         )
     }
@@ -622,6 +789,7 @@ private fun PreviewFindSaved() {
             compassAvailable = true, locationGranted = true,
             activeTab = 3, savedAtMs = System.currentTimeMillis(),
             onSaved = {}, onNavigate = {}, onShare = {}, onSaveCurrent = {},
+            signals = SignalsUi(), onOpenSignals = {}, onOpenSignalList = {}, onGreenTap = {},
             onTab = {}, onSettings = {},
         )
     }
@@ -637,6 +805,7 @@ private fun PreviewFindLoading() {
             bearing = 0f, heading = 0f, compassAvailable = false,
             locationGranted = true, activeTab = 3, savedAtMs = 0L,
             onSaved = {}, onNavigate = {}, onShare = {}, onSaveCurrent = {},
+            signals = SignalsUi(), onOpenSignals = {}, onOpenSignalList = {}, onGreenTap = {},
             onTab = {}, onSettings = {},
         )
     }

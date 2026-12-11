@@ -11,7 +11,9 @@
          keys, JWTs, api_key/password/secret/token assignments).
          Findings report file:line only - matched values are never printed.
       3. Testing readiness: JUnit tests exist, none skipped (@Ignore/@Disabled).
-      4. Build gate: :app:testDebugUnitTest + :app:lintDebug + :app:assembleDebug.
+      4. Build gate: :app:testDebugUnitTest + :app:lintDebug + :app:assembleDebug
+         (with -PminifyDebug=true, so the APK under test is the R8-shrunk one
+         CI ships).
 
     Run before EVERY commit and APK build. CI (.github/workflows/android.yml)
     enforces the same test/lint/build steps on pull requests.
@@ -96,8 +98,8 @@ if (-not $SkipBuild) {
     if (-not $env:ANDROID_HOME -and (Test-Path "$env:LOCALAPPDATA\Android\Sdk")) {
         $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
     }
-    Write-Host 'Running Gradle gate: testDebugUnitTest + lintDebug + assembleDebug ...'
-    & .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon 2>&1 |
+    Write-Host 'Running Gradle gate: testDebugUnitTest + lintDebug + assembleDebug (R8-shrunk) ...'
+    & .\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug "-PminifyDebug=true" --no-daemon 2>&1 |
         Select-Object -Last 15
     Report 'Gradle gate (tests + lint + build)' ($LASTEXITCODE -eq 0)
 } else {

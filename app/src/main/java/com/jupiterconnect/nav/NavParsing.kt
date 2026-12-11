@@ -58,6 +58,21 @@ object NavParsing {
     private val ARRIVAL_TEXT = Regex(
         """\s*(?:arrive|arrival|eta|expected)\b[^,;]*""", RegexOption.IGNORE_CASE)
 
+    /** Ordinal-word exits Maps uses ("take the second exit"). */
+    private val EXIT_WORDS = mapOf(
+        "first" to 1, "second" to 2, "third" to 3, "fourth" to 4,
+        "fifth" to 5, "sixth" to 6, "seventh" to 7, "eighth" to 8,
+    )
+    private val EXIT_ORDINAL = Regex("""\b(\d+)(?:st|nd|rd|th)\s+exit\b""", RegexOption.IGNORE_CASE)
+    private val EXIT_WORD = Regex(
+        """\b(first|second|third|fourth|fifth|sixth|seventh|eighth)\s+exit\b""",
+        RegexOption.IGNORE_CASE)
+    private val EXIT_PLAIN = Regex("""\bexit\s+(\d+)\b""", RegexOption.IGNORE_CASE)
+    private val EXIT_TAIL = Regex("""\bexit\b(.*)$""", RegexOption.IGNORE_CASE)
+    private val LEADING_COUNT = Regex("""^\s*\d+(?:st|nd|rd|th)?""")
+    private val LEADING_JOIN = Regex(
+        """^\s*(?:the\s+)?(?:onto|on|towards|toward|to|for|at|via)\b""", RegexOption.IGNORE_CASE)
+
     /**
      * Total distance remaining to the destination (the cluster's "km left"
      * field beside the ETA). Maps usually does NOT publish this in the
@@ -306,6 +321,47 @@ object NavParsing {
         return -1
     }
 
+    /**
+     * Roundabout exit number from any instruction text, or -1.
+     * "take the 2nd exit" / "take the second exit" are roundabout wording
+     * wherever they appear; a bare "exit 2" only counts when the same text
+     * says roundabout (a highway interchange is not a roundabout).
+     */
+    fun roundaboutExit(vararg texts: String): Int {
+        for (t in texts) {
+            if (t.isBlank()) continue
+            EXIT_ORDINAL.find(t)?.groupValues?.get(1)?.toIntOrNull()
+                ?.let { if (it in 1..12) return it }
+            EXIT_WORD.find(t)?.groupValues?.get(1)?.lowercase()
+                ?.let { EXIT_WORDS[it] }?.let { return it }
+            if (t.contains("roundabout", true)) {
+                EXIT_PLAIN.find(t)?.groupValues?.get(1)?.toIntOrNull()
+                    ?.let { if (it in 1..12) return it }
+            }
+        }
+        return -1
+    }
+
+    /**
+     * Road name that follows the exit phrase ("...take the 2nd exit onto
+     * MG Road" -> "MG Road"). Empty when no field names a road.
+     */
+    private fun roadAfterExit(vararg texts: String): String {
+        for (t in texts) {
+            val tail = EXIT_TAIL.find(t)?.groupValues?.get(1) ?: continue
+            val road = tail
+                .replace(LEADING_COUNT, "")
+                .replace(LEADING_JOIN, "")
+                .replace(ARRIVAL_TEXT, "")
+                .replace(CLOCK, "")
+                .replace(DISTANCE, "")
+                .substringBefore(',')
+                .trim(' ', '-', '.', '·', '•', ':')
+            if (road.length >= 2) return road
+        }
+        return ""
+    }
+
     fun parse(title: String, text: String, bigText: String, subText: String): ParsedNav {
         val all = listOf(title, text, bigText, subText).joinToString(" ")
 
@@ -353,13 +409,16 @@ object NavParsing {
             """^\s*\d+(?:[.,]\d+)?\s*(?:km|mi|ft|m)\s*[·•|\-\u2013\u2014:]\s*""",
             RegexOption.IGNORE_CASE)
         val maneuverSource = title.replace(LEADING_DISTANCE, "").trim()
-        val pictogram = Pictograms.fromText(maneuverSource)
-            ?: Pictograms.fromText(title)
-            ?: Pictograms.fromText(all)
-            ?: NavInstruction.STRAIGHT
-        val maneuver = maneuverSource.ifBlank {
-            listOf(text, bigText, subText).firstOrNull { it.isNotBlank() }.orEmpty()
-        }.take(17)
+        // Roundabouts: "At the roundabout, take the 2nd exit onto MG Road"
+        // truncated to 17 bytes is "At the roundabo" - the exit number never
+        // reaches the rider. Restructure the line to lead with the exit so
+        // the first window already says which exit to take.
+        val exit = roundaboutExit(maneuverSource, title, text, bigText, subText)
+        val pictogram = if (exit > 0) Pictograms.roundaboutForExit(exit)
+            else Pictograms.fromText(maneuverSource)
+                ?: Pictograms.fromText(title)
+                ?: Pictograms.fromText(all)
+                ?: NavInstruction.STRAIGHT
 
         val street = listOf(text, bigText, subText, title)
             .map {
@@ -369,6 +428,21 @@ object NavParsing {
                     .trim(' ', '-', ',', '.')
             }
             .firstOrNull { it.length > 2 && !it.matches(ETA) && CLOCK.find(it) == null } ?: ""
+
+        val maneuver = if (exit > 0) {
+            val road = roadAfterExit(maneuverSource, title, text, bigText, subText)
+                .ifBlank { street }
+                .takeIf {
+                    it.isNotBlank() && !it.contains("exit", true) &&
+                        !it.contains("roundabout", true)
+                }
+                .orEmpty()
+            "EXIT $exit" + if (road.isNotBlank()) " - $road" else ""
+        } else {
+            maneuverSource.ifBlank {
+                listOf(text, bigText, subText).firstOrNull { it.isNotBlank() }.orEmpty()
+            }
+        }.take(17)
 
         return ParsedNav(maneuver, street, distance, eta, pictogram)
     }

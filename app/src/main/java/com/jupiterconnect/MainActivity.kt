@@ -19,9 +19,14 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -56,6 +61,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -101,6 +107,7 @@ class MainActivity : ComponentActivity() {
         // Initialise local and cloud state before the first composition so a
         // signed-in rider never briefly sees "OFFLINE" or an empty Rides tab.
         RideStore.init(this)
+        com.jupiterconnect.session.SignalRepository.init(this)
         com.jupiterconnect.sync.SupabaseClient.init(this)
         com.jupiterconnect.session.CloudGarageStore.init(this)
         ClusterRepository.initPrefs(this)
@@ -130,6 +137,9 @@ fun JupiterApp() {
     var mirroring by remember { mutableStateOf(ClusterRepository.mirroring.value) }
     var phoneMirroring by remember { mutableStateOf(loadPhoneMirroring(context)) }
     val drivingMode by ClusterRepository.drivingMode.collectAsState()
+    // Each tab keeps its scroll position (rememberSaveable) while another tab
+    // is shown; without the holder the offset resets on every switch.
+    val tabStates = rememberSaveableStateHolder()
 
     // OEM battery optimisation freezes BLE reconnects once the screen is off.
     // Ask once when driving mode is enabled; the partial wake lock handles the
@@ -444,11 +454,22 @@ fun JupiterApp() {
                 else -> AnimatedContent(
                     targetState = selected,
                     transitionSpec = {
-                        fadeIn(tween(240, easing = FastOutSlowInEasing)) togetherWith
-                            fadeOut(tween(200, easing = FastOutSlowInEasing))
+                        // Directional: the new tab enters from the side it
+                        // lives on, so a switch reads as movement, not a
+                        // blink. Kept short (240-280 ms) to stay snappy.
+                        val dir = if (targetState > initialState) 1 else -1
+                        (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                            slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) {
+                                dir * it / 8
+                            }) togetherWith
+                            (fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                                slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) {
+                                    -dir * it / 10
+                                })
                     },
                     label = "tabSwitch",
                 ) { tab ->
+        tabStates.SaveableStateProvider(tab) {
         when (tab) {
             0 -> HomeScreenV2(
                 telemetry = telemetry,
@@ -524,12 +545,18 @@ fun JupiterApp() {
                 onRequestPermissions = { launcher.launch(permissions) },
             )
                     }
+            }
                 }
             }
         }
     }
     // Sign-out brings back the same simple sign-in screen used at startup.
-    if (showLoginDialog) {
+    AnimatedVisibility(
+        visible = showLoginDialog,
+        enter = fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+            scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.96f),
+        exit = fadeOut(tween(180)) + scaleOut(tween(200), targetScale = 0.98f),
+    ) {
         com.jupiterconnect.ui.LoginScreen(
             onSuccess = {
                 cloudEmail = com.jupiterconnect.sync.SupabaseClient.currentEmail()

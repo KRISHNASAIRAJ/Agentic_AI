@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
@@ -45,7 +46,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -99,6 +100,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -170,7 +172,7 @@ fun JupiterShell(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Box(Modifier.fillMaxSize().background(JupiterColors.Surface)) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState())) {
             // Keep the header out of the status/notification bar.
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
             Row(
@@ -207,7 +209,7 @@ fun JupiterShell(
                     Modifier.weight(1f).fillMaxHeight().padding(vertical = 5.dp)
                         .clip(RoundedCornerShape(JupiterMetrics.Button))
                         .background(if (selected) JupiterColors.ActiveTab else Color.Transparent)
-                        .clickable { onTab(i) },
+                        .pressClickable { onTab(i) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -222,6 +224,14 @@ fun JupiterShell(
         }
     }
 }
+
+/**
+ * Scroll state that survives tab and screen switches: rememberSaveable inside
+ * a SaveableStateHolder restores the offset when the screen returns.
+ */
+@Composable
+internal fun rememberPersistentScrollState(): ScrollState =
+    rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
 
 /** One section-label style: 11sp, tracked once, never shouty. */
 @Composable
@@ -377,23 +387,22 @@ private fun ColdStartCardV2() {
 
     val targetProgress = if (engineOff || noData) 0f
         else state.progress.coerceIn(0, 100) / 100f
-    // Slow crawl, not 3%-per-degree steps: the target only moves when the
-    // cluster temperature ticks up a whole degree, so animate toward it
-    // over a duration scaled by the gap (~450 ms per percent, 0.6-4 s) -
-    // the percentage creeps continuously instead of jumping 3% at a time.
+    // Short, honest tween: the cluster reports whole degrees, so progress
+    // arrives in ~3% steps. 650 ms smooths each step. (The old code stretched
+    // the tween over a predicted "time until the next degree", which made the
+    // bar crawl at 1% while the engine was already 6°C warmer than start.)
     val progressAnim = remember { Animatable(targetProgress) }
     LaunchedEffect(targetProgress) {
-        if (reduceMotion || engineOff || noData) {
+        // Idle-stop cuts the engine at signals: hold the bar there instead of
+        // emptying a warm engine's progress on every red light. Same when the
+        // cluster has no temperature data.
+        if (engineOff || noData) return@LaunchedEffect
+        if (reduceMotion || targetProgress <= progressAnim.value) {
             progressAnim.snapTo(targetProgress)
         } else {
-            val deltaPct = (targetProgress - progressAnim.value) * 100f
-            val adeltaPct = if (deltaPct < 0f) -deltaPct else deltaPct
             progressAnim.animateTo(
                 targetProgress,
-                tween(
-                    durationMillis = (adeltaPct * 450f).toInt().coerceIn(600, 4000),
-                    easing = FastOutSlowInEasing,
-                ),
+                tween(650, easing = FastOutSlowInEasing),
             )
         }
     }
@@ -680,9 +689,9 @@ fun HomeScreenV2(
                             }.format(java.util.Date(lastSeenMs))
                         } else null
                     }
-                    Box(Modifier.size(104.dp).align(Alignment.CenterHorizontally),
+                    Box(Modifier.size(120.dp).align(Alignment.CenterHorizontally),
                         contentAlignment = Alignment.Center) {
-                        Canvas(Modifier.size(104.dp)) {
+                        Canvas(Modifier.size(120.dp)) {
                             val stroke = 9.dp.toPx()
                             val inset = stroke / 2 + 3.dp.toPx()
                             val arc = Size(size.width - inset * 2, size.height - inset * 2)
@@ -918,7 +927,7 @@ fun LiveGraphScreen(
     val allTimeTop by RideStore.allTimeTopSpeed.collectAsState()
 
     Box(Modifier.fillMaxSize().background(JupiterColors.Surface)) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState())) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1192,7 +1201,7 @@ fun RidesScreenV2(
                         color = JupiterColors.Accent, maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
-                if (expanded) {
+                AnimatedExpand(expanded) {
                     Spacer(Modifier.height(12.dp))
                     Text("Idle ${r.idleMin} min · Max ${r.topSpeedKmh} km/h",
                         fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
@@ -1216,26 +1225,54 @@ fun RidesScreenV2(
 }
 
 /**
- * Expanded coach commentary for one ride: headline, evidence bullets, and
- * the single focus tip for the next ride. Null-safe items are simply omitted.
+ * Expanded coach commentary for one ride: a score header, the headline and
+ * cost estimate, evidence bullets, and the single focus tip in its own box.
  */
 @Composable
 private fun RideCoachBlock(coach: RideCommentaryEngine.RideCommentary) {
-    Label("COACH")
-    Spacer(Modifier.height(6.dp))
-    val scoreLine = "Eco ${coach.ecoScore}" +
-        if (coach.smoothScore != null) " · Smooth ${coach.smoothScore}" else ""
-    Text("${coach.headline} · $scoreLine", fontSize = 14.sp,
-        fontWeight = FontWeight.Medium, color = JupiterColors.OnSurface)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Label("COACH")
+        Spacer(Modifier.weight(1f))
+        CoachChip("Eco ${coach.ecoScore}")
+        if (coach.smoothScore != null) {
+            Spacer(Modifier.width(6.dp))
+            CoachChip("Smooth ${coach.smoothScore}")
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    Text(coach.headline, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+        color = JupiterColors.OnSurface)
+    coach.costLine?.let {
+        Spacer(Modifier.height(2.dp))
+        Text(it, fontSize = 12.sp, color = JupiterColors.Accent)
+    }
+    if (coach.bullets.isNotEmpty()) Spacer(Modifier.height(8.dp))
     coach.bullets.forEach { bullet ->
-        Spacer(Modifier.height(4.dp))
-        Text("• $bullet", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+        Row(Modifier.padding(vertical = 2.dp)) {
+            Text("\u2022", fontSize = 12.sp, color = JupiterColors.Accent)
+            Spacer(Modifier.width(6.dp))
+            Text(bullet, fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+        }
     }
-    if (coach.focusTip != null) {
-        Spacer(Modifier.height(6.dp))
-        Text("FOCUS · ${coach.focusTip}", fontSize = 12.sp,
-            color = JupiterColors.Accent)
+    coach.focusTip?.let { tip ->
+        Spacer(Modifier.height(8.dp))
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(JupiterMetrics.Chip))
+                .background(JupiterColors.RedTint).padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Text("FOCUS", fontSize = 10.sp, color = JupiterColors.Accent, letterSpacing = 1.sp)
+            Spacer(Modifier.height(2.dp))
+            Text(tip, fontSize = 12.sp, color = JupiterColors.OnSurface)
+        }
     }
+}
+
+/** Small pill for a coach score ("Eco 82"). */
+@Composable
+private fun CoachChip(text: String) {
+    Text(text, fontSize = 10.sp, color = JupiterColors.Accent,
+        modifier = Modifier.clip(RoundedCornerShape(50)).background(JupiterColors.RedTint)
+            .padding(horizontal = 8.dp, vertical = 3.dp))
 }
 
 /** One expandable ride card, shared by the Rides tab and the All rides screen. */
@@ -1253,7 +1290,7 @@ private fun RideCard(
         if (coachOn) RideCommentaryEngine.forRide(
             r, historyDesc, overspeedLimitKmh, fuelPricePerLitreRupees) else null
     }
-    RedCard(modifier = Modifier.clickable { onToggle() }) {
+    RedCard(modifier = Modifier.pressClickable { onToggle() }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             ScooterBadge("Ride")
             Spacer(Modifier.width(12.dp))
@@ -1285,7 +1322,7 @@ private fun RideCard(
                 color = JupiterColors.Accent, maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
-        if (expanded) {
+        AnimatedExpand(expanded) {
             Spacer(Modifier.height(12.dp))
             val eco = RideAnalytics.ecoScore(r)
             Text("Idle ${r.idleMin} min · Eco ${eco.score}/100",
@@ -1313,7 +1350,7 @@ fun AllRidesScreen(rides: List<Ride>, onBack: () -> Unit) {
             ?.let { (it.amountPaise / 100.0) / it.liters }
     }
     Box(Modifier.fillMaxSize().background(JupiterColors.Surface)) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState())) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = JupiterMetrics.Screen,
@@ -1371,7 +1408,7 @@ fun AllDevicesScreen(
     onBack: () -> Unit,
 ) {
     Box(Modifier.fillMaxSize().background(JupiterColors.Surface)) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState())) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = JupiterMetrics.Screen,
@@ -1599,7 +1636,7 @@ fun AllServiceIssuesScreen(onBack: () -> Unit) {
     val issues by CloudGarageStore.issues.collectAsState()
     var selected by remember { mutableStateOf<ServiceIssue?>(null) }
     Box(Modifier.fillMaxSize().background(JupiterColors.Surface)) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState())) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = JupiterMetrics.Screen,

@@ -22,6 +22,11 @@ if (supabaseAnonKey.isBlank()) {
     )
 }
 
+// CI (and the AppDoctor gate) build the installable APK with
+// -PminifyDebug=true so the debug artifact is R8-shrunk too; plain local debug
+// builds stay unminified for fast iteration.
+val minifyDebugApk = providers.gradleProperty("minifyDebug").getOrNull() == "true"
+
 android {
     namespace = "com.jupiterconnect"
     compileSdk = 35
@@ -60,15 +65,36 @@ android {
         // use the shared Android Debug key and `adb install -r` (or a tapped
         // update) fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE.
         debug {
-            isMinifyEnabled = false
+            isMinifyEnabled = minifyDebugApk
+            isShrinkResources = minifyDebugApk
             signingConfig = signingConfigs.findByName("release")
                 ?: signingConfigs.getByName("debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
         release {
-            isMinifyEnabled = false
+            // R8 removes unused code and resources (the whole icon pack is
+            // referenced through a handful of vectors) without changing any
+            // screen or behaviour. Mapping files are kept per build.
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = signingConfigs.findByName("release")
                 ?: signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "META-INF/LICENSE.md",
+                "META-INF/LICENSE-notice.md",
+                "META-INF/*.version",
+            )
         }
     }
 
@@ -115,9 +141,8 @@ dependencies {
     // pin the matching modern fragment explicitly.
     implementation("androidx.fragment:fragment-ktx:1.8.5")
 
-    // 2x2 "Last ride" home-screen widget.
-    implementation("androidx.glance:glance-appwidget:1.1.0")
-    implementation("androidx.glance:glance-material3:1.1.0")
+    // 2x2 "Last ride" home-screen widget (classic RemoteViews - the Glance
+    // widget was replaced because launchers failed to load it).
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

@@ -1,0 +1,152 @@
+package com.jupiterconnect
+
+import com.jupiterconnect.session.JunctionClusterer
+import com.jupiterconnect.session.Phase
+import com.jupiterconnect.session.PhaseEstimator
+import com.jupiterconnect.session.Side
+import com.jupiterconnect.session.SignalFix
+import com.jupiterconnect.session.StopEvent
+import com.jupiterconnect.session.StopTracker
+import com.jupiterconnect.session.TimingSample
+import com.jupiterconnect.session.distanceM
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SignalLearningTest {
+
+    private fun fix(speed: Float, bearing: Float, atMs: Long) =
+        SignalFix(17.4140, 78.3330, speed, bearing, atMs)
+
+    @Test
+    fun stop_tracker_emits_one_stop_with_wait_and_side() {
+        val tracker = StopTracker()
+        assertNull(tracker.feed(fix(8f, 90f, 0L)))
+        assertNull(tracker.feed(fix(0.5f, 0f, 1_000L)))
+        assertNull(tracker.feed(fix(0.3f, 0f, 11_000L)))
+        val stop = tracker.feed(fix(6f, 90f, 12_000L))
+        assertNotNull(stop)
+        assertEquals(11_000L, stop!!.waitMs)
+        assertEquals(Side.EAST, stop.side)
+    }
+
+    @Test
+    fun stop_tracker_ignores_short_stops() {
+        val tracker = StopTracker()
+        tracker.feed(fix(8f, 0f, 0L))
+        tracker.feed(fix(0f, 0f, 1_000L))
+        assertNull(tracker.feed(fix(6f, 0f, 3_000L)))
+    }
+
+    @Test
+    fun stop_tracker_needs_movement_before_a_stop() {
+        // Ignition on at home: stopped first, then rides off - not a signal.
+        val tracker = StopTracker()
+        tracker.feed(fix(0f, 0f, 0L))
+        assertNull(tracker.feed(fix(6f, 0f, 30_000L)))
+        // A real stop after riding does count.
+        tracker.feed(fix(0f, 0f, 40_000L))
+        val stop = tracker.feed(fix(6f, 0f, 70_000L))
+        assertNotNull(stop)
+    }
+
+    @Test
+    fun stop_tracker_discards_a_park() {
+        val tracker = StopTracker()
+        tracker.feed(fix(8f, 0f, 0L))
+        tracker.feed(fix(0f, 0f, 10_000L))
+        // Ignition stayed on for an hour, then moved: not a signal wait.
+        assertNull(tracker.feed(fix(6f, 0f, 3_610_000L)))
+    }
+
+    @Test
+    fun side_arrows_follow_heading() {
+        assertEquals(Side.NORTH, Side.of(0f))
+        assertEquals(Side.EAST, Side.of(90f))
+        assertEquals(Side.SOUTH, Side.of(180f))
+        assertEquals(Side.WEST, Side.of(270f))
+        assertEquals(Side.NORTH, Side.of(359f))
+        assertEquals(Side.NORTH, Side.of(-10f))
+    }
+
+    @Test
+    fun distance_is_in_metres() {
+        val d = distanceM(17.4140, 78.3330, 17.4240, 78.3330)
+        assertTrue("expected ~1.1 km, got $d", d in 1_050.0..1_170.0)
+    }
+
+    /** GT Reddy-like cycle: 25 s green, 3 s amber, 32 s red, offset 10 s. */
+    private fun syntheticSamples(): List<TimingSample> {
+        val offset = 10_000L
+        val cycle = 60_000L
+        val jitter = longArrayOf(0, 1_000, -2_000, 2_000, -1_000, 1_000)
+        val starts = jitter.indices.map { offset + it * cycle + jitter[it] }
+        return starts.map { TimingSample(it, TimingSample.Kind.GREEN_START) } +
+            starts.map { TimingSample(it + 25_000L, TimingSample.Kind.AMBER_START) } +
+            // 12 s into red, waited the remaining 20 s until the next green.
+            starts.map { TimingSample(it + 40_000L, TimingSample.Kind.RED_WAIT, waitMs = 20_000L) }
+    }
+
+    @Test
+    fun estimator_recovers_cycle_green_and_offset() {
+        val model = PhaseEstimator.estimate(syntheticSamples())
+        assertNotNull(model)
+        assertEquals(60, model!!.cycleSec)
+        assertEquals(25, model.greenSec)
+        assertEquals(3, model.amberSec)
+        assertEquals(32, model.redSec)
+        assertEquals(10, model.greenStartSec)
+        assertTrue(model.confidence > 0.5f)
+    }
+
+    @Test
+    fun prediction_counts_down_green_amber_red() {
+        val model = PhaseEstimator.estimate(syntheticSamples())!!
+        val green = model.predict(15_000L) // 5 s into green
+        assertEquals(Phase.GREEN, green.phase)
+        assertEquals(20, green.secondsLeft)
+        val amber = model.predict(36_000L) // 1 s into amber
+        assertEquals(Phase.AMBER, amber.phase)
+        assertEquals(2, amber.secondsLeft)
+        val red = model.predict(50_000L) // 10 s into red
+        assertEquals(Phase.RED, red.phase)
+        assertEquals(20, red.secondsLeft)
+    }
+
+    @Test
+    fun estimator_needs_enough_anchors() {
+        val few = listOf(
+            TimingSample(0L, TimingSample.Kind.GREEN_START),
+            TimingSample(60_000L, TimingSample.Kind.GREEN_START),
+        )
+        assertNull(PhaseEstimator.estimate(few))
+    }
+
+    @Test
+    fun cluster_needs_repeats_across_time_before_promoting() {
+        fun stop(at: Long) = StopEvent(17.4140, 78.3330, Side.NORTH, at, at + 30_000L)
+        var list = JunctionClusterer.add(emptyList(), stop(0L))
+        assertEquals(1, list.size)
+        assertTrue(!list[0].promote())
+        // A creep 60 s later is the same visit - still one stop.
+        list = JunctionClusterer.add(list, stop(60_000L))
+        assertEquals(1, list[0].stops)
+        assertTrue(!list[0].promote())
+        list = JunctionClusterer.add(list, stop(2 * 3_600_000L))
+        assertEquals(2, list[0].stops)
+        assertTrue(!list[0].promote())
+        list = JunctionClusterer.add(list, stop(5 * 3_600_000L))
+        assertEquals(3, list[0].stops)
+        assertTrue(list[0].promote())
+    }
+
+    @Test
+    fun cluster_separates_distant_stops() {
+        fun stop(lat: Double, at: Long) = StopEvent(lat, 78.3330, Side.NORTH, at, at + 30_000L)
+        var list = JunctionClusterer.add(emptyList(), stop(17.4140, 0L))
+        list = JunctionClusterer.add(list, stop(17.5000, 60_000L))
+        assertEquals(2, list.size)
+    }
+}

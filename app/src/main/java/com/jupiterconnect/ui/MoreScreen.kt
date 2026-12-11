@@ -91,12 +91,16 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -367,7 +371,7 @@ private fun MorePillButton(
             .clip(RoundedCornerShape(50.dp))
             .background(if (filled) MoreRed else Color.Transparent)
             .then(if (!filled) Modifier.border(1.dp, MoreRed, RoundedCornerShape(50.dp)) else Modifier)
-            .clickable(onClick = onClick),
+            .pressClickable(onClick = onClick),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -393,7 +397,7 @@ private fun SegmentChip(
             .clip(RoundedCornerShape(50.dp))
             .background(if (selected) MoreRedTint else MoreChipBg)
             .border(1.dp, if (selected) MoreRed else MoreBorder, RoundedCornerShape(50.dp))
-            .clickable(onClick = onClick),
+            .pressClickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium,
@@ -663,7 +667,7 @@ private fun ClusterCard(
                     .clip(RoundedCornerShape(24.dp))
                     .background(MoreBg)
                     .border(1.dp, MoreBorder, RoundedCornerShape(24.dp))
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(rememberPersistentScrollState())
                     .padding(horizontal = 16.dp, vertical = 14.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1428,18 +1432,31 @@ private fun PermissionsSubScreen(
     )
     val granted = items.count { it.ok }
     val batteryContext = LocalContext.current
-    val ignoringBattery = remember {
+    val batteryLifecycle = LocalLifecycleOwner.current
+    fun readIgnoringBattery(): Boolean =
         (batteryContext.getSystemService(Context.POWER_SERVICE) as? PowerManager)
             ?.isIgnoringBatteryOptimizations(batteryContext.packageName) == true
-    }
-    // Android's own app-standby kill switch. OxygenOS can also revert the
-    // battery/setting toggles after an OS update, so this is re-read every
-    // time this screen composes rather than cached at first launch.
-    val bgRestricted = remember {
+    // Android's own app-standby kill switch. The OxygenOS switches are
+    // separate and cannot be read from an app.
+    fun readBgRestricted(): Boolean =
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
             (batteryContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
                 ?.isBackgroundRestricted == true
         } else false
+    var ignoringBattery by remember { mutableStateOf(readIgnoringBattery()) }
+    var bgRestricted by remember { mutableStateOf(readBgRestricted()) }
+    // Both toggles are changed in system Settings while the app is paused, so
+    // re-read on every resume. Cached at first compose, the card kept showing
+    // Fix even after the rider had already granted the exemption.
+    DisposableEffect(batteryLifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                ignoringBattery = readIgnoringBattery()
+                bgRestricted = readBgRestricted()
+            }
+        }
+        batteryLifecycle.lifecycle.addObserver(observer)
+        onDispose { batteryLifecycle.lifecycle.removeObserver(observer) }
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         MoreCard(Modifier.fillMaxWidth()) {
@@ -1531,7 +1548,7 @@ private fun PermissionsSubScreen(
                     Column(Modifier.weight(1f)) {
                         Text("Battery optimization on", fontSize = 14.sp, color = Color.White,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("OxygenOS can disconnect the cluster when the screen is off",
+                        Text("Tap Fix for Android's exemption - OxygenOS switches are below",
                             fontSize = 12.sp, color = MoreGrey, maxLines = 2,
                             overflow = TextOverflow.Ellipsis)
                     }
