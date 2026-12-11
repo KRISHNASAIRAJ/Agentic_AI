@@ -1865,9 +1865,9 @@ class ClusterService : Service() {
         val fix = SignalFix(location.latitude, location.longitude, speed,
             lastBearingDeg, at)
         lastSignalFix = fix
-        if (SignalRepository.manualRecordingActive) {
-            // Manual recording in progress: keep resetting the tracker so
-            // no stop spanning the manual pass is emitted afterwards either.
+        if (SignalRepository.manualRecordingActive || !SignalRepository.autoLearning.value) {
+            // Manual recording in progress (or auto learning off): keep
+            // resetting the tracker so no stop spanning it is emitted either.
             signalStopTracker.reset()
             return
         }

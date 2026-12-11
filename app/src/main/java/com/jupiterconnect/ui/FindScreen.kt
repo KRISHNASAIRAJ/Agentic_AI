@@ -564,6 +564,7 @@ fun FindScreenV2(
     val allSamples by SignalRepository.samples.collectAsState()
     val candidates by SignalRepository.candidates.collectAsState()
     val lastDeleted by SignalRepository.lastDeleted.collectAsState()
+    val autoLearningOn by SignalRepository.autoLearning.collectAsState()
     var signalsView by remember { mutableStateOf(SignalsView.CARD) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var detailSide by remember { mutableStateOf(Side.NORTH) }
@@ -750,6 +751,8 @@ fun FindScreenV2(
                         onFreeLeft = {
                             SignalRepository.setFreeLeft(junction.id, it)
                         },
+                        autoLearningOn = autoLearningOn,
+                        onAutoLearning = { SignalRepository.setAutoLearning(it) },
                         onClearSamples = {
                             SignalRepository.clearSamples(junction.id)
                         },

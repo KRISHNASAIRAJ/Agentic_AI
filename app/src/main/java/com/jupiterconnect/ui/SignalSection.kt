@@ -256,6 +256,8 @@ internal fun SignalDetailsContent(
     onDelete: () -> Unit,
     onRecorded: (Side, RecordedSegment) -> Unit,
     onFreeLeft: (Boolean) -> Unit,
+    autoLearningOn: Boolean,
+    onAutoLearning: (Boolean) -> Unit,
     onClearSamples: () -> Unit,
     onDeleteSample: (SignalSample) -> Unit,
     onUndoSampleDelete: (SignalSample) -> Unit,
@@ -355,6 +357,19 @@ internal fun SignalDetailsContent(
             Text("Short blocked stops are treated as queue, not red.",
                 fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
         }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Auto learning", fontSize = 13.sp, color = JupiterColors.OnSurface)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { onAutoLearning(!autoLearningOn) }) {
+                Text(if (autoLearningOn) "ON" else "OFF",
+                    color = if (autoLearningOn) JupiterColors.Accent
+                    else JupiterColors.OnSurfaceVariant)
+            }
+        }
+        Text("Only your manual recordings teach timings while this is OFF. " +
+            "Predictions above keep using everything learned so far.",
+            fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
     }
     Spacer(Modifier.height(10.dp))
     RedCard {

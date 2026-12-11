@@ -74,6 +74,8 @@ object SignalRepository {
     private const val KEY_DELETED = "deleted_junction"
     private const val KEY_DELETED_SAMPLES = "deleted_samples"
     private const val KEY_SEEDED_SAMPLES = "seeded_samples_v2"
+    private const val KEY_WIPRO_SEED = "wipro_seeded_v1"
+    private const val KEY_AUTO_LEARNING = "auto_learning"
 
     /** Junction match radius for a stop, in metres. */
     const val MATCH_RADIUS_M = 80.0
@@ -102,6 +104,18 @@ object SignalRepository {
      */
     @Volatile var manualRecordingActive: Boolean = false
 
+    /**
+     * Automatic stop-based learning. Off by default from now on: only the
+     * rider's manual recordings teach new timings (existing samples and
+     * models are untouched and keep displaying as before).
+     */
+    val autoLearning = MutableStateFlow(false)
+
+    fun setAutoLearning(on: Boolean) {
+        autoLearning.value = on
+        prefs?.edit()?.putBoolean(KEY_AUTO_LEARNING, on)?.apply()
+    }
+
     /** The two junctions the rider sent coordinates for; imported once. */
     private data class JunctionSeed(
         val name: String,
@@ -115,6 +129,9 @@ object SignalRepository {
         // 3-way junction: arms run west, east and north - no south arm, so
         // nobody ever approaches heading north (Side.NORTH).
         JunctionSeed("TNGOS", 17.426957, 78.334019, missingSide = Side.NORTH),
+        // ISB Road x Gopanpally-Wipro Road junction centre (user records
+        // it on foot; no seeded timings - learned from manual recordings).
+        JunctionSeed("Wipro Circle", 17.425600, 78.340500),
     )
 
     fun init(context: Context) {
@@ -125,6 +142,7 @@ object SignalRepository {
         _samples.value = parseSamples(p.getString(KEY_SAMPLES, "").orEmpty())
         _candidates.value = parseCandidates(p.getString(KEY_CANDIDATES, "").orEmpty())
         _lastDeleted.value = parseJunctions(p.getString(KEY_DELETED, "").orEmpty()).firstOrNull()
+        autoLearning.value = p.getBoolean(KEY_AUTO_LEARNING, false)
         if (!p.getBoolean(KEY_SEEDED, false)) {
             seeds.forEach { addJunction(it.name, it.lat, it.lng, seeded = true,
                 missingSide = it.missingSide) }
@@ -149,6 +167,12 @@ object SignalRepository {
             }
             persistJunctions()
             persistSamples()
+        }
+        // Wipro Circle added later (rider records it on foot): seed it once
+        // on existing installs too, without resurrecting it after a delete.
+        if (!p.getBoolean(KEY_WIPRO_SEED, false)) {
+            addJunction("Wipro Circle", 17.425600, 78.340500, seeded = true)
+            p.edit().putBoolean(KEY_WIPRO_SEED, true).apply()
         }
         if (!p.getBoolean(KEY_SEEDED_SAMPLES, false)) {
             seedGtReddyTimings()
@@ -321,7 +345,7 @@ object SignalRepository {
      */
     @Synchronized
     fun recordStop(stop: StopEvent) {
-        if (manualRecordingActive) return
+        if (manualRecordingActive || !autoLearning.value) return
         val nearest = nearest(stop.lat, stop.lng, MATCH_RADIUS_M)
         if (nearest != null) {
             // Queue creep splits one red into several short stops (stop, roll

@@ -9,6 +9,7 @@ import com.jupiterconnect.session.Side
 import com.jupiterconnect.session.SideRecording
 import com.jupiterconnect.session.SignalColor
 import com.jupiterconnect.session.SignalFix
+import com.jupiterconnect.session.SignalRepository
 import com.jupiterconnect.session.SignalSample
 import com.jupiterconnect.session.StopEvent
 import com.jupiterconnect.session.StopTracker
@@ -19,6 +20,7 @@ import com.jupiterconnect.session.towardsPlaceLabel
 import com.jupiterconnect.session.recorderTap
 import com.jupiterconnect.session.seededSamplesFor
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -222,6 +224,17 @@ class SignalLearningTest {
             towardsPlaceLabel("17.4140,78.3330", Side.WEST))
         // Every other junction keeps the generic compass wording.
         assertNull(towardsPlaceLabel("17.4270,78.3340", Side.NORTH))
+    }
+
+    @Test
+    fun auto_learning_is_off_and_blocks_auto_stops_by_default() {
+        // Manual-only learning from now on: no auto stop may create samples
+        // or junction candidates while the toggle is OFF (the default).
+        assertFalse(SignalRepository.autoLearning.value)
+        SignalRepository.recordStop(
+            StopEvent(17.4256, 78.3405, Side.NORTH, 0L, 30_000L))
+        assertTrue(SignalRepository.candidates.value.isEmpty())
+        assertTrue(SignalRepository.samples.value.isEmpty())
     }
 
     @Test
