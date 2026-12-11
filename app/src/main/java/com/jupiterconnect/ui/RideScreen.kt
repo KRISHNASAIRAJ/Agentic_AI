@@ -2,7 +2,6 @@ package com.jupiterconnect.ui
 
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -314,20 +313,17 @@ private fun RouteCard(instruction: NavInstruction?) {
     val mapplsInstalled = remember {
         context.packageManager.getLaunchIntentForPackage(MAPPLS_PKG) != null
     }
-    RideCard(
-        Modifier.fillMaxWidth().animateContentSize(tween(250, easing = FastOutSlowInEasing)),
-        padding = 12.dp,
-    ) {
-        // Keyed on presence only: the instruction object changes as distance
-        // counts down, and that must not re-run the crossfade every frame.
-        androidx.compose.animation.Crossfade(
-            targetState = instruction != null,
-            animationSpec = tween(250),
-            label = "routeCard",
-        ) { hasRoute ->
-            val current = instruction
-            if (!hasRoute || current == null) {
-                Column {
+    // Keyed on presence only: the instruction object changes as distance
+    // counts down, and that must not re-run the crossfade every frame.
+    androidx.compose.animation.Crossfade(
+        targetState = instruction != null,
+        animationSpec = tween(250),
+        label = "routeCard",
+    ) { hasRoute ->
+        val current = instruction
+        if (!hasRoute || current == null) {
+            RideCard(Modifier.fillMaxWidth(), padding = 12.dp) {
+            Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             Modifier.size(40.dp).clip(CircleShape).background(RideChipBg),
@@ -368,7 +364,13 @@ private fun RouteCard(instruction: NavInstruction?) {
                         }
                     }
                 }
+            }
+            } else if (current.provider == GOOGLE_MAPS_PKG ||
+                current.provider == MAPPLS_PKG) {
+                // Maps only: the live-tracking card (its map is the animation).
+                LiveTrackingCard(current, Modifier.fillMaxWidth())
             } else {
+            RideCard(Modifier.fillMaxWidth(), padding = 12.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier.size(40.dp).clip(CircleShape).background(RideRedTint),
@@ -447,7 +449,7 @@ private fun NavAppButton(
     }
 }
 
-private fun formatNavDistance(meters: Int): String =
+internal fun formatNavDistance(meters: Int): String =
     if (meters >= 1000) "%.1f km".format(meters / 1000.0) else "$meters m"
 
 /** 270° speed gauge (max [GAUGE_MAX_KMH]). RPM is collected but not shown. */
@@ -811,6 +813,7 @@ private fun RidePreviewRiding() {
             instruction = NavInstruction(
                 title = "Turn right", street = "MG Road", distanceMeters = 300,
                 etaMinutes = 12, remainingMeters = 4500,
+                provider = GOOGLE_MAPS_PKG,
             ),
         )
     }

@@ -133,7 +133,7 @@ private fun bearingTo(from: Location, to: ParkingSpot): Float {
 
 @Composable
 @SuppressLint("MissingPermission")
-private fun rememberCurrentLocation(): Location? {
+internal fun rememberCurrentLocation(): Location? {
     val context = LocalContext.current
     var location by remember { mutableStateOf<Location?>(null) }
     DisposableEffect(Unit) {
@@ -233,7 +233,7 @@ internal fun reverseAddress(lat: Double, lng: Double): String? {
 
 /** OpenStreetMap tiles need no API key. A dark tint is applied over the map
  * so it matches the black/red palette (CartoDB now watermarks keyless use). */
-private fun mapTileSource() = object : OnlineTileSourceBase(
+internal fun mapTileSource() = object : OnlineTileSourceBase(
     "OpenStreetMap", 0, 18, 256, ".png",
     arrayOf("https://tile.openstreetmap.org/"),
 ) {
@@ -241,6 +241,18 @@ private fun mapTileSource() = object : OnlineTileSourceBase(
         baseUrl + MapTileIndex.getZoom(pMapTileIndex) + "/" +
             MapTileIndex.getX(pMapTileIndex) + "/" +
             MapTileIndex.getY(pMapTileIndex) + mImageFilenameEnding
+}
+
+/** Shared osmdroid setup (keyless OSM tiles, app-private cache). */
+internal fun configureOsmdroid(ctx: Context) {
+    Configuration.getInstance().userAgentValue = "JupiterConnect/1.1 (parked-spot map)"
+    val base = File(ctx.cacheDir, "osmdroid")
+    Configuration.getInstance().osmdroidBasePath = base
+    // New directory: old CartoDB tiles are watermarked and must
+    // never be served again for these coordinates.
+    Configuration.getInstance().osmdroidTileCache = File(base, "tiles-osm-v2")
+    Configuration.getInstance().load(
+        ctx, ctx.getSharedPreferences("jupiter_osmdroid", Context.MODE_PRIVATE))
 }
 
 @Composable
@@ -278,15 +290,7 @@ private fun ParkingMapCard(
             else -> AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    Configuration.getInstance().userAgentValue =
-                        "JupiterConnect/1.1 (parked-spot map)"
-                    val base = File(ctx.cacheDir, "osmdroid")
-                    Configuration.getInstance().osmdroidBasePath = base
-                    // New directory: old CartoDB tiles are watermarked and must
-                    // never be served again for these coordinates.
-                    Configuration.getInstance().osmdroidTileCache = File(base, "tiles-osm-v2")
-                    Configuration.getInstance().load(
-                        ctx, ctx.getSharedPreferences("jupiter_osmdroid", Context.MODE_PRIVATE))
+                    configureOsmdroid(ctx)
                     MapView(ctx).apply {
                         setTileSource(mapTileSource())
                         setMultiTouchControls(false)
@@ -509,7 +513,6 @@ internal fun FindView(
     signals: SignalsUi,
     onOpenSignals: () -> Unit,
     onOpenSignalList: () -> Unit,
-    onGreenTap: () -> Unit,
     onTab: (Int) -> Unit,
     onSettings: () -> Unit,
 ) {
@@ -520,7 +523,7 @@ internal fun FindView(
         ParkingInfoCard(spot, address, loading, distanceM, bearing, heading,
             compassAvailable, locationGranted, onNavigate, onShare, onSaveCurrent)
         Spacer(Modifier.height(10.dp))
-        SignalsCard(signals, onOpenSignals, onOpenSignalList, onGreenTap)
+        SignalsCard(signals, onOpenSignals, onOpenSignalList)
         Spacer(Modifier.height(10.dp))
     }
 }
@@ -684,11 +687,12 @@ fun FindScreenV2(
             signals = signalsUi,
             onOpenSignals = {
                 selectedId = nearest?.id
-                detailSide = liveSide
+                detailSide = nearest?.let { j ->
+                    if (liveSide == j.missingSide) j.sides.first() else liveSide
+                } ?: liveSide
                 signalsView = SignalsView.DETAILS
             },
             onOpenSignalList = { signalsView = SignalsView.LIST },
-            onGreenTap = { nearest?.let { SignalRepository.addGreenTap(it.id, liveSide) } },
             onTab = onTab,
             onSettings = onSettings,
         )
@@ -702,7 +706,7 @@ fun FindScreenV2(
                 onRestore = { SignalRepository.restoreLastDeleted() },
                 onOpen = {
                     selectedId = it.id
-                    detailSide = liveSide
+                    detailSide = if (liveSide == it.missingSide) it.sides.first() else liveSide
                     signalsView = SignalsView.DETAILS
                 },
                 onBack = { signalsView = SignalsView.CARD },
@@ -743,9 +747,6 @@ fun FindScreenV2(
                             SignalRepository.addRecordedSegment(junction.id, side,
                                 s.color, s.startMs, s.durationMs)
                         },
-                        onGreenTap = {
-                            SignalRepository.addGreenTap(junction.id, detailSide)
-                        },
                         onFreeLeft = {
                             SignalRepository.setFreeLeft(junction.id, it)
                         },
@@ -776,7 +777,7 @@ private fun PreviewFindEmpty() {
             bearing = 0f, heading = 0f, compassAvailable = false,
             locationGranted = true, activeTab = 3, savedAtMs = 0L,
             onSaved = {}, onNavigate = {}, onShare = {}, onSaveCurrent = {},
-            signals = SignalsUi(), onOpenSignals = {}, onOpenSignalList = {}, onGreenTap = {},
+            signals = SignalsUi(), onOpenSignals = {}, onOpenSignalList = {},
             onTab = {}, onSettings = {},
         )
     }
@@ -795,7 +796,7 @@ private fun PreviewFindSaved() {
             compassAvailable = true, locationGranted = true,
             activeTab = 3, savedAtMs = System.currentTimeMillis(),
             onSaved = {}, onNavigate = {}, onShare = {}, onSaveCurrent = {},
-            signals = SignalsUi(), onOpenSignals = {}, onOpenSignalList = {}, onGreenTap = {},
+            signals = SignalsUi(), onOpenSignals = {}, onOpenSignalList = {},
             onTab = {}, onSettings = {},
         )
     }
@@ -811,7 +812,7 @@ private fun PreviewFindLoading() {
             bearing = 0f, heading = 0f, compassAvailable = false,
             locationGranted = true, activeTab = 3, savedAtMs = 0L,
             onSaved = {}, onNavigate = {}, onShare = {}, onSaveCurrent = {},
-            signals = SignalsUi(), onOpenSignals = {}, onOpenSignalList = {}, onGreenTap = {},
+            signals = SignalsUi(), onOpenSignals = {}, onOpenSignalList = {},
             onTab = {}, onSettings = {},
         )
     }
