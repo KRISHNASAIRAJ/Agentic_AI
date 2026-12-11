@@ -357,7 +357,7 @@ internal fun SignalDetailsContent(
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
-        SignalRecorder(shownSide, onRecorded)
+        SignalRecorder(shownSide, onRecorded, junction.missingSide)
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
@@ -468,12 +468,13 @@ private fun exportSamples(samples: List<SignalSample>): String {
 data class RecordedSegment(val color: SignalColor, val startMs: Long, val durationMs: Long)
 
 /**
- * Cycle recorder. Tapping GREEN on any side starts that side and stops
- * (closes and saves) every other side's running segment: the rider records
- * one direction at a time, so a green tapped elsewhere ends the existing
- * count instead of letting it run on. Tapping RED/AMBER on another side
- * leaves the other counts running. Tap the colour showing now; tapping
- * another colour on the same side closes its previous segment.
+ * Cycle recorder. Tapping GREEN on any side starts that side green and
+ * turns every other side red automatically: a side that was green closes
+ * 3 s before the tap with an amber (orange) change-over segment, a side
+ * already red keeps counting, and sides not yet recorded start red at the
+ * tap - so capturing one side also captures the timings of the rest.
+ * Tapping RED/AMBER only affects that side. Tap the colour showing now;
+ * tapping another colour on the same side closes its previous segment.
  *
  * "Record one full cycle" guides a single GREEN -> AMBER -> RED -> GREEN
  * rotation on the selected side; those chained segments alone are enough
@@ -481,7 +482,8 @@ data class RecordedSegment(val color: SignalColor, val startMs: Long, val durati
  * green anchors on separate passes.
  */
 @Composable
-private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Unit) {
+private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Unit,
+    missingSide: Side? = null) {
     var recs by remember { mutableStateOf<Map<Side, SideRecording>>(emptyMap()) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var cycleStep by remember { mutableStateOf<Int?>(null) }
@@ -540,9 +542,10 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
             }
             if (step < 3) cycleStep = step + 1
         }
-        // recorderTap closes this side's previous segment and, for GREEN,
-        // every other side's running segment (saved via emit).
-        val result = recorderTap(recs, side, color, t)
+        // recorderTap closes this side's previous segment; for GREEN it also
+        // turns every other side red (3 s before the tap is the previous
+        // green side's amber change-over), saved via emit.
+        val result = recorderTap(recs, side, color, t, missingSide)
         result.closed.forEach { emit(it.side, it.recording, it.endMs) }
         recs = result.recordings
     }
@@ -575,8 +578,8 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
     Text(
         when {
             stepNow != null -> cyclePrompts[stepNow]
-            !recording -> "Tap the colour showing now. Green on a side stops the others."
-            else -> "Tap when the light changes. Green on another side stops the existing one."
+            !recording -> "Tap the colour showing now. Green turns every other side red automatically."
+            else -> "Tap when the light changes. Green elsewhere turns the rest red (3 s before is amber)."
         },
         fontSize = 12.sp,
         color = if (stepNow != null) JupiterColors.Accent

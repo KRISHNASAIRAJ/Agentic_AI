@@ -235,30 +235,57 @@ class SignalLearningTest {
     }
 
     @Test
-    fun green_tap_on_other_side_stops_the_existing_recording() {
-        // EAST still counting its red; GREEN tapped on NORTH closes EAST at
-        // the tap moment and leaves NORTH as the only running count.
+    fun green_tap_keeps_a_red_side_counting_and_starts_the_rest_red() {
+        // EAST is already red: it keeps counting (it IS red). Sides with no
+        // recording yet (SOUTH, WEST) start red automatically at the tap,
+        // so capturing NORTH also captures their timings from here on.
         val recs = mapOf(Side.EAST to SideRecording(SignalColor.RED, 10_000L))
         val tap = recorderTap(recs, Side.NORTH, SignalColor.GREEN, 40_000L)
-        assertEquals(1, tap.closed.size)
-        assertEquals(Side.EAST, tap.closed[0].side)
-        assertEquals(SignalColor.RED, tap.closed[0].recording.color)
-        assertEquals(30_000L, tap.closed[0].endMs - tap.closed[0].recording.startMs)
-        assertEquals(mapOf(Side.NORTH to
-            SideRecording(SignalColor.GREEN, 40_000L)), tap.recordings)
+        assertTrue(tap.closed.isEmpty())
+        assertEquals(SideRecording(SignalColor.RED, 10_000L), tap.recordings[Side.EAST])
+        assertEquals(SideRecording(SignalColor.GREEN, 40_000L), tap.recordings[Side.NORTH])
+        assertEquals(SideRecording(SignalColor.RED, 40_000L), tap.recordings[Side.SOUTH])
+        assertEquals(SideRecording(SignalColor.RED, 40_000L), tap.recordings[Side.WEST])
     }
 
     @Test
-    fun green_tap_on_same_side_also_stops_other_sides() {
-        val recs = mapOf(
-            Side.EAST to SideRecording(SignalColor.RED, 0L),
-            Side.WEST to SideRecording(SignalColor.RED, 5_000L),
-        )
-        val tap = recorderTap(recs, Side.EAST, SignalColor.GREEN, 35_000L)
-        // EAST's own red closes, and WEST's running red is stopped too.
-        assertEquals(setOf(Side.EAST, Side.WEST), tap.closed.map { it.side }.toSet())
-        assertEquals(mapOf(Side.EAST to
-            SideRecording(SignalColor.GREEN, 35_000L)), tap.recordings)
+    fun green_tap_turns_a_green_side_amber_then_red() {
+        // The 3 s before a green is the previous side's amber change-over:
+        // EAST's green closes at tap-3 s, its amber closes at the tap, and
+        // its red starts at the tap.
+        val recs = mapOf(Side.EAST to SideRecording(SignalColor.GREEN, 10_000L))
+        val tap = recorderTap(recs, Side.NORTH, SignalColor.GREEN, 40_000L)
+        assertEquals(2, tap.closed.size)
+        assertEquals(Side.EAST, tap.closed[0].side)
+        assertEquals(SignalColor.GREEN, tap.closed[0].recording.color)
+        assertEquals(37_000L, tap.closed[0].endMs)
+        assertEquals(Side.EAST, tap.closed[1].side)
+        assertEquals(SignalColor.AMBER, tap.closed[1].recording.color)
+        assertEquals(37_000L, tap.closed[1].recording.startMs)
+        assertEquals(40_000L, tap.closed[1].endMs)
+        assertEquals(SideRecording(SignalColor.RED, 40_000L), tap.recordings[Side.EAST])
+        assertEquals(SideRecording(SignalColor.GREEN, 40_000L), tap.recordings[Side.NORTH])
+    }
+
+    @Test
+    fun green_tap_turns_an_amber_side_red() {
+        val recs = mapOf(Side.EAST to SideRecording(SignalColor.AMBER, 37_000L))
+        val tap = recorderTap(recs, Side.NORTH, SignalColor.GREEN, 40_000L)
+        assertEquals(1, tap.closed.size)
+        assertEquals(SignalColor.AMBER, tap.closed[0].recording.color)
+        assertEquals(40_000L, tap.closed[0].endMs)
+        assertEquals(SideRecording(SignalColor.RED, 40_000L), tap.recordings[Side.EAST])
+    }
+
+    @Test
+    fun green_tap_never_touches_the_missing_side() {
+        // 3-way junction: the missing approach must not auto-start red.
+        val tap = recorderTap(emptyMap(), Side.NORTH, SignalColor.GREEN, 40_000L,
+            missingSide = Side.SOUTH)
+        assertEquals(SideRecording(SignalColor.GREEN, 40_000L), tap.recordings[Side.NORTH])
+        assertEquals(SideRecording(SignalColor.RED, 40_000L), tap.recordings[Side.EAST])
+        assertEquals(SideRecording(SignalColor.RED, 40_000L), tap.recordings[Side.WEST])
+        assertTrue(Side.SOUTH !in tap.recordings)
     }
 
     @Test

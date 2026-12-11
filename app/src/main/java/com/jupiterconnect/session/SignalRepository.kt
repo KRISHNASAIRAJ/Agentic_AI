@@ -641,30 +641,58 @@ data class RecorderTapResult(
 /**
  * Apply one recorder tap on [side] at [atMs]. A tap repeating the colour
  * already showing on that side changes nothing. Otherwise that side's
- * previous segment closes - and a GREEN tap also closes every other side:
- * the rider records one direction at a time, so a green tapped on another
- * approach ends the existing count instead of letting it run on.
+ * previous segment closes.
+ *
+ * A GREEN tap also settles every other approach, so recording one side
+ * captures the timings of the rest: the 3 s before a green is the previous
+ * side's amber (orange) changing over, so a side that was showing green has
+ * its green segment closed 3 s before the tap, an amber segment is closed
+ * over those 3 s, and its red starts at the tap. A side already showing
+ * amber closes it at the tap and turns red; a side already red keeps
+ * counting; a side not yet recorded starts red at the tap. [missingSide]
+ * (3-way junction) is never touched.
  */
 internal fun recorderTap(
     recordings: Map<Side, SideRecording>,
     side: Side,
     color: SignalColor,
     atMs: Long,
+    missingSide: Side? = null,
 ): RecorderTapResult {
     val prev = recordings[side]
     if (prev?.color == color) return RecorderTapResult(recordings, emptyList())
     val closed = mutableListOf<ClosedRecording>()
     prev?.let { closed += ClosedRecording(side, it, atMs) }
-    val kept = if (color == SignalColor.GREEN) {
-        recordings.keys.filter { it != side }.forEach { other ->
-            recordings[other]?.let { closed += ClosedRecording(other, it, atMs) }
+    val next = recordings.toMutableMap()
+    if (color == SignalColor.GREEN) {
+        for (other in Side.values()) {
+            if (other == side || other == missingSide) continue
+            val rec = recordings[other]
+            when {
+                rec == null -> next[other] = SideRecording(SignalColor.RED, atMs)
+                rec.color == SignalColor.GREEN -> {
+                    val amberStart = maxOf(rec.startMs, atMs - AMBER_BEFORE_GREEN_MS)
+                    closed += ClosedRecording(other, rec, amberStart)
+                    if (atMs - amberStart >= 1_000L) {
+                        closed += ClosedRecording(
+                            other, SideRecording(SignalColor.AMBER, amberStart), atMs)
+                    }
+                    next[other] = SideRecording(SignalColor.RED, atMs)
+                }
+                rec.color == SignalColor.AMBER -> {
+                    closed += ClosedRecording(other, rec, atMs)
+                    next[other] = SideRecording(SignalColor.RED, atMs)
+                }
+                else -> Unit // already red: keep counting
+            }
         }
-        emptyMap()
-    } else {
-        recordings
     }
-    return RecorderTapResult(kept + (side to SideRecording(color, atMs)), closed)
+    next[side] = SideRecording(color, atMs)
+    return RecorderTapResult(next, closed)
 }
+
+/** Amber (orange) change-over before a green: 1 s orange + 2 s shifting to red. */
+internal const val AMBER_BEFORE_GREEN_MS = 3_000L
 
 /**
  * Dictated seed samples for one approach: the last four GREEN/RED segment
