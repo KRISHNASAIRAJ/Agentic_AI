@@ -95,6 +95,13 @@ object SignalRepository {
     @Volatile var version = 0L
         private set
 
+    /**
+     * True while the rider is manually recording in the recorder UI.
+     * Automatic stop learning is paused then, so auto samples never mix
+     * into a hand-tapped recording pass.
+     */
+    @Volatile var manualRecordingActive: Boolean = false
+
     /** The two junctions the rider sent coordinates for; imported once. */
     private data class JunctionSeed(
         val name: String,
@@ -314,6 +321,7 @@ object SignalRepository {
      */
     @Synchronized
     fun recordStop(stop: StopEvent) {
+        if (manualRecordingActive) return
         val nearest = nearest(stop.lat, stop.lng, MATCH_RADIUS_M)
         if (nearest != null) {
             // Queue creep splits one red into several short stops (stop, roll

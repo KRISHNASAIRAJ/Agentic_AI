@@ -1865,6 +1865,12 @@ class ClusterService : Service() {
         val fix = SignalFix(location.latitude, location.longitude, speed,
             lastBearingDeg, at)
         lastSignalFix = fix
+        if (SignalRepository.manualRecordingActive) {
+            // Manual recording in progress: keep resetting the tracker so
+            // no stop spanning the manual pass is emitted afterwards either.
+            signalStopTracker.reset()
+            return
+        }
         signalStopTracker.feed(fix)?.let { stop ->
             SignalRepository.recordStop(stop)
             FrameLog.note("SIGNAL stop ${stop.waitMs / 1000}s ${stop.side} at " +
@@ -4146,6 +4152,12 @@ class ClusterService : Service() {
         if (text == lastThemeSignalText) return
         if (now - lastThemeSignalWriteAt < 1_000L) return
         if (junction?.id != themeSignalJunctionId) {
+            // Like the traffic screens: select the screen first, then write
+            // its rows - bare row writes on whatever screen is up may not
+            // render at all.
+            ClusterRepository.trafficScreen.value = TrafficScreen.DEFAULT
+            write(buildScreenSwitch(TrafficScreen.DEFAULT))
+            delay(300L)
             write(buildNavText("", OutboundId.MESSAGE_ROW1))
             delay(60L)
             write(buildNavText((junction?.name ?: "SIGNAL")
@@ -4516,9 +4528,13 @@ class ClusterService : Service() {
             val cricketCooldownMs = 6 * 60_000L
             val cricketHoldMs = 10_000L
             while (isActive) {
-                // Signal countdown outranks the rotating screens on the theme
-                // screen: it is time critical and works without navigation.
-                val signal = if (!ClusterRepository.mirroring.value &&
+                // Signal countdown outranks the rotating screens while
+                // approaching, whenever navigation is not owning the dash:
+                // with Maps active the nav bridge writes the row, otherwise
+                // (mirroring on or off) the theme rows carry it.
+                val navOwnsDash = ClusterRepository.mirroring.value &&
+                    ClusterRepository.navInstruction.value != null
+                val signal = if (!navOwnsDash &&
                     phoneEventJob?.isActive != true
                 ) signalLineText(System.currentTimeMillis()) else null
                 if (signal != null) {

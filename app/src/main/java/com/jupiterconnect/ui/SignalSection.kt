@@ -26,6 +26,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -493,6 +494,16 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
     var cycleRedMs by remember { mutableLongStateOf(0L) }
     var cycleResult by remember { mutableStateOf<String?>(null) }
     val recording = recs.isNotEmpty()
+    // While manual recording runs (any side counting, or a guided cycle in
+    // progress), automatic stop learning pauses so auto samples never mix
+    // into this hand-tapped pass. Cleared when the recorder leaves the tree.
+    val manualActive = recording || cycleStep != null
+    LaunchedEffect(manualActive) {
+        SignalRepository.manualRecordingActive = manualActive
+    }
+    DisposableEffect(Unit) {
+        onDispose { SignalRepository.manualRecordingActive = false }
+    }
     LaunchedEffect(recording) {
         while (recording) {
             now = System.currentTimeMillis()
