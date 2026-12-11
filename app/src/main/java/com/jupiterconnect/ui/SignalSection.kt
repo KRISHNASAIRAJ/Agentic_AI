@@ -123,7 +123,8 @@ internal fun SignalsCard(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(junction.name, fontSize = 18.sp, fontWeight = FontWeight.Medium,
-                color = JupiterColors.OnSurface, maxLines = 1, modifier = Modifier.weight(1f))
+                color = JupiterColors.OnSurface, maxLines = 1,
+                modifier = Modifier.weight(1f).clickable { onOpen() })
             ui.distanceM?.let {
                 Text(if (it < 1000f) "${it.toInt()} m" else "%.1f km".format(Locale.US, it / 1000f),
                     fontSize = 12.sp, color = JupiterColors.Accent)
@@ -382,7 +383,11 @@ internal fun SignalDetailsContent(
                         color = JupiterColors.OnSurfaceVariant)
                 }
                 Spacer(Modifier.width(8.dp))
-                Text(if (s.source == SampleSource.AUTO_STOP) "auto" else "manual",
+                Text(when (s.source) {
+                    SampleSource.AUTO_STOP -> "auto"
+                    SampleSource.SEEDED -> "seeded"
+                    else -> "manual"
+                },
                     fontSize = 11.sp, color = JupiterColors.Accent)
                 TextButton(
                     onClick = {
