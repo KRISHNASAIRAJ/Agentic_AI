@@ -211,7 +211,7 @@ private val MANUAL_PARTS: List<ManualPart> = listOf(
                     "Notification access is required.",
                     "Remaining kilometres use Google Maps' own progress when it posts it, so the number decreases as you move; it is anchored to your scooter's odometer and briefly holds the last value if Maps stops posting.",
                     "An ETA above an hour is sent as hours + minutes (the cluster shows 6h 18m, not a raw 378).",
-                    "Approaching a learned signal, the text row briefly shows its countdown (GREEN IN 12s / RED IN 8s) - the map and control frame keep flowing.",
+                    "Approaching a learned signal, the cluster text rows count down the current phase (RED 100s / GREEN 30s) - the map and control frame keep flowing.",
                     "Screen-off works: the app keeps the notification listener rebound.",
                 ),
             ),

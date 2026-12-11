@@ -4110,22 +4110,23 @@ class ClusterService : Service() {
             ?: return null
         val p = model.predict(nowMs)
         val text = when (p.phase) {
-            Phase.RED -> "GREEN IN ${p.secondsLeft}s"
-            Phase.GREEN, Phase.AMBER -> "RED IN ${p.secondsLeft}s"
+            Phase.RED -> "RED ${p.secondsLeft}s"
+            Phase.GREEN -> "GREEN ${p.secondsLeft}s"
+            Phase.AMBER -> "AMBER ${p.secondsLeft}s"
         }
         return text to p.secondsLeft
     }
 
     /**
-     * Write the countdown row. Throttled: every loop in the final 20 s, every
-     * 5 s otherwise, never twice within a second. The blank before the text
-     * releases the row - the dash latches the first text of a pair.
+     * Write the countdown row. The seconds count down continuously on the
+     * cluster (never a static value): at most one write per second, with the
+     * blank before the text releasing the row - the dash latches the first
+     * text of a pair.
      */
     private suspend fun writeSignalRow(text: String, secondsLeft: Int) {
         val now = System.currentTimeMillis()
         if (text == lastSignalText) return
         if (now - lastSignalWriteAt < 1_000L) return
-        if (secondsLeft > 20 && now - lastSignalWriteAt < 5_000L) return
         write(buildNavText(""))
         delay(120L)
         write(buildNavText(text.take(com.jupiterconnect.nav.NavScroll.WIDTH)))
@@ -4144,7 +4145,6 @@ class ClusterService : Service() {
         val now = System.currentTimeMillis()
         if (text == lastThemeSignalText) return
         if (now - lastThemeSignalWriteAt < 1_000L) return
-        if (secondsLeft > 20 && now - lastThemeSignalWriteAt < 5_000L) return
         if (junction?.id != themeSignalJunctionId) {
             write(buildNavText("", OutboundId.MESSAGE_ROW1))
             delay(60L)
