@@ -656,6 +656,12 @@ internal const val GT_REDDY_JUNCTION_ID = "17.4140,78.3330"
 /** Junction id of TNGOS (3-way: no northbound approach). */
 internal const val TNGOS_JUNCTION_ID = "17.4270,78.3340"
 
+/** Junction id of Wipro Circle (ISB Road x Gopanpally-Wipro Road). */
+internal const val WIPRO_JUNCTION_ID = "17.4256,78.3405"
+
+/** Junction id of IRDAI Junction (Gopanpally-Wipro Road, east of TNGOS). */
+internal const val IRDAI_JUNCTION_ID = "17.4268,78.3357"
+
 /**
  * Place a rider on [side] is heading towards (or coming from, for the
  * TNGOS westbound approach), for display instead of compass words.
@@ -666,8 +672,16 @@ internal const val TNGOS_JUNCTION_ID = "17.4270,78.3340"
  *
  * TNGOS: the westbound approach comes FROM Wipro Circle towards My Home
  * Vihanga Road (not from My Home Vihanga Road); eastbound heads back
- * towards Wipro Circle. Southbound keeps the generic wording. Null for
- * every other junction.
+ * towards Wipro Circle. Southbound keeps the generic wording.
+ *
+ * Wipro Circle: ISB Road follows the GT Reddy axis (NE towards
+ * Gachibowli, SW towards Kokapet); the Gopanpally-Wipro Road arm runs
+ * west towards My Home Vihanga Road (via TNGOS) and east onto ISB Road.
+ *
+ * IRDAI Junction: east towards Wipro Circle, west from Wipro Circle
+ * towards My Home Vihanga Road (via TNGOS), south towards Nanakramguda
+ * (Road No 2). Northbound keeps the generic wording.
+ * Null for every other junction / unlabelled side.
  */
 internal fun towardsPlaceLabel(junctionId: String, side: Side): String? =
     when (junctionId) {
@@ -680,6 +694,51 @@ internal fun towardsPlaceLabel(junctionId: String, side: Side): String? =
         TNGOS_JUNCTION_ID -> when (side) {
             Side.WEST -> "From Wipro Circle towards My Home Vihanga Road"
             Side.EAST -> "Towards Wipro Circle"
+            else -> null
+        }
+        WIPRO_JUNCTION_ID -> when (side) {
+            Side.NORTH -> "Towards Gachibowli"
+            Side.SOUTH -> "Towards Kokapet"
+            Side.EAST -> "Towards ISB Road"
+            Side.WEST -> "Towards My Home Vihanga Road"
+        }
+        IRDAI_JUNCTION_ID -> when (side) {
+            Side.WEST -> "From Wipro Circle towards My Home Vihanga Road"
+            Side.EAST -> "Towards Wipro Circle"
+            Side.SOUTH -> "Towards Nanakramguda"
+            else -> null
+        }
+        else -> null
+    }
+
+/**
+ * Short destination name for [side] at [junctionId] (see
+ * [towardsPlaceLabel]), for tight spots like side chips: just the place,
+ * no "Towards"/"From ... towards" framing. Null where no place is known.
+ */
+internal fun shortPlaceLabel(junctionId: String, side: Side): String? =
+    when (junctionId) {
+        GT_REDDY_JUNCTION_ID -> when (side) {
+            Side.NORTH -> "Gachibowli"
+            Side.SOUTH -> "Kokapet"
+            Side.EAST -> "Medicover Hosp."
+            Side.WEST -> "Prism Road"
+        }
+        TNGOS_JUNCTION_ID -> when (side) {
+            Side.WEST -> "My Home Vihanga Rd"
+            Side.EAST -> "Wipro Circle"
+            else -> null
+        }
+        WIPRO_JUNCTION_ID -> when (side) {
+            Side.NORTH -> "Gachibowli"
+            Side.SOUTH -> "Kokapet"
+            Side.EAST -> "ISB Road"
+            Side.WEST -> "My Home Vihanga Rd"
+        }
+        IRDAI_JUNCTION_ID -> when (side) {
+            Side.WEST -> "My Home Vihanga Rd"
+            Side.EAST -> "Wipro Circle"
+            Side.SOUTH -> "Nanakramguda"
             else -> null
         }
         else -> null

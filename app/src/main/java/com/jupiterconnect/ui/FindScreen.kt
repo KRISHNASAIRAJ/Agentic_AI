@@ -730,6 +730,14 @@ fun FindScreenV2(
                     junctionSamples.size) {
                     SignalRepository.modelFor(junction.id, detailSide, nowMs)
                 }
+                // Every side's model: together they carry the learned cycle
+                // order (which way the greens fire around the junction).
+                val sideModels = remember(junction.id, nowMs / 30_000L,
+                    junctionSamples.size) {
+                    junction.sides.mapNotNull { s ->
+                        SignalRepository.modelFor(junction.id, s, nowMs)?.let { s to it }
+                    }.toMap()
+                }
                 JupiterShell("Signals", "JUNCTION", activeTab, onTab, onSettings) {
                     SignalDetailsContent(
                         junction = junction,
@@ -738,6 +746,8 @@ fun FindScreenV2(
                         onSide = { detailSide = it },
                         model = detailModel,
                         prediction = detailModel?.predict(nowMs),
+                        sideModels = sideModels,
+                        nowMs = nowMs,
                         onBack = { signalsView = SignalsView.CARD },
                         onRename = { SignalRepository.rename(junction.id, it) },
                         onDelete = {
