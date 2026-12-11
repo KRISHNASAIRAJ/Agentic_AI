@@ -227,6 +227,19 @@ class SignalLearningTest {
     }
 
     @Test
+    fun tngos_westbound_comes_from_wipro_circle_towards_vihanga_road() {
+        // Heading west into TNGOS the rider arrives FROM Wipro Circle and
+        // continues towards My Home Vihanga Road - not from there.
+        assertEquals("From Wipro Circle towards My Home Vihanga Road",
+            towardsPlaceLabel("17.4270,78.3340", Side.WEST))
+        assertEquals("Towards Wipro Circle",
+            towardsPlaceLabel("17.4270,78.3340", Side.EAST))
+        // No northbound approach exists; southbound keeps generic wording.
+        assertNull(towardsPlaceLabel("17.4270,78.3340", Side.NORTH))
+        assertNull(towardsPlaceLabel("17.4270,78.3340", Side.SOUTH))
+    }
+
+    @Test
     fun auto_learning_is_off_and_blocks_auto_stops_by_default() {
         // Manual-only learning from now on: no auto stop may create samples
         // or junction candidates while the toggle is OFF (the default).
@@ -370,6 +383,33 @@ class SignalLearningTest {
         assertEquals(112, model.redSec)
         assertEquals(0, model.greenStartSec)
         assertTrue(model.confidence < 0.5f)
+    }
+
+    @Test
+    fun two_tapped_segments_learn_a_cycle_without_a_next_green() {
+        // Manual feeding only now: one recorded pass is exactly two samples
+        // (GREEN segment then RED segment, chained) with no following green
+        // tap to validate against. Two samples are enough to display.
+        val model = PhaseEstimator.estimate(segPass(0L))
+        assertNotNull(model)
+        assertEquals(140, model!!.cycleSec)
+        assertEquals(25, model.greenSec)
+        assertEquals(3, model.amberSec)
+        assertEquals(112, model.redSec)
+        assertEquals(0, model.greenStartSec)
+        assertTrue(model.confidence < 0.5f)
+    }
+
+    @Test
+    fun two_manual_anchors_with_segments_fit_a_cycle() {
+        // Two recorded passes: two manual anchors (the red-segment ends)
+        // plus segment lengths pinning the cycle - no third anchor needed.
+        val model = PhaseEstimator.estimate(segPass(0L) + segPass(140L))
+        assertNotNull(model)
+        assertEquals(140, model!!.cycleSec)
+        assertEquals(25, model.greenSec)
+        assertEquals(112, model.redSec)
+        assertEquals(0, model.greenStartSec)
     }
 
     @Test

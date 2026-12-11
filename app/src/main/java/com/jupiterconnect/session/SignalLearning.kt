@@ -200,7 +200,6 @@ object PhaseEstimator {
         // whole red out - queue creep turns them into noise. Prefer taps.
         val manualAnchors = samples.mapNotNull { manualAnchorMs(it) }
         val allAnchors = samples.mapNotNull { greenAnchorMs(it) }
-        val fitAnchors = if (manualAnchors.size >= MIN_ANCHORS) manualAnchors else allAnchors
         // Recorded segment lengths bound the cycle from below: a 28 s green
         // segment plus a 112 s red segment cannot live in a 70 s cycle, no
         // matter how neatly the anchors alias onto the shorter period.
@@ -214,7 +213,18 @@ object PhaseEstimator {
             medianSec(greenDurSec) + AMBER_SEC + medianSec(redDurSec)
         } else null
 
-        if (fitAnchors.size >= MIN_ANCHORS) {
+        // Two manual anchors are enough when recorded segment lengths pin
+        // the cycle (timings are fed manually now): the search stays near
+        // the segment cycle, so the pair cannot alias onto a short period.
+        // Bare anchor pairs without segments still need MIN_ANCHORS - with
+        // nothing else known, any divisor of their gap would also fit.
+        val manualFit = manualAnchors.size >= MIN_ANCHORS ||
+            (manualAnchors.size >= 2 && segCycleSec != null)
+        val fitAnchors = if (manualFit) manualAnchors else allAnchors
+        val minFitAnchors = if (manualFit && manualAnchors.size < MIN_ANCHORS) 2
+        else MIN_ANCHORS
+
+        if (fitAnchors.size >= minFitAnchors) {
             val (cycle, concentration) = bestCycle(fitAnchors, segCycleSec)
             // A fit whose cycle contradicts the recorded segment lengths
             // (one truncated segment can drag it far off) is not trusted.
@@ -222,7 +232,7 @@ object PhaseEstimator {
             // Fits leaning on auto move-off anchors (creep-prone) need
             // stronger agreement: searching 100+ candidate cycles can
             // overfit scattered points past the plain threshold.
-            val minR = if (manualAnchors.size >= MIN_ANCHORS) MIN_CONCENTRATION else 0.65f
+            val minR = if (manualFit) MIN_CONCENTRATION else 0.65f
             if (concentration >= minR && consistent) {
                 val offset = circularMeanSec(fitAnchors, cycle)
                 val greenOnsets = allAnchors +
@@ -425,15 +435,42 @@ object PhaseEstimator {
             ) continue
             pairs += CycleTriple(g.atMs, greenSec, AMBER_SEC, redSec)
         }
-        val p = pairs.lastOrNull() ?: return null
-        val pairCycleSec = p.greenSec + p.amberSec + p.redSec
+        pairs.lastOrNull()?.let { p ->
+            val pairCycleSec = p.greenSec + p.amberSec + p.redSec
+            return PhaseModel(
+                cycleSec = pairCycleSec,
+                greenSec = p.greenSec,
+                amberSec = p.amberSec,
+                redSec = p.redSec,
+                greenStartSec = ((p.greenStartMs / 1000L) % pairCycleSec).toInt(),
+                confidence = if (pairs.size >= 2) 0.55f else 0.4f,
+                samples = samples.size,
+            )
+        }
+        // Unvalidated pass: exactly two tapped samples (GREEN then RED
+        // segments chained end-to-end) and no next-green tap to validate
+        // against. Timings are fed manually now, so one clean chained pass
+        // is enough to learn and display the approach - at low confidence -
+        // instead of hiding it until a second recording happens.
+        val lastGreen = greens.lastOrNull { g ->
+            reds.any { abs(it.atMs - (g.atMs + g.durationMs)) <= 3_000L }
+        } ?: return null
+        val loneRed = reds.first {
+            abs(it.atMs - (lastGreen.atMs + lastGreen.durationMs)) <= 3_000L
+        }
+        val loneGreenSec = (lastGreen.durationMs / 1000L).toInt() - AMBER_SEC
+        val loneRedSec = (loneRed.durationMs / 1000L).toInt()
+        val loneCycleSec = loneGreenSec + AMBER_SEC + loneRedSec
+        if (loneGreenSec !in 5..150 || loneRedSec !in 5..180 ||
+            loneCycleSec !in MIN_CYCLE..MAX_CYCLE
+        ) return null
         return PhaseModel(
-            cycleSec = pairCycleSec,
-            greenSec = p.greenSec,
-            amberSec = p.amberSec,
-            redSec = p.redSec,
-            greenStartSec = ((p.greenStartMs / 1000L) % pairCycleSec).toInt(),
-            confidence = if (pairs.size >= 2) 0.55f else 0.4f,
+            cycleSec = loneCycleSec,
+            greenSec = loneGreenSec,
+            amberSec = AMBER_SEC,
+            redSec = loneRedSec,
+            greenStartSec = ((lastGreen.atMs / 1000L) % loneCycleSec).toInt(),
+            confidence = 0.35f,
             samples = samples.size,
         )
     }
