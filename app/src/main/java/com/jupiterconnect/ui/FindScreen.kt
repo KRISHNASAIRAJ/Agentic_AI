@@ -82,6 +82,7 @@ import com.jupiterconnect.session.ParkingRepository
 import com.jupiterconnect.session.ParkingSpot
 import com.jupiterconnect.session.Side
 import com.jupiterconnect.session.SignalRepository
+import com.jupiterconnect.session.predictForSide
 import com.jupiterconnect.session.distanceM
 import com.jupiterconnect.transport.ClusterRepository
 import com.jupiterconnect.ui.theme.JupiterColors
@@ -595,9 +596,12 @@ fun FindScreenV2(
         val fix = current
         if (fix != null && fix.hasBearing()) Side.of(fix.bearing) else Side.of(heading)
     }
-    val model = remember(nearest, liveSide, nowMs / 30_000L, allSamples.size) {
-        nearest?.let { SignalRepository.modelFor(it.id, liveSide, nowMs) }
+    // All sides reconciled together: the card's countdown must never
+    // show this approach green while a sibling approach is green too.
+    val cardModels = remember(nearest, nowMs / 30_000L, allSamples.size) {
+        nearest?.let { SignalRepository.modelsFor(it.id, nowMs) } ?: emptyMap()
     }
+    val model = cardModels[liveSide]
     val sampleCounts = remember(junctions, allSamples) {
         allSamples.groupingBy { it.junctionId }.eachCount()
     }
@@ -606,7 +610,7 @@ fun FindScreenV2(
         distanceM = nearestDistanceM,
         side = liveSide,
         model = model,
-        prediction = model?.predict(nowMs),
+        prediction = predictForSide(cardModels, liveSide, nowMs),
         samples = nearest?.let { sampleCounts[it.id] ?: 0 } ?: 0,
         junctionCount = junctions.size,
         sideCounts = Side.values().map { side ->
@@ -726,18 +730,14 @@ fun FindScreenV2(
                 }
             } else {
                 val junctionSamples = allSamples.filter { it.junctionId == junction.id }
-                val detailModel = remember(junction.id, detailSide, nowMs / 30_000L,
-                    junctionSamples.size) {
-                    SignalRepository.modelFor(junction.id, detailSide, nowMs)
-                }
-                // Every side's model: together they carry the learned cycle
-                // order (which way the greens fire around the junction).
+                // Every side's model, reconciled into one cycle: they carry
+                // the learned cycle order, and arbitrating among them keeps
+                // two sides from ever showing green at the same moment.
                 val sideModels = remember(junction.id, nowMs / 30_000L,
                     junctionSamples.size) {
-                    junction.sides.mapNotNull { s ->
-                        SignalRepository.modelFor(junction.id, s, nowMs)?.let { s to it }
-                    }.toMap()
+                    SignalRepository.modelsFor(junction.id, nowMs)
                 }
+                val detailModel = sideModels[detailSide]
                 JupiterShell("Signals", "JUNCTION", activeTab, onTab, onSettings) {
                     SignalDetailsContent(
                         junction = junction,
@@ -745,7 +745,7 @@ fun FindScreenV2(
                         side = detailSide,
                         onSide = { detailSide = it },
                         model = detailModel,
-                        prediction = detailModel?.predict(nowMs),
+                        prediction = predictForSide(sideModels, detailSide, nowMs),
                         sideModels = sideModels,
                         nowMs = nowMs,
                         onBack = { signalsView = SignalsView.CARD },

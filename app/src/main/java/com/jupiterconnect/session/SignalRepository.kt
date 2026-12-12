@@ -133,8 +133,10 @@ object SignalRepository {
         // ISB Road x Gopanpally-Wipro Road junction centre (user records
         // it on foot; no seeded timings - learned from manual recordings).
         JunctionSeed("Wipro Circle", 17.425600, 78.340500),
-        // On Gopanpally-Wipro Road between TNGOS and Wipro Circle.
-        JunctionSeed("IRDAI Junction", 17.426817, 78.335719),
+        // On Gopanpally-Wipro Road between TNGOS and Wipro Circle;
+        // 3-way junction: arms run west, east and south - no north arm,
+        // so nobody ever approaches heading south (Side.SOUTH).
+        JunctionSeed("IRDAI Junction", 17.426817, 78.335719, missingSide = Side.SOUTH),
     )
 
     fun init(context: Context) {
@@ -180,8 +182,23 @@ object SignalRepository {
         // IRDAI Junction added later (rider records it manually too): seed
         // it once on existing installs, without resurrecting after a delete.
         if (!p.getBoolean(KEY_IRDAI_SEED, false)) {
-            addJunction("IRDAI Junction", 17.426817, 78.335719, seeded = true)
+            addJunction("IRDAI Junction", 17.426817, 78.335719, seeded = true,
+                missingSide = Side.SOUTH)
             p.edit().putBoolean(KEY_IRDAI_SEED, true).apply()
+        }
+        // IRDAI was seeded before its 3-way shape was mapped: arms run
+        // west/east/south (no north arm), so mark the missing southbound
+        // approach and drop any bogus heading-south samples matched to it.
+        val irdaiId = junctionId(17.426817, 78.335719)
+        if (_junctions.value.any { it.id == irdaiId && it.missingSide == null }) {
+            _junctions.value = _junctions.value.map {
+                if (it.id == irdaiId) it.copy(missingSide = Side.SOUTH) else it
+            }
+            _samples.value = _samples.value.filterNot {
+                it.junctionId == irdaiId && it.side == Side.SOUTH
+            }
+            persistJunctions()
+            persistSamples()
         }
         if (!p.getBoolean(KEY_SEEDED_SAMPLES, false)) {
             seedGtReddyTimings()
@@ -441,6 +458,21 @@ object SignalRepository {
         }
     }
 
+    /**
+     * Every approach's model for one junction, reconciled into a single
+     * coherent cycle ([reconciledModels]) so sibling greens can never
+     * overlap in what the UI/cluster show. Pair with [predictForSide]
+     * for the phase of one side.
+     */
+    fun modelsFor(junctionId: String, atMs: Long): Map<Side, PhaseModel> {
+        val junction = _junctions.value.firstOrNull { it.id == junctionId }
+            ?: return emptyMap()
+        val raw = junction.sides.mapNotNull { s ->
+            modelFor(junctionId, s, atMs)?.let { s to it }
+        }.toMap()
+        return reconciledModels(raw, junction.sides)
+    }
+
     /** 6-hour buckets: night / morning / afternoon / evening. */
     private fun timeBucket(atMs: Long): Int {
         val c = Calendar.getInstance().apply { timeInMillis = atMs }
@@ -670,17 +702,20 @@ internal const val IRDAI_JUNCTION_ID = "17.4268,78.3357"
  * Kokapet, the cross road east runs to Medicover Hospital, and west along
  * Prism Road.
  *
- * TNGOS: the westbound approach comes FROM Wipro Circle towards My Home
- * Vihanga Road (not from My Home Vihanga Road); eastbound heads back
- * towards Wipro Circle. Southbound keeps the generic wording.
+ * TNGOS (arms west/east/north): heading west the rider came from Wipro
+ * Circle and continues towards Tellapur on Wipro Circle Road (the road
+ * west past TNGOS); heading east, back towards Wipro Circle. The north
+ * arm is My Home Vihanga Road, so heading south the rider comes FROM
+ * My Home Vihanga Road (TNGOS Colony is the locality, not a road there).
  *
  * Wipro Circle: ISB Road follows the GT Reddy axis (NE towards
- * Gachibowli, SW towards Kokapet); the Gopanpally-Wipro Road arm runs
- * west towards My Home Vihanga Road (via TNGOS) and east onto ISB Road.
+ * Gachibowli, SW towards Kokapet); west is Wipro Circle Road towards
+ * Tellapur, and the east arm runs onto Paayilis Road.
  *
- * IRDAI Junction: east towards Wipro Circle, west from Wipro Circle
- * towards My Home Vihanga Road (via TNGOS), south towards Nanakramguda
- * (Road No 2). Northbound keeps the generic wording.
+ * IRDAI Junction (arms west/east/south): west towards Tellapur (via
+ * TNGOS), east towards Wipro Circle; heading north the rider comes
+ * FROM the south arm (Road No 2 / Nanakramguda side). There is no
+ * north arm, so no southbound approach exists.
  * Null for every other junction / unlabelled side.
  */
 internal fun towardsPlaceLabel(junctionId: String, side: Side): String? =
@@ -692,20 +727,21 @@ internal fun towardsPlaceLabel(junctionId: String, side: Side): String? =
             Side.WEST -> "Towards Prism Road"
         }
         TNGOS_JUNCTION_ID -> when (side) {
-            Side.WEST -> "From Wipro Circle towards My Home Vihanga Road"
+            Side.WEST -> "Towards Tellapur"
             Side.EAST -> "Towards Wipro Circle"
+            Side.SOUTH -> "From My Home Vihanga Road"
             else -> null
         }
         WIPRO_JUNCTION_ID -> when (side) {
             Side.NORTH -> "Towards Gachibowli"
             Side.SOUTH -> "Towards Kokapet"
-            Side.EAST -> "Towards ISB Road"
-            Side.WEST -> "Towards My Home Vihanga Road"
+            Side.EAST -> "Towards Paayilis Road"
+            Side.WEST -> "Towards Tellapur"
         }
         IRDAI_JUNCTION_ID -> when (side) {
-            Side.WEST -> "From Wipro Circle towards My Home Vihanga Road"
+            Side.WEST -> "Towards Tellapur"
             Side.EAST -> "Towards Wipro Circle"
-            Side.SOUTH -> "Towards Nanakramguda"
+            Side.NORTH -> "From Nanakramguda"
             else -> null
         }
         else -> null
@@ -725,20 +761,21 @@ internal fun shortPlaceLabel(junctionId: String, side: Side): String? =
             Side.WEST -> "Prism Road"
         }
         TNGOS_JUNCTION_ID -> when (side) {
-            Side.WEST -> "My Home Vihanga Rd"
+            Side.WEST -> "Tellapur"
             Side.EAST -> "Wipro Circle"
+            Side.SOUTH -> "My Home Vihanga Rd"
             else -> null
         }
         WIPRO_JUNCTION_ID -> when (side) {
             Side.NORTH -> "Gachibowli"
             Side.SOUTH -> "Kokapet"
-            Side.EAST -> "ISB Road"
-            Side.WEST -> "My Home Vihanga Rd"
+            Side.EAST -> "Paayilis Road"
+            Side.WEST -> "Tellapur"
         }
         IRDAI_JUNCTION_ID -> when (side) {
-            Side.WEST -> "My Home Vihanga Rd"
+            Side.WEST -> "Tellapur"
             Side.EAST -> "Wipro Circle"
-            Side.SOUTH -> "Nanakramguda"
+            Side.NORTH -> "Nanakramguda"
             else -> null
         }
         else -> null
