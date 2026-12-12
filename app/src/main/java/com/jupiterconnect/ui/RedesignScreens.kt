@@ -659,8 +659,6 @@ fun HomeScreenV2(
     val fills by com.jupiterconnect.session.FuelLogStore.fills.collectAsState()
     JupiterShell("Jupiter 125", kicker, activeTab, onTab, onSettings) {
         Spacer(Modifier.height(4.dp))
-        AnimatedScooterHero(speedKmh = telemetry.speedKmh)
-        Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // FUEL - tall left card (auto height, 332dp = two right cards + gap)
             Box(Modifier.weight(170f).heightIn(min = 374.dp)

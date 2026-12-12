@@ -210,6 +210,107 @@ internal fun nextSideInCycle(models: Map<Side, PhaseModel>, atMs: Long): Side? {
 }
 
 /**
+ * One coherent junction out of per-side fits. Each side is fitted alone,
+ * so sibling cycles/offsets can disagree enough that two green windows
+ * overlap - impossible at a sequential (one-green-at-a-time) junction.
+ *
+ * When every approach of the junction is modelled and the fitted cycles
+ * broadly agree, the models are rebuilt on the median cycle with greens
+ * tiled end to end in cycle order: a side's green runs from its onset
+ * until the next side's onset minus amber, and its red fills the rest of
+ * the cycle. Onsets (tapped green starts) are kept; durations follow
+ * from the gaps, which is how the controller itself sequences them.
+ * Partial or wildly disagreeing fits are returned unchanged -
+ * [predictForSide] still arbitrates those so two greens never show.
+ */
+internal fun reconciledModels(
+    models: Map<Side, PhaseModel>,
+    allSides: List<Side>,
+): Map<Side, PhaseModel> {
+    if (models.size < 2 || models.keys != allSides.toSet()) return models
+    val cycles = models.values.map { it.cycleSec }.sorted()
+    val commonCycle = cycles[cycles.size / 2]
+    if (models.values.any { abs(it.cycleSec - commonCycle) > 20 }) return models
+    val order = cycleOrder(models).filter { it in models }
+    val phase = order.associateWith {
+        floorMod(models.getValue(it).greenStartSec.toLong(), commonCycle.toLong())
+    }
+    val gaps = order.mapIndexed { i, s ->
+        val next = order[(i + 1) % order.size]
+        floorMod(phase.getValue(next) - phase.getValue(s), commonCycle.toLong())
+    }
+    // A near-zero gap means paired greens (opposite sides starting
+    // together) or broken onsets, not a sequence to tile: leave those
+    // models to predictForSide, which treats co-starting greens as one.
+    if (order.indices.any { i ->
+            gaps[i] - models.getValue(order[i]).amberSec < 5L
+        }) return models
+    return order.mapIndexed { i, s ->
+        val m = models.getValue(s)
+        val gap = gaps[i].toInt()
+        s to m.copy(
+            cycleSec = commonCycle,
+            greenSec = gap - m.amberSec,
+            redSec = commonCycle - gap,
+            greenStartSec = phase.getValue(s).toInt(),
+        )
+    }.toMap()
+}
+
+/**
+ * The phase to show for [side] at [atMs] when every modelled side is
+ * considered together. At a sequential junction only one side can be
+ * green (or amber) at a time, so when another side owns the green the
+ * most recently started green wins: every other modelled side reads RED
+ * until its own next green, and the winner's green is capped where the
+ * next side's green begins (amber first). Sides whose greens start
+ * together (within 2 s) are co-winners and keep their own predictions.
+ * Null when [side] itself has no model.
+ */
+internal fun predictForSide(
+    models: Map<Side, PhaseModel>,
+    side: Side,
+    atMs: Long,
+): PhasePrediction? {
+    val own = models[side] ?: return null
+    if (models.size < 2) return own.predict(atMs)
+
+    fun lastOnsetMs(m: PhaseModel): Long {
+        val cycleMs = m.cycleSec * 1000L
+        return atMs - floorMod(atMs - m.greenStartSec * 1000L, cycleMs)
+    }
+    fun nextOnsetMs(m: PhaseModel): Long = lastOnsetMs(m) + m.cycleSec * 1000L
+
+    val active = models.entries.filter { (_, m) ->
+        val p = m.predict(atMs).phase
+        p == Phase.GREEN || p == Phase.AMBER
+    }
+    if (active.isEmpty()) return own.predict(atMs)
+    val latestOnset = active.maxOf { lastOnsetMs(it.value) }
+    val winners = active.filter { lastOnsetMs(it.value) >= latestOnset - 2_000L }
+        .map { it.key }.toSet()
+    if (side !in winners) {
+        val waitSec = ((nextOnsetMs(own) - atMs) / 1000L).toInt().coerceAtLeast(1)
+        return PhasePrediction(Phase.RED, waitSec)
+    }
+    val ownPred = own.predict(atMs)
+    if (ownPred.phase != Phase.GREEN) return ownPred
+    // Cap the winner's green where the next non-winner side turns green:
+    // amber runs for amberSec before that onset.
+    val nextOnset = models.entries.filter { it.key !in winners }
+        .minOfOrNull { nextOnsetMs(it.value) } ?: return ownPred
+    val greenEndMs = lastOnsetMs(own) + own.greenSec * 1000L
+    val cappedEndMs = minOf(greenEndMs, nextOnset - own.amberSec * 1000L)
+    if (cappedEndMs > atMs) {
+        return PhasePrediction(Phase.GREEN,
+            ((cappedEndMs - atMs) / 1000L).toInt().coerceAtLeast(1))
+    }
+    // Inside the change-over before the next green: amber until it fires.
+    val amberSec = ((nextOnset - atMs) / 1000L).toInt().coerceAtLeast(1)
+    return PhasePrediction(Phase.AMBER, amberSec)
+}
+
+/**
  * Estimates the cycle of one approach from green-start anchors.
  *
  * The anchors repeat every cycle, so the true period shows up as the

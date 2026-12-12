@@ -18,6 +18,8 @@ import com.jupiterconnect.session.distanceM
 import com.jupiterconnect.session.PhaseModel
 import com.jupiterconnect.session.cycleOrder
 import com.jupiterconnect.session.nextSideInCycle
+import com.jupiterconnect.session.predictForSide
+import com.jupiterconnect.session.reconciledModels
 import com.jupiterconnect.session.removeFirstSample
 import com.jupiterconnect.session.shortPlaceLabel
 import com.jupiterconnect.session.towardsPlaceLabel
@@ -231,40 +233,50 @@ class SignalLearningTest {
     }
 
     @Test
-    fun tngos_westbound_comes_from_wipro_circle_towards_vihanga_road() {
-        // Heading west into TNGOS the rider arrives FROM Wipro Circle and
-        // continues towards My Home Vihanga Road - not from there.
-        assertEquals("From Wipro Circle towards My Home Vihanga Road",
+    fun tngos_approaches_named_by_destination() {
+        // Arms west/east/north. Heading west the rider continues from
+        // Wipro Circle towards Tellapur on Wipro Circle Road; heading
+        // east, back towards Wipro Circle. The north arm is My Home
+        // Vihanga Road (TNGOS Colony is the locality, not a road), so
+        // heading south the rider comes FROM My Home Vihanga Road.
+        assertEquals("Towards Tellapur",
             towardsPlaceLabel("17.4270,78.3340", Side.WEST))
         assertEquals("Towards Wipro Circle",
             towardsPlaceLabel("17.4270,78.3340", Side.EAST))
-        // No northbound approach exists; southbound keeps generic wording.
+        assertEquals("From My Home Vihanga Road",
+            towardsPlaceLabel("17.4270,78.3340", Side.SOUTH))
+        // No northbound approach exists (there is no south arm).
         assertNull(towardsPlaceLabel("17.4270,78.3340", Side.NORTH))
-        assertNull(towardsPlaceLabel("17.4270,78.3340", Side.SOUTH))
+        assertEquals("Tellapur", shortPlaceLabel("17.4270,78.3340", Side.WEST))
+        assertEquals("My Home Vihanga Rd", shortPlaceLabel("17.4270,78.3340", Side.SOUTH))
     }
 
     @Test
     fun wipro_and_irdai_approaches_named_by_destination() {
-        // Wipro Circle: ISB Road axis follows the GT Reddy dictation.
+        // Wipro Circle: ISB Road axis follows the GT Reddy dictation;
+        // west is Wipro Circle Road towards Tellapur, east Paayilis Road.
         assertEquals("Towards Gachibowli",
             towardsPlaceLabel("17.4256,78.3405", Side.NORTH))
         assertEquals("Towards Kokapet",
             towardsPlaceLabel("17.4256,78.3405", Side.SOUTH))
-        assertEquals("Towards My Home Vihanga Road",
+        assertEquals("Towards Tellapur",
             towardsPlaceLabel("17.4256,78.3405", Side.WEST))
-        assertEquals("Towards ISB Road",
+        assertEquals("Towards Paayilis Road",
             towardsPlaceLabel("17.4256,78.3405", Side.EAST))
-        // IRDAI Junction: same Gopanpally-Wipro Road as TNGOS, south arm
-        // runs to Road No 2 / Nanakramguda; north arm unlabelled.
-        assertEquals("From Wipro Circle towards My Home Vihanga Road",
+        // IRDAI Junction: arms west/east/south. West towards Tellapur
+        // (via TNGOS), east towards Wipro Circle; heading north the
+        // rider comes FROM the south arm (Road No 2 / Nanakramguda).
+        // There is no north arm, hence no southbound approach.
+        assertEquals("Towards Tellapur",
             towardsPlaceLabel("17.4268,78.3357", Side.WEST))
         assertEquals("Towards Wipro Circle",
             towardsPlaceLabel("17.4268,78.3357", Side.EAST))
-        assertEquals("Towards Nanakramguda",
-            towardsPlaceLabel("17.4268,78.3357", Side.SOUTH))
-        assertNull(towardsPlaceLabel("17.4268,78.3357", Side.NORTH))
+        assertEquals("From Nanakramguda",
+            towardsPlaceLabel("17.4268,78.3357", Side.NORTH))
+        assertNull(towardsPlaceLabel("17.4268,78.3357", Side.SOUTH))
         assertEquals("Wipro Circle", shortPlaceLabel("17.4268,78.3357", Side.EAST))
-        assertEquals("My Home Vihanga Rd", shortPlaceLabel("17.4256,78.3405", Side.WEST))
+        assertEquals("Tellapur", shortPlaceLabel("17.4256,78.3405", Side.WEST))
+        assertEquals("Nanakramguda", shortPlaceLabel("17.4268,78.3357", Side.NORTH))
     }
 
     private fun phaseModel(greenStartSec: Int, cycleSec: Int = 120) =
@@ -332,6 +344,85 @@ class SignalLearningTest {
         assertEquals(listOf(Side.EAST, Side.SOUTH, Side.WEST), tngos.sides)
         val fourWay = tngos.copy(missingSide = null)
         assertEquals(Side.values().toList(), fourWay.sides)
+    }
+
+    @Test
+    fun irdai_junction_has_no_southbound_approach() {
+        // IRDAI: arms run west/east/south - heading south into it is
+        // impossible (there is no north arm).
+        val irdai = Junction("17.4268,78.3357", "IRDAI Junction", 17.426817, 78.335719,
+            seeded = true, createdAtMs = 0L, missingSide = Side.SOUTH)
+        assertEquals(listOf(Side.NORTH, Side.EAST, Side.WEST), irdai.sides)
+    }
+
+    @Test
+    fun predict_for_side_never_shows_two_greens() {
+        // Raw per-side fits overlap: NORTH green 0-27 s, EAST green 20-47 s.
+        val models = mapOf(
+            Side.NORTH to phaseModel(0), Side.EAST to phaseModel(20))
+        // t=25 s: both raw fits say GREEN; the later onset (EAST) owns it,
+        // NORTH reads RED until its next green at 120 s.
+        assertEquals(Phase.GREEN, predictForSide(models, Side.EAST, 25_000L)?.phase)
+        assertEquals(22, predictForSide(models, Side.EAST, 25_000L)?.secondsLeft)
+        assertEquals(Phase.RED, predictForSide(models, Side.NORTH, 25_000L)?.phase)
+        assertEquals(95, predictForSide(models, Side.NORTH, 25_000L)?.secondsLeft)
+        // t=10 s: only NORTH is green, capped where EAST turns green
+        // (amber 3 s before the 20 s onset).
+        assertEquals(Phase.GREEN, predictForSide(models, Side.NORTH, 10_000L)?.phase)
+        assertEquals(7, predictForSide(models, Side.NORTH, 10_000L)?.secondsLeft)
+        // t=18 s: inside that change-over NORTH shows AMBER.
+        assertEquals(Phase.AMBER, predictForSide(models, Side.NORTH, 18_000L)?.phase)
+        assertEquals(2, predictForSide(models, Side.NORTH, 18_000L)?.secondsLeft)
+        // A side with no model stays unknown.
+        assertNull(predictForSide(models, Side.WEST, 10_000L))
+    }
+
+    @Test
+    fun predict_for_side_keeps_co_starting_greens() {
+        // Paired approaches starting together are one shared green.
+        val models = mapOf(
+            Side.NORTH to phaseModel(0), Side.SOUTH to phaseModel(0))
+        assertEquals(Phase.GREEN, predictForSide(models, Side.NORTH, 10_000L)?.phase)
+        assertEquals(Phase.GREEN, predictForSide(models, Side.SOUTH, 10_000L)?.phase)
+    }
+
+    @Test
+    fun reconciled_models_tile_the_cycle_without_overlap() {
+        // EAST's fitted onset (20 s) crowds NORTH's green window.
+        val raw = mapOf(
+            Side.NORTH to phaseModel(0), Side.EAST to phaseModel(20),
+            Side.SOUTH to phaseModel(60), Side.WEST to phaseModel(90))
+        val tiled = reconciledModels(raw, Side.values().toList())
+        // Greens run onset-to-onset minus amber; reds fill the cycle.
+        assertEquals(17, tiled.getValue(Side.NORTH).greenSec)
+        assertEquals(37, tiled.getValue(Side.EAST).greenSec)
+        assertEquals(27, tiled.getValue(Side.SOUTH).greenSec)
+        assertEquals(27, tiled.getValue(Side.WEST).greenSec)
+        tiled.values.forEach { m ->
+            assertEquals(120, m.cycleSec)
+            assertEquals(120, m.greenSec + m.amberSec + m.redSec)
+        }
+        // Sweeping the whole cycle, never two sides green or amber at once.
+        for (t in 0L until 120_000L step 1_000L) {
+            val live = tiled.keys.count { s ->
+                val p = predictForSide(tiled, s, t)
+                p?.phase == Phase.GREEN || p?.phase == Phase.AMBER
+            }
+            assertTrue("t=$t live=$live", live <= 1)
+        }
+    }
+
+    @Test
+    fun reconciled_models_leave_partial_and_paired_fits_untouched() {
+        // Only 2 of 4 approaches modelled: nothing to tile against.
+        val partial = mapOf(
+            Side.NORTH to phaseModel(0), Side.EAST to phaseModel(20))
+        assertEquals(partial, reconciledModels(partial, Side.values().toList()))
+        // Opposite sides sharing an onset (paired green): not a sequence.
+        val paired = mapOf(
+            Side.NORTH to phaseModel(0), Side.SOUTH to phaseModel(0),
+            Side.EAST to phaseModel(60), Side.WEST to phaseModel(60))
+        assertEquals(paired, reconciledModels(paired, Side.values().toList()))
     }
 
     @Test

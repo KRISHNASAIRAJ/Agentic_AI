@@ -78,6 +78,7 @@ import com.jupiterconnect.session.SignalRepository
 import com.jupiterconnect.session.StopTracker
 import com.jupiterconnect.session.Side
 import com.jupiterconnect.session.Phase
+import com.jupiterconnect.session.predictForSide
 import com.jupiterconnect.sync.SupabaseClient
 import com.jupiterconnect.sync.shouldReportOdo
 import com.jupiterconnect.widget.WidgetUpdater
@@ -4112,9 +4113,10 @@ class ClusterService : Service() {
         val fix = liveLatLng ?: return null
         if (nowMs - liveFixAtMs > 60_000L) return null
         val junction = SignalRepository.nearest(fix.first, fix.second, 500.0) ?: return null
-        val model = SignalRepository.modelFor(junction.id, Side.of(lastBearingDeg), nowMs)
-            ?: return null
-        val p = model.predict(nowMs)
+        // Junction-arbitrated prediction: never GREEN here while a sibling
+        // approach owns the green (per-side fits can overlap on their own).
+        val models = SignalRepository.modelsFor(junction.id, nowMs)
+        val p = predictForSide(models, Side.of(lastBearingDeg), nowMs) ?: return null
         val text = when (p.phase) {
             Phase.RED -> "RED ${p.secondsLeft}s"
             Phase.GREEN -> "GREEN ${p.secondsLeft}s"
