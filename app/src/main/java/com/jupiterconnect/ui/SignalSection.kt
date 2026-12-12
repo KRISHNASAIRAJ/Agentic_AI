@@ -26,6 +26,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -60,6 +61,9 @@ import com.jupiterconnect.session.SignalRepository
 import com.jupiterconnect.session.SignalSample
 import com.jupiterconnect.session.recorderTap
 import com.jupiterconnect.session.towardsPlaceLabel
+import com.jupiterconnect.session.cycleOrder
+import com.jupiterconnect.session.nextSideInCycle
+import com.jupiterconnect.session.shortPlaceLabel
 import com.jupiterconnect.ui.theme.JupiterColors
 import com.jupiterconnect.ui.theme.JupiterMetrics
 import kotlinx.coroutines.delay
@@ -218,9 +222,11 @@ internal fun SignalRing(prediction: PhasePrediction, model: PhaseModel, sizeDp: 
 
 @Composable
 private fun SideChips(counts: List<Int>, selected: Side?, missingSide: Side?,
-    onSelect: (Side) -> Unit) {
+    order: List<Side>, junctionId: String, onSelect: (Side) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Side.values().filter { it != missingSide }.forEach { side ->
+        // Arrows run in learned cycle order (which way the cycle goes),
+        // each labelled with the place it heads towards where known.
+        order.filter { it != missingSide }.forEach { side ->
             val selectedNow = side == selected
             Column(
                 Modifier.weight(1f).clip(RoundedCornerShape(JupiterMetrics.Chip))
@@ -229,11 +235,16 @@ private fun SideChips(counts: List<Int>, selected: Side?, missingSide: Side?,
                         if (selectedNow) JupiterColors.Accent else JupiterColors.Outline,
                         RoundedCornerShape(JupiterMetrics.Chip))
                     .clickable { onSelect(side) }
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = 8.dp, horizontal = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(side.arrow, fontSize = 16.sp,
                     color = if (selectedNow) JupiterColors.Accent else JupiterColors.OnSurface)
+                shortPlaceLabel(junctionId, side)?.let { place ->
+                    Text(place, fontSize = 9.sp, maxLines = 2,
+                        color = if (selectedNow) JupiterColors.Accent
+                        else JupiterColors.OnSurfaceVariant)
+                }
                 Text("${counts.getOrElse(side.ordinal) { 0 }}", fontSize = 10.sp,
                     color = JupiterColors.OnSurfaceVariant)
             }
@@ -250,11 +261,15 @@ internal fun SignalDetailsContent(
     onSide: (Side) -> Unit,
     model: PhaseModel?,
     prediction: PhasePrediction?,
+    sideModels: Map<Side, PhaseModel>,
+    nowMs: Long,
     onBack: () -> Unit,
     onRename: (String) -> Unit,
     onDelete: () -> Unit,
     onRecorded: (Side, RecordedSegment) -> Unit,
     onFreeLeft: (Boolean) -> Unit,
+    autoLearningOn: Boolean,
+    onAutoLearning: (Boolean) -> Unit,
     onClearSamples: () -> Unit,
     onDeleteSample: (SignalSample) -> Unit,
     onUndoSampleDelete: (SignalSample) -> Unit,
@@ -323,11 +338,25 @@ internal fun SignalDetailsContent(
     RedCard {
         Label("SIDES OF THE JUNCTION")
         Spacer(Modifier.height(8.dp))
-        SideChips(counts, shownSide, junction.missingSide, onSide)
+        val order = cycleOrder(sideModels)
+        SideChips(counts, shownSide, junction.missingSide, order, junction.id, onSide)
         Spacer(Modifier.height(8.dp))
         JunctionMap(junction, shownSide)
         Spacer(Modifier.height(6.dp))
-        Text("Arrow = the direction you ride on approach. Each side learns separately.",
+        if (sideModels.size >= 2) {
+            val sequence = order.filter { it in sideModels }
+                .joinToString(" \u2192 ") { s ->
+                    val place = shortPlaceLabel(junction.id, s)
+                    if (place != null) "${s.arrow} $place" else s.arrow
+                }
+            val next = nextSideInCycle(sideModels, nowMs)
+            val nextText = next?.let {
+                " Next green: ${shortPlaceLabel(junction.id, it) ?: it.arrow}."
+            }.orEmpty()
+            Text("Cycle goes $sequence.$nextText",
+                fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
+        }
+        Text("Arrows = direction you ride on approach, in learned cycle order. Each side learns separately.",
             fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
         junction.missingSide?.let { ms ->
             val from = when (ms) {
@@ -354,6 +383,19 @@ internal fun SignalDetailsContent(
             Text("Short blocked stops are treated as queue, not red.",
                 fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
         }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Auto learning", fontSize = 13.sp, color = JupiterColors.OnSurface)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { onAutoLearning(!autoLearningOn) }) {
+                Text(if (autoLearningOn) "ON" else "OFF",
+                    color = if (autoLearningOn) JupiterColors.Accent
+                    else JupiterColors.OnSurfaceVariant)
+            }
+        }
+        Text("Only your manual recordings teach timings while this is OFF. " +
+            "Predictions above keep using everything learned so far.",
+            fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
@@ -493,6 +535,16 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
     var cycleRedMs by remember { mutableLongStateOf(0L) }
     var cycleResult by remember { mutableStateOf<String?>(null) }
     val recording = recs.isNotEmpty()
+    // While manual recording runs (any side counting, or a guided cycle in
+    // progress), automatic stop learning pauses so auto samples never mix
+    // into this hand-tapped pass. Cleared when the recorder leaves the tree.
+    val manualActive = recording || cycleStep != null
+    LaunchedEffect(manualActive) {
+        SignalRepository.manualRecordingActive = manualActive
+    }
+    DisposableEffect(Unit) {
+        onDispose { SignalRepository.manualRecordingActive = false }
+    }
     LaunchedEffect(recording) {
         while (recording) {
             now = System.currentTimeMillis()
@@ -553,8 +605,10 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
     fun stopAll() {
         cycleStep = null
         cycleSide = null
-        val t = System.currentTimeMillis()
-        recs.forEach { (s, rec) -> emit(s, rec, t) }
+        // Unfinished counts are discarded, not saved: a segment cut short by
+        // stopping mid-phase has neither a true duration nor a true end
+        // edge, and saving it poisons the estimator's anchors and medians.
+        // Segments already closed by taps are saved and stay saved.
         recs = emptyMap()
     }
 
@@ -585,12 +639,16 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
         color = if (stepNow != null) JupiterColors.Accent
         else JupiterColors.OnSurfaceVariant,
     )
-    if (stepNow == null && recs[side] == null) {
+    if (stepNow == null) {
         Spacer(Modifier.height(8.dp))
         SecondaryButton("Record one full cycle", {
             cycleResult = null
             cycleSide = side
             cycleStep = 0
+            // Start the guided pass clean: drop any unfinished free-form
+            // counts (closed segments are already saved) so no stale
+            // giant green segment is closed by the guided taps.
+            recs = emptyMap()
         }, Modifier.fillMaxWidth())
     }
     if (stepNow != null) {

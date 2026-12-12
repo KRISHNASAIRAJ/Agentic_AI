@@ -178,6 +178,38 @@ data class PhaseModel(
 private fun floorMod(a: Long, m: Long): Long = ((a % m) + m) % m
 
 /**
+ * The learned rotation of one junction: sides sorted by where their green
+ * onset falls inside the cycle (earliest first), using the median cycle as
+ * the common frame. This is "which way the cycle is going" - the sequence
+ * the greens fire in, clockwise or anticlockwise around the junction.
+ * Sides without a model keep the fixed compass order after the modelled
+ * ones, so the full list is always a permutation of [Side.values].
+ */
+internal fun cycleOrder(models: Map<Side, PhaseModel>): List<Side> {
+    if (models.isEmpty()) return Side.values().toList()
+    val commonCycle = models.values.map { it.cycleSec }.sorted()[models.size / 2]
+    val modelled = models.keys.sortedWith { a, b ->
+        val pa = floorMod(models.getValue(a).greenStartSec.toLong(), commonCycle.toLong())
+        val pb = floorMod(models.getValue(b).greenStartSec.toLong(), commonCycle.toLong())
+        if (pa != pb) pa.compareTo(pb) else a.ordinal.compareTo(b.ordinal)
+    }
+    return modelled + Side.values().filter { it !in models }
+}
+
+/**
+ * The modelled side whose green turns on next after [atMs] (smallest wait
+ * to its next onset), or null when fewer than two sides are modelled.
+ */
+internal fun nextSideInCycle(models: Map<Side, PhaseModel>, atMs: Long): Side? {
+    if (models.size < 2) return null
+    return models.minByOrNull { (_, m) ->
+        val cycleMs = m.cycleSec * 1000L
+        val phaseMs = floorMod(atMs - m.greenStartSec * 1000L, cycleMs)
+        (cycleMs - phaseMs) / 1000L
+    }?.key
+}
+
+/**
  * Estimates the cycle of one approach from green-start anchors.
  *
  * The anchors repeat every cycle, so the true period shows up as the
@@ -195,12 +227,16 @@ object PhaseEstimator {
     private const val MIN_CONCENTRATION = 0.5f
 
     fun estimate(samples: List<TimingSample>): PhaseModel? {
+        // Segments longer than any possible cycle are not segments at all
+        // (a count left running across cycles by green-only tapping, or an
+        // unfinished count saved on stop by older builds): drop them so
+        // their ends cannot pose as phase edges or drag the medians.
+        val samples = samples.filter { it.durationMs <= MAX_CYCLE * 1000L }
         // Tapped anchors (green taps, red segments) are exact phase edges;
         // auto RED_WAIT ends are only green when the rider really waited the
         // whole red out - queue creep turns them into noise. Prefer taps.
         val manualAnchors = samples.mapNotNull { manualAnchorMs(it) }
         val allAnchors = samples.mapNotNull { greenAnchorMs(it) }
-        val fitAnchors = if (manualAnchors.size >= MIN_ANCHORS) manualAnchors else allAnchors
         // Recorded segment lengths bound the cycle from below: a 28 s green
         // segment plus a 112 s red segment cannot live in a 70 s cycle, no
         // matter how neatly the anchors alias onto the shorter period.
@@ -210,11 +246,28 @@ object PhaseEstimator {
         val redDurSec = samples.filter {
             it.kind == TimingSample.Kind.RED_DURATION && it.durationMs > 0
         }.map { (it.durationMs / 1000L).toInt() }
+        // Green segments closed by an amber tap end before amber (add it);
+        // segments closed by a red tap already include amber (do not
+        // double-count it). Amber samples present => the former style.
         val segCycleSec = if (greenDurSec.isNotEmpty() && redDurSec.isNotEmpty()) {
-            medianSec(greenDurSec) + AMBER_SEC + medianSec(redDurSec)
+            val amberGap = if (samples.any { it.kind == TimingSample.Kind.AMBER_START }) {
+                AMBER_SEC
+            } else 0
+            medianSec(greenDurSec) + amberGap + medianSec(redDurSec)
         } else null
 
-        if (fitAnchors.size >= MIN_ANCHORS) {
+        // Two manual anchors are enough when recorded segment lengths pin
+        // the cycle (timings are fed manually now): the search stays near
+        // the segment cycle, so the pair cannot alias onto a short period.
+        // Bare anchor pairs without segments still need MIN_ANCHORS - with
+        // nothing else known, any divisor of their gap would also fit.
+        val manualFit = manualAnchors.size >= MIN_ANCHORS ||
+            (manualAnchors.size >= 2 && segCycleSec != null)
+        val fitAnchors = if (manualFit) manualAnchors else allAnchors
+        val minFitAnchors = if (manualFit && manualAnchors.size < MIN_ANCHORS) 2
+        else MIN_ANCHORS
+
+        if (fitAnchors.size >= minFitAnchors) {
             val (cycle, concentration) = bestCycle(fitAnchors, segCycleSec)
             // A fit whose cycle contradicts the recorded segment lengths
             // (one truncated segment can drag it far off) is not trusted.
@@ -222,12 +275,21 @@ object PhaseEstimator {
             // Fits leaning on auto move-off anchors (creep-prone) need
             // stronger agreement: searching 100+ candidate cycles can
             // overfit scattered points past the plain threshold.
-            val minR = if (manualAnchors.size >= MIN_ANCHORS) MIN_CONCENTRATION else 0.65f
+            val minR = if (manualFit) MIN_CONCENTRATION else 0.65f
             if (concentration >= minR && consistent) {
-                val offset = circularMeanSec(fitAnchors, cycle)
-                val greenOnsets = allAnchors +
-                    samples.filter { it.kind == TimingSample.Kind.GREEN_DURATION }
-                        .map { it.atMs }
+                // Offset from recorded green-segment starts when available:
+                // they are true onsets, and a circular median shrugs off a
+                // stray anchor (e.g. a truncated segment end) that would
+                // pull the circular mean seconds away from the real onset.
+                val segStarts = samples.filter {
+                    it.kind == TimingSample.Kind.GREEN_DURATION
+                }.map { it.atMs }
+                val offset = if (segStarts.size >= 2) {
+                    circularMedianSec(segStarts, cycle)
+                } else {
+                    circularMeanSec(fitAnchors, cycle)
+                }
+                val greenOnsets = allAnchors + segStarts
                 val amberSpans = amberSpansSec(samples, greenOnsets, cycle)
                 val amber = AMBER_SEC
                 val waits = samples.filter { it.kind == TimingSample.Kind.RED_WAIT }
@@ -307,9 +369,14 @@ object PhaseEstimator {
      */
     private fun bestCycle(anchors: List<Long>, segCycleSec: Int?): Pair<Int, Float> {
         val lo = segCycleSec?.minus(10)?.coerceAtLeast(MIN_CYCLE) ?: MIN_CYCLE
+        // Segment lengths are direct measurements: the true cycle must sit
+        // within tap error of green+amber+red medians. Searching the whole
+        // range lets one stray anchor (e.g. a truncated segment end) drag
+        // the fit onto a wrong period with higher accidental concentration.
+        val hi = segCycleSec?.plus(10)?.coerceAtMost(MAX_CYCLE) ?: MAX_CYCLE
         var bestC = 0
         var bestR = 0f
-        for (c in lo..MAX_CYCLE) {
+        for (c in lo..hi) {
             val r = concentration(anchors, c)
             if (r > bestR) {
                 bestR = r
@@ -317,11 +384,22 @@ object PhaseEstimator {
             }
         }
         if (bestC == 0) return 0 to 0f
+        // Prefer the segment-implied cycle when its fit is nearly as good
+        // as the argmax: direct duration measurements beat concentration
+        // search, which one stray anchor can tilt onto a neighbouring
+        // period whose fit is only accidentally a little tighter.
+        if (segCycleSec != null && segCycleSec in lo..hi) {
+            val segR = concentration(anchors, segCycleSec)
+            if (segR >= bestR - 0.1f) {
+                bestC = segCycleSec
+                bestR = segR
+            }
+        }
         // With a short span the peak can sit a couple of seconds off. Real
         // controllers run round cycles, so snap when close - otherwise the
         // countdown would drift a little every cycle.
         val snapped = Math.round(bestC / 5f) * 5
-        val c = if (Math.abs(snapped - bestC) <= 2 && snapped in lo..MAX_CYCLE) snapped else bestC
+        val c = if (Math.abs(snapped - bestC) <= 2 && snapped in lo..hi) snapped else bestC
         return c to concentration(anchors, c)
     }
 
@@ -349,6 +427,29 @@ object PhaseEstimator {
         }
         val mean = atan2(sumSin, sumCos) / (2 * Math.PI) * cycle
         return ((mean % cycle + cycle) % cycle).toInt()
+    }
+
+    /**
+     * Phase (in seconds) minimizing total circular distance to the anchor
+     * phases: the circular median. Unlike the mean, one stray anchor far
+     * from the onset cluster cannot drag the result onto itself.
+     */
+    private fun circularMedianSec(anchors: List<Long>, cycle: Int): Int {
+        val phases = anchors.map { (it / 1000.0) % cycle }
+        var bestPhase = phases.first()
+        var bestCost = Double.MAX_VALUE
+        for (cand in phases) {
+            var cost = 0.0
+            for (p in phases) {
+                val diff = Math.abs(cand - p) % cycle
+                cost += minOf(diff, cycle - diff)
+            }
+            if (cost < bestCost) {
+                bestCost = cost
+                bestPhase = cand
+            }
+        }
+        return bestPhase.toInt()
     }
 
     /** One completely recorded GREEN -> AMBER -> RED rotation. */
@@ -425,15 +526,42 @@ object PhaseEstimator {
             ) continue
             pairs += CycleTriple(g.atMs, greenSec, AMBER_SEC, redSec)
         }
-        val p = pairs.lastOrNull() ?: return null
-        val pairCycleSec = p.greenSec + p.amberSec + p.redSec
+        pairs.lastOrNull()?.let { p ->
+            val pairCycleSec = p.greenSec + p.amberSec + p.redSec
+            return PhaseModel(
+                cycleSec = pairCycleSec,
+                greenSec = p.greenSec,
+                amberSec = p.amberSec,
+                redSec = p.redSec,
+                greenStartSec = ((p.greenStartMs / 1000L) % pairCycleSec).toInt(),
+                confidence = if (pairs.size >= 2) 0.55f else 0.4f,
+                samples = samples.size,
+            )
+        }
+        // Unvalidated pass: exactly two tapped samples (GREEN then RED
+        // segments chained end-to-end) and no next-green tap to validate
+        // against. Timings are fed manually now, so one clean chained pass
+        // is enough to learn and display the approach - at low confidence -
+        // instead of hiding it until a second recording happens.
+        val lastGreen = greens.lastOrNull { g ->
+            reds.any { abs(it.atMs - (g.atMs + g.durationMs)) <= 3_000L }
+        } ?: return null
+        val loneRed = reds.first {
+            abs(it.atMs - (lastGreen.atMs + lastGreen.durationMs)) <= 3_000L
+        }
+        val loneGreenSec = (lastGreen.durationMs / 1000L).toInt() - AMBER_SEC
+        val loneRedSec = (loneRed.durationMs / 1000L).toInt()
+        val loneCycleSec = loneGreenSec + AMBER_SEC + loneRedSec
+        if (loneGreenSec !in 5..150 || loneRedSec !in 5..180 ||
+            loneCycleSec !in MIN_CYCLE..MAX_CYCLE
+        ) return null
         return PhaseModel(
-            cycleSec = pairCycleSec,
-            greenSec = p.greenSec,
-            amberSec = p.amberSec,
-            redSec = p.redSec,
-            greenStartSec = ((p.greenStartMs / 1000L) % pairCycleSec).toInt(),
-            confidence = if (pairs.size >= 2) 0.55f else 0.4f,
+            cycleSec = loneCycleSec,
+            greenSec = loneGreenSec,
+            amberSec = AMBER_SEC,
+            redSec = loneRedSec,
+            greenStartSec = ((lastGreen.atMs / 1000L) % loneCycleSec).toInt(),
+            confidence = 0.35f,
             samples = samples.size,
         )
     }

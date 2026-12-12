@@ -9,16 +9,22 @@ import com.jupiterconnect.session.Side
 import com.jupiterconnect.session.SideRecording
 import com.jupiterconnect.session.SignalColor
 import com.jupiterconnect.session.SignalFix
+import com.jupiterconnect.session.SignalRepository
 import com.jupiterconnect.session.SignalSample
 import com.jupiterconnect.session.StopEvent
 import com.jupiterconnect.session.StopTracker
 import com.jupiterconnect.session.TimingSample
 import com.jupiterconnect.session.distanceM
+import com.jupiterconnect.session.PhaseModel
+import com.jupiterconnect.session.cycleOrder
+import com.jupiterconnect.session.nextSideInCycle
 import com.jupiterconnect.session.removeFirstSample
+import com.jupiterconnect.session.shortPlaceLabel
 import com.jupiterconnect.session.towardsPlaceLabel
 import com.jupiterconnect.session.recorderTap
 import com.jupiterconnect.session.seededSamplesFor
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -225,6 +231,100 @@ class SignalLearningTest {
     }
 
     @Test
+    fun tngos_westbound_comes_from_wipro_circle_towards_vihanga_road() {
+        // Heading west into TNGOS the rider arrives FROM Wipro Circle and
+        // continues towards My Home Vihanga Road - not from there.
+        assertEquals("From Wipro Circle towards My Home Vihanga Road",
+            towardsPlaceLabel("17.4270,78.3340", Side.WEST))
+        assertEquals("Towards Wipro Circle",
+            towardsPlaceLabel("17.4270,78.3340", Side.EAST))
+        // No northbound approach exists; southbound keeps generic wording.
+        assertNull(towardsPlaceLabel("17.4270,78.3340", Side.NORTH))
+        assertNull(towardsPlaceLabel("17.4270,78.3340", Side.SOUTH))
+    }
+
+    @Test
+    fun wipro_and_irdai_approaches_named_by_destination() {
+        // Wipro Circle: ISB Road axis follows the GT Reddy dictation.
+        assertEquals("Towards Gachibowli",
+            towardsPlaceLabel("17.4256,78.3405", Side.NORTH))
+        assertEquals("Towards Kokapet",
+            towardsPlaceLabel("17.4256,78.3405", Side.SOUTH))
+        assertEquals("Towards My Home Vihanga Road",
+            towardsPlaceLabel("17.4256,78.3405", Side.WEST))
+        assertEquals("Towards ISB Road",
+            towardsPlaceLabel("17.4256,78.3405", Side.EAST))
+        // IRDAI Junction: same Gopanpally-Wipro Road as TNGOS, south arm
+        // runs to Road No 2 / Nanakramguda; north arm unlabelled.
+        assertEquals("From Wipro Circle towards My Home Vihanga Road",
+            towardsPlaceLabel("17.4268,78.3357", Side.WEST))
+        assertEquals("Towards Wipro Circle",
+            towardsPlaceLabel("17.4268,78.3357", Side.EAST))
+        assertEquals("Towards Nanakramguda",
+            towardsPlaceLabel("17.4268,78.3357", Side.SOUTH))
+        assertNull(towardsPlaceLabel("17.4268,78.3357", Side.NORTH))
+        assertEquals("Wipro Circle", shortPlaceLabel("17.4268,78.3357", Side.EAST))
+        assertEquals("My Home Vihanga Rd", shortPlaceLabel("17.4256,78.3405", Side.WEST))
+    }
+
+    private fun phaseModel(greenStartSec: Int, cycleSec: Int = 120) =
+        PhaseModel(cycleSec, 27, 3, cycleSec - 30, greenStartSec, 0.8f, 10)
+
+    @Test
+    fun cycle_order_follows_the_green_onset_sequence() {
+        // Greens fire NORTH -> EAST -> SOUTH -> WEST (clockwise).
+        val clockwise = mapOf(
+            Side.NORTH to phaseModel(0), Side.EAST to phaseModel(30),
+            Side.SOUTH to phaseModel(60), Side.WEST to phaseModel(90),
+        )
+        assertEquals(
+            listOf(Side.NORTH, Side.EAST, Side.SOUTH, Side.WEST),
+            cycleOrder(clockwise))
+        // Same junction wired the other way around the compass.
+        val anticlockwise = mapOf(
+            Side.NORTH to phaseModel(0), Side.WEST to phaseModel(30),
+            Side.SOUTH to phaseModel(60), Side.EAST to phaseModel(90),
+        )
+        assertEquals(
+            listOf(Side.NORTH, Side.WEST, Side.SOUTH, Side.EAST),
+            cycleOrder(anticlockwise))
+    }
+
+    @Test
+    fun cycle_order_puts_unmodelled_sides_last() {
+        val partial = mapOf(
+            Side.EAST to phaseModel(30), Side.NORTH to phaseModel(0))
+        assertEquals(
+            listOf(Side.NORTH, Side.EAST, Side.SOUTH, Side.WEST),
+            cycleOrder(partial))
+        assertEquals(Side.values().toList(), cycleOrder(emptyMap()))
+    }
+
+    @Test
+    fun next_side_in_cycle_is_the_soonest_next_green() {
+        val models = mapOf(
+            Side.NORTH to phaseModel(0), Side.EAST to phaseModel(30),
+            Side.SOUTH to phaseModel(60), Side.WEST to phaseModel(90),
+        )
+        // t=100 s: NORTH onsets again in 20 s, EAST 50 s, SOUTH 80 s, WEST 110 s.
+        assertEquals(Side.NORTH, nextSideInCycle(models, 100_000L))
+        // t=10 s: EAST onsets again in 20 s (others later).
+        assertEquals(Side.EAST, nextSideInCycle(models, 10_000L))
+        assertNull(nextSideInCycle(mapOf(Side.NORTH to phaseModel(0)), 0L))
+    }
+
+    @Test
+    fun auto_learning_is_off_and_blocks_auto_stops_by_default() {
+        // Manual-only learning from now on: no auto stop may create samples
+        // or junction candidates while the toggle is OFF (the default).
+        assertFalse(SignalRepository.autoLearning.value)
+        SignalRepository.recordStop(
+            StopEvent(17.4256, 78.3405, Side.NORTH, 0L, 30_000L))
+        assertTrue(SignalRepository.candidates.value.isEmpty())
+        assertTrue(SignalRepository.samples.value.isEmpty())
+    }
+
+    @Test
     fun three_way_junction_has_no_missing_approach() {
         // TNGOS: arms run west/east/north - heading north into it is impossible.
         val tngos = Junction("17.4270,78.3340", "TNGOS", 17.426957, 78.334019,
@@ -357,6 +457,52 @@ class SignalLearningTest {
         assertEquals(112, model.redSec)
         assertEquals(0, model.greenStartSec)
         assertTrue(model.confidence < 0.5f)
+    }
+
+    @Test
+    fun two_tapped_segments_learn_a_cycle_without_a_next_green() {
+        // Manual feeding only now: one recorded pass is exactly two samples
+        // (GREEN segment then RED segment, chained) with no following green
+        // tap to validate against. Two samples are enough to display.
+        val model = PhaseEstimator.estimate(segPass(0L))
+        assertNotNull(model)
+        assertEquals(140, model!!.cycleSec)
+        assertEquals(25, model.greenSec)
+        assertEquals(3, model.amberSec)
+        assertEquals(112, model.redSec)
+        assertEquals(0, model.greenStartSec)
+        assertTrue(model.confidence < 0.5f)
+    }
+
+    @Test
+    fun two_manual_anchors_with_segments_fit_a_cycle() {
+        // Two recorded passes: two manual anchors (the red-segment ends)
+        // plus segment lengths pinning the cycle - no third anchor needed.
+        val model = PhaseEstimator.estimate(segPass(0L) + segPass(140L))
+        assertNotNull(model)
+        assertEquals(140, model!!.cycleSec)
+        assertEquals(25, model.greenSec)
+        assertEquals(112, model.redSec)
+        assertEquals(0, model.greenStartSec)
+    }
+
+    @Test
+    fun stray_truncated_anchor_cannot_drag_cycle_off_the_segments() {
+        // Three clean passes plus one truncated red segment whose end is a
+        // stop time, not a green onset (older builds saved unfinished
+        // counts on Stop all). The segment medians pin the cycle at 140 s;
+        // the stray anchor must not drag the fit onto another period.
+        val stray = TimingSample(400_000L, TimingSample.Kind.RED_DURATION,
+            durationMs = 60_000L)
+        val giant = TimingSample(500_000L, TimingSample.Kind.GREEN_DURATION,
+            durationMs = 360_000L)
+        val model = PhaseEstimator.estimate(
+            segPass(0L) + segPass(140L) + segPass(280L) + stray + giant)
+        assertNotNull(model)
+        assertEquals(140, model!!.cycleSec)
+        assertEquals(25, model.greenSec)
+        assertEquals(112, model.redSec)
+        assertEquals(0, model.greenStartSec)
     }
 
     @Test

@@ -74,6 +74,9 @@ object SignalRepository {
     private const val KEY_DELETED = "deleted_junction"
     private const val KEY_DELETED_SAMPLES = "deleted_samples"
     private const val KEY_SEEDED_SAMPLES = "seeded_samples_v2"
+    private const val KEY_WIPRO_SEED = "wipro_seeded_v1"
+    private const val KEY_IRDAI_SEED = "irdai_seeded_v1"
+    private const val KEY_AUTO_LEARNING = "auto_learning"
 
     /** Junction match radius for a stop, in metres. */
     const val MATCH_RADIUS_M = 80.0
@@ -95,6 +98,25 @@ object SignalRepository {
     @Volatile var version = 0L
         private set
 
+    /**
+     * True while the rider is manually recording in the recorder UI.
+     * Automatic stop learning is paused then, so auto samples never mix
+     * into a hand-tapped recording pass.
+     */
+    @Volatile var manualRecordingActive: Boolean = false
+
+    /**
+     * Automatic stop-based learning. Off by default from now on: only the
+     * rider's manual recordings teach new timings (existing samples and
+     * models are untouched and keep displaying as before).
+     */
+    val autoLearning = MutableStateFlow(false)
+
+    fun setAutoLearning(on: Boolean) {
+        autoLearning.value = on
+        prefs?.edit()?.putBoolean(KEY_AUTO_LEARNING, on)?.apply()
+    }
+
     /** The two junctions the rider sent coordinates for; imported once. */
     private data class JunctionSeed(
         val name: String,
@@ -108,6 +130,11 @@ object SignalRepository {
         // 3-way junction: arms run west, east and north - no south arm, so
         // nobody ever approaches heading north (Side.NORTH).
         JunctionSeed("TNGOS", 17.426957, 78.334019, missingSide = Side.NORTH),
+        // ISB Road x Gopanpally-Wipro Road junction centre (user records
+        // it on foot; no seeded timings - learned from manual recordings).
+        JunctionSeed("Wipro Circle", 17.425600, 78.340500),
+        // On Gopanpally-Wipro Road between TNGOS and Wipro Circle.
+        JunctionSeed("IRDAI Junction", 17.426817, 78.335719),
     )
 
     fun init(context: Context) {
@@ -118,6 +145,7 @@ object SignalRepository {
         _samples.value = parseSamples(p.getString(KEY_SAMPLES, "").orEmpty())
         _candidates.value = parseCandidates(p.getString(KEY_CANDIDATES, "").orEmpty())
         _lastDeleted.value = parseJunctions(p.getString(KEY_DELETED, "").orEmpty()).firstOrNull()
+        autoLearning.value = p.getBoolean(KEY_AUTO_LEARNING, false)
         if (!p.getBoolean(KEY_SEEDED, false)) {
             seeds.forEach { addJunction(it.name, it.lat, it.lng, seeded = true,
                 missingSide = it.missingSide) }
@@ -142,6 +170,18 @@ object SignalRepository {
             }
             persistJunctions()
             persistSamples()
+        }
+        // Wipro Circle added later (rider records it on foot): seed it once
+        // on existing installs too, without resurrecting it after a delete.
+        if (!p.getBoolean(KEY_WIPRO_SEED, false)) {
+            addJunction("Wipro Circle", 17.425600, 78.340500, seeded = true)
+            p.edit().putBoolean(KEY_WIPRO_SEED, true).apply()
+        }
+        // IRDAI Junction added later (rider records it manually too): seed
+        // it once on existing installs, without resurrecting after a delete.
+        if (!p.getBoolean(KEY_IRDAI_SEED, false)) {
+            addJunction("IRDAI Junction", 17.426817, 78.335719, seeded = true)
+            p.edit().putBoolean(KEY_IRDAI_SEED, true).apply()
         }
         if (!p.getBoolean(KEY_SEEDED_SAMPLES, false)) {
             seedGtReddyTimings()
@@ -314,6 +354,7 @@ object SignalRepository {
      */
     @Synchronized
     fun recordStop(stop: StopEvent) {
+        if (manualRecordingActive || !autoLearning.value) return
         val nearest = nearest(stop.lat, stop.lng, MATCH_RADIUS_M)
         if (nearest != null) {
             // Queue creep splits one red into several short stops (stop, roll
@@ -373,15 +414,17 @@ object SignalRepository {
                 s.waitMs < 30_000L)
         }
         // Dictated seed timings only stand in until the rider's own tapped
-        // anchors take over (3+ manual anchors on this side): after that the
-        // seeds must not drag the fit if the controller ever re-times.
+        // samples take over (2 manual samples on this side - one recorded
+        // green segment plus its red segment is a full pass): after that
+        // the seeds must not drag the fit if the controller ever re-times.
         val real = all.filter { it.source != SampleSource.SEEDED }
         val realManual = real.count {
             val t = it.toTiming()
             t?.kind == TimingSample.Kind.GREEN_START ||
+                t?.kind == TimingSample.Kind.GREEN_DURATION ||
                 t?.kind == TimingSample.Kind.RED_DURATION
         }
-        val pool = if (realManual >= 3) real else all
+        val pool = if (realManual >= 2) real else all
         if (pool.isEmpty()) return null
         val bucket = timeBucket(atMs)
         val bucketed = pool.filter { timeBucket(it.atMs) == bucket }
@@ -389,7 +432,7 @@ object SignalRepository {
         // day: a fresh re-seed must not trigger a bucket-only fit on its own.
         val realInBucket = bucketed.count { it.source != SampleSource.SEEDED }
         val useBucket = realInBucket >= 10
-        val chosen = if (useBucket) bucketed else all
+        val chosen = if (useBucket) bucketed else pool
         val key = "$junctionId|$side|${if (useBucket) bucket else -1}|${chosen.size}"
         return synchronized(modelCache) {
             if (modelCache.containsKey(key)) modelCache[key]
@@ -610,21 +653,96 @@ internal fun removeFirstSample(
 /** Junction id of GT Reddy Circle (see [seedGtReddyTimings]). */
 internal const val GT_REDDY_JUNCTION_ID = "17.4140,78.3330"
 
+/** Junction id of TNGOS (3-way: no northbound approach). */
+internal const val TNGOS_JUNCTION_ID = "17.4270,78.3340"
+
+/** Junction id of Wipro Circle (ISB Road x Gopanpally-Wipro Road). */
+internal const val WIPRO_JUNCTION_ID = "17.4256,78.3405"
+
+/** Junction id of IRDAI Junction (Gopanpally-Wipro Road, east of TNGOS). */
+internal const val IRDAI_JUNCTION_ID = "17.4268,78.3357"
+
 /**
- * Place a rider on [side] at GT Reddy Circle is heading towards, for display
- * instead of compass words: ISB Road NE is towards Gachibowli, ISB Road SW
- * towards Kokapet, the cross road east runs to Medicover Hospital, and west
- * along Prism Road. Null for every other junction.
+ * Place a rider on [side] is heading towards (or coming from, for the
+ * TNGOS westbound approach), for display instead of compass words.
+ *
+ * GT Reddy Circle: ISB Road NE is towards Gachibowli, ISB Road SW towards
+ * Kokapet, the cross road east runs to Medicover Hospital, and west along
+ * Prism Road.
+ *
+ * TNGOS: the westbound approach comes FROM Wipro Circle towards My Home
+ * Vihanga Road (not from My Home Vihanga Road); eastbound heads back
+ * towards Wipro Circle. Southbound keeps the generic wording.
+ *
+ * Wipro Circle: ISB Road follows the GT Reddy axis (NE towards
+ * Gachibowli, SW towards Kokapet); the Gopanpally-Wipro Road arm runs
+ * west towards My Home Vihanga Road (via TNGOS) and east onto ISB Road.
+ *
+ * IRDAI Junction: east towards Wipro Circle, west from Wipro Circle
+ * towards My Home Vihanga Road (via TNGOS), south towards Nanakramguda
+ * (Road No 2). Northbound keeps the generic wording.
+ * Null for every other junction / unlabelled side.
  */
-internal fun towardsPlaceLabel(junctionId: String, side: Side): String? {
-    if (junctionId != GT_REDDY_JUNCTION_ID) return null
-    return when (side) {
-        Side.NORTH -> "Towards Gachibowli"
-        Side.SOUTH -> "Towards Kokapet"
-        Side.EAST -> "Towards Medicover Hospital"
-        Side.WEST -> "Towards Prism Road"
+internal fun towardsPlaceLabel(junctionId: String, side: Side): String? =
+    when (junctionId) {
+        GT_REDDY_JUNCTION_ID -> when (side) {
+            Side.NORTH -> "Towards Gachibowli"
+            Side.SOUTH -> "Towards Kokapet"
+            Side.EAST -> "Towards Medicover Hospital"
+            Side.WEST -> "Towards Prism Road"
+        }
+        TNGOS_JUNCTION_ID -> when (side) {
+            Side.WEST -> "From Wipro Circle towards My Home Vihanga Road"
+            Side.EAST -> "Towards Wipro Circle"
+            else -> null
+        }
+        WIPRO_JUNCTION_ID -> when (side) {
+            Side.NORTH -> "Towards Gachibowli"
+            Side.SOUTH -> "Towards Kokapet"
+            Side.EAST -> "Towards ISB Road"
+            Side.WEST -> "Towards My Home Vihanga Road"
+        }
+        IRDAI_JUNCTION_ID -> when (side) {
+            Side.WEST -> "From Wipro Circle towards My Home Vihanga Road"
+            Side.EAST -> "Towards Wipro Circle"
+            Side.SOUTH -> "Towards Nanakramguda"
+            else -> null
+        }
+        else -> null
     }
-}
+
+/**
+ * Short destination name for [side] at [junctionId] (see
+ * [towardsPlaceLabel]), for tight spots like side chips: just the place,
+ * no "Towards"/"From ... towards" framing. Null where no place is known.
+ */
+internal fun shortPlaceLabel(junctionId: String, side: Side): String? =
+    when (junctionId) {
+        GT_REDDY_JUNCTION_ID -> when (side) {
+            Side.NORTH -> "Gachibowli"
+            Side.SOUTH -> "Kokapet"
+            Side.EAST -> "Medicover Hosp."
+            Side.WEST -> "Prism Road"
+        }
+        TNGOS_JUNCTION_ID -> when (side) {
+            Side.WEST -> "My Home Vihanga Rd"
+            Side.EAST -> "Wipro Circle"
+            else -> null
+        }
+        WIPRO_JUNCTION_ID -> when (side) {
+            Side.NORTH -> "Gachibowli"
+            Side.SOUTH -> "Kokapet"
+            Side.EAST -> "ISB Road"
+            Side.WEST -> "My Home Vihanga Rd"
+        }
+        IRDAI_JUNCTION_ID -> when (side) {
+            Side.WEST -> "My Home Vihanga Rd"
+            Side.EAST -> "Wipro Circle"
+            Side.SOUTH -> "Nanakramguda"
+            else -> null
+        }
+        else -> null
+    }
 
 /** One running recorder count: [color] showing on an approach since [startMs]. */
 data class SideRecording(val color: SignalColor, val startMs: Long)
