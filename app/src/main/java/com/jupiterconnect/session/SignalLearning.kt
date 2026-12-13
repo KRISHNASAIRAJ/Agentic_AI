@@ -183,7 +183,10 @@ private fun floorMod(a: Long, m: Long): Long = ((a % m) + m) % m
  * the common frame. This is "which way the cycle is going" - the sequence
  * the greens fire in, clockwise or anticlockwise around the junction.
  * Sides without a model keep the fixed compass order after the modelled
- * ones, so the full list is always a permutation of [Side.values].
+ * ones, so the full list is always a permutation of [Side.values]. The
+ * onsets themselves come from the rider's green taps (recorded green
+ * segment starts), so the order is learned from those taps, never fixed
+ * by hand.
  */
 internal fun cycleOrder(models: Map<Side, PhaseModel>): List<Side> {
     if (models.isEmpty()) return Side.values().toList()

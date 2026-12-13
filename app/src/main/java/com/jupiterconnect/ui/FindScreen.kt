@@ -747,7 +747,6 @@ fun FindScreenV2(
                         model = detailModel,
                         prediction = predictForSide(sideModels, detailSide, nowMs),
                         sideModels = sideModels,
-                        nowMs = nowMs,
                         onBack = { signalsView = SignalsView.CARD },
                         onRename = { SignalRepository.rename(junction.id, it) },
                         onDelete = {
@@ -757,9 +756,6 @@ fun FindScreenV2(
                         onRecorded = { side, s ->
                             SignalRepository.addRecordedSegment(junction.id, side,
                                 s.color, s.startMs, s.durationMs)
-                        },
-                        onFreeLeft = {
-                            SignalRepository.setFreeLeft(junction.id, it)
                         },
                         autoLearningOn = autoLearningOn,
                         onAutoLearning = { SignalRepository.setAutoLearning(it) },

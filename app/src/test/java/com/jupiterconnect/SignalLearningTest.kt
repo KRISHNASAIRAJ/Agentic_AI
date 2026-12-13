@@ -314,6 +314,27 @@ class SignalLearningTest {
     }
 
     @Test
+    fun tngos_cycle_order_is_learned_from_green_onsets() {
+        // No hand-fixed rotation: the order follows the green onsets the
+        // rider tapped. Taps showing Wipro Circle (eastbound) at 0 s,
+        // Vihanga (southbound) at 40 s, Tellapur (westbound) at 80 s learn
+        // EAST -> SOUTH -> WEST; the reverse tap sequence learns the
+        // reverse order, proving nothing is fixed in code.
+        val wiproVihangaTellapur = mapOf(
+            Side.EAST to phaseModel(0), Side.SOUTH to phaseModel(40),
+            Side.WEST to phaseModel(80))
+        assertEquals(
+            listOf(Side.EAST, Side.SOUTH, Side.WEST),
+            cycleOrder(wiproVihangaTellapur).filter { it != Side.NORTH })
+        val reversedTaps = mapOf(
+            Side.WEST to phaseModel(0), Side.SOUTH to phaseModel(40),
+            Side.EAST to phaseModel(80))
+        assertEquals(
+            listOf(Side.WEST, Side.SOUTH, Side.EAST),
+            cycleOrder(reversedTaps).filter { it != Side.NORTH })
+    }
+
+    @Test
     fun next_side_in_cycle_is_the_soonest_next_green() {
         val models = mapOf(
             Side.NORTH to phaseModel(0), Side.EAST to phaseModel(30),

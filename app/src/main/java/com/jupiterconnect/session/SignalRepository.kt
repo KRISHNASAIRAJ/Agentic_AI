@@ -18,8 +18,6 @@ data class Junction(
     val lng: Double,
     val seeded: Boolean = false,
     val createdAtMs: Long,
-    /** Left turns from here are uncontrolled; short blocked stops are queue, not red. */
-    val freeLeft: Boolean = false,
     /**
      * Approach direction of travel that does not exist here (3-way junction):
      * no samples or model are ever recorded for it. Null for 4-way junctions.
@@ -228,14 +226,6 @@ object SignalRepository {
         persistJunctions()
     }
 
-    /** Mark a junction where the left turn is free (but often blocked). */
-    @Synchronized
-    fun setFreeLeft(id: String, on: Boolean) {
-        _junctions.value = _junctions.value.map { if (it.id == id) it.copy(freeLeft = on) else it }
-        modelCache.clear()
-        persistJunctions()
-    }
-
     /**
      * Delete a junction but keep it (with its samples) as the one undo slot,
      * so a mistaken delete is recoverable from the junction list.
@@ -429,13 +419,7 @@ object SignalRepository {
     fun modelFor(junctionId: String, side: Side, atMs: Long): PhaseModel? {
         val junction = _junctions.value.firstOrNull { it.id == junctionId }
         if (junction != null && side == junction.missingSide) return null
-        // On a free-left junction a short stop is usually a blocked queue,
-        // not red - it would drag the red estimate down.
-        val all = samplesFor(junctionId).filter { s ->
-            s.side == side && !(junction?.freeLeft == true &&
-                s.source == SampleSource.AUTO_STOP && s.color == SignalColor.RED &&
-                s.waitMs < 30_000L)
-        }
+        val all = samplesFor(junctionId).filter { it.side == side }
         // Dictated seed timings only stand in until the rider's own tapped
         // samples take over (2 manual samples on this side - one recorded
         // green segment plus its red segment is a full pass): after that
@@ -527,7 +511,6 @@ object SignalRepository {
                 .put("id", it.id).put("name", it.name)
                 .put("lat", it.lat).put("lng", it.lng)
                 .put("seeded", it.seeded).put("created", it.createdAtMs)
-                .put("freeLeft", it.freeLeft)
                 .put("missingSide", it.missingSide?.name ?: ""))
         }
         put("junctions", junctionArray)
@@ -561,7 +544,6 @@ object SignalRepository {
             if (id.isBlank() || !known.add(id)) continue
             newJunctions += Junction(id, r.optString("name"), r.optDouble("lat"),
                 r.optDouble("lng"), r.optBoolean("seeded"), r.optLong("created"),
-                r.optBoolean("freeLeft"),
                 missingSide = r.optString("missingSide").takeIf { it.isNotBlank() }
                     ?.let { runCatching { Side.valueOf(it) }.getOrNull() })
         }
@@ -616,7 +598,7 @@ object SignalRepository {
     private fun encodeJunctions(list: List<Junction>): String = list.joinToString(";") {
         listOf(it.id, it.name, it.lat.toString(), it.lng.toString(),
             if (it.seeded) "1" else "0", it.createdAtMs.toString(),
-            if (it.freeLeft) "1" else "0", it.missingSide?.name ?: "").joinToString("|")
+            it.missingSide?.name ?: "").joinToString("|")
     }
 
     private fun encodeSamples(list: List<SignalSample>): String = list.joinToString(";") {
@@ -651,9 +633,12 @@ object SignalRepository {
             if (p.size < 6) return@mapNotNull null
             val lat = p[2].toDoubleOrNull() ?: return@mapNotNull null
             val lng = p[3].toDoubleOrNull() ?: return@mapNotNull null
+            // Older builds stored an extra flag at index 6 with missingSide
+            // at 7; current rows carry missingSide at 6. Both parse (a "0"/"1"
+            // at 6 is not a Side name, so it simply yields no missing side).
+            val missingRaw = if (p.size >= 8) p.getOrNull(7) else p.getOrNull(6)
             Junction(p[0], p[1], lat, lng, p[4] == "1", p[5].toLongOrNull() ?: 0L,
-                freeLeft = p.getOrNull(6) == "1",
-                missingSide = p.getOrNull(7)?.takeIf { it.isNotBlank() }
+                missingSide = missingRaw?.takeIf { it.isNotBlank() }
                     ?.let { runCatching { Side.valueOf(it) }.getOrNull() })
         }
 

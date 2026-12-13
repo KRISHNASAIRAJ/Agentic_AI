@@ -62,7 +62,6 @@ import com.jupiterconnect.session.SignalSample
 import com.jupiterconnect.session.recorderTap
 import com.jupiterconnect.session.towardsPlaceLabel
 import com.jupiterconnect.session.cycleOrder
-import com.jupiterconnect.session.nextSideInCycle
 import com.jupiterconnect.session.shortPlaceLabel
 import com.jupiterconnect.ui.theme.JupiterColors
 import com.jupiterconnect.ui.theme.JupiterMetrics
@@ -262,12 +261,10 @@ internal fun SignalDetailsContent(
     model: PhaseModel?,
     prediction: PhasePrediction?,
     sideModels: Map<Side, PhaseModel>,
-    nowMs: Long,
     onBack: () -> Unit,
     onRename: (String) -> Unit,
     onDelete: () -> Unit,
     onRecorded: (Side, RecordedSegment) -> Unit,
-    onFreeLeft: (Boolean) -> Unit,
     autoLearningOn: Boolean,
     onAutoLearning: (Boolean) -> Unit,
     onClearSamples: () -> Unit,
@@ -343,21 +340,6 @@ internal fun SignalDetailsContent(
         Spacer(Modifier.height(8.dp))
         JunctionMap(junction, shownSide)
         Spacer(Modifier.height(6.dp))
-        if (sideModels.size >= 2) {
-            val sequence = order.filter { it in sideModels }
-                .joinToString(" \u2192 ") { s ->
-                    val place = shortPlaceLabel(junction.id, s)
-                    if (place != null) "${s.arrow} $place" else s.arrow
-                }
-            val next = nextSideInCycle(sideModels, nowMs)
-            val nextText = next?.let {
-                " Next green: ${shortPlaceLabel(junction.id, it) ?: it.arrow}."
-            }.orEmpty()
-            Text("Cycle goes $sequence.$nextText",
-                fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
-        }
-        Text("Arrows = direction you ride on approach, in learned cycle order. Each side learns separately.",
-            fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
         junction.missingSide?.let { ms ->
             val from = when (ms) {
                 Side.NORTH -> "south"
@@ -368,20 +350,6 @@ internal fun SignalDetailsContent(
             Spacer(Modifier.height(2.dp))
             Text("3-way junction - there is no approach from the $from.",
                 fontSize = 11.sp, color = JupiterColors.Accent)
-        }
-        Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Free left here", fontSize = 13.sp, color = JupiterColors.OnSurface)
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { onFreeLeft(!junction.freeLeft) }) {
-                Text(if (junction.freeLeft) "ON" else "OFF",
-                    color = if (junction.freeLeft) JupiterColors.Accent
-                    else JupiterColors.OnSurfaceVariant)
-            }
-        }
-        if (junction.freeLeft) {
-            Text("Short blocked stops are treated as queue, not red.",
-                fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
         }
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
