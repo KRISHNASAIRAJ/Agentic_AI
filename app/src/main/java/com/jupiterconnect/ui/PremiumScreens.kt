@@ -36,7 +36,6 @@ import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -66,13 +65,17 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jupiterconnect.R
 import com.jupiterconnect.debug.FrameLog
 import com.jupiterconnect.nav.NavInstruction
 import com.jupiterconnect.nav.NavParsing
@@ -188,7 +191,7 @@ fun PremiumHomeScreen(
             Box(Modifier.size(44.dp).clip(CircleShape)
                 .background(JupiterColors.Accent.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.TwoWheeler, contentDescription = null,
+                Icon(painterResource(R.drawable.ic_scooter), contentDescription = null,
                     tint = JupiterColors.Accent, modifier = Modifier.size(24.dp))
             }
         }
@@ -448,6 +451,29 @@ private fun SmallAction(
     icon: ImageVector,
     title: String,
     subtitle: String? = null,
+    onClick: () -> Unit,
+) {
+    SmallActionImpl(modifier, rememberVectorPainter(icon), title, subtitle, onClick)
+}
+
+/** Painter overload, for drawable glyphs like the shared scooty vector. */
+@Composable
+private fun SmallAction(
+    modifier: Modifier,
+    icon: Painter,
+    title: String,
+    subtitle: String? = null,
+    onClick: () -> Unit,
+) {
+    SmallActionImpl(modifier, icon, title, subtitle, onClick)
+}
+
+@Composable
+private fun SmallActionImpl(
+    modifier: Modifier,
+    icon: Painter,
+    title: String,
+    subtitle: String?,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -969,7 +995,7 @@ fun PremiumFindScreen(telemetry: Telemetry, onOpenDevices: () -> Unit) {
             }
         }
         Spacer(Modifier.height(14.dp))
-        SmallAction(Modifier.fillMaxWidth(), Icons.Rounded.TwoWheeler,
+        SmallAction(Modifier.fillMaxWidth(), painterResource(R.drawable.ic_scooter),
             if (telemetry.connected) "Connected to cluster" else "Find my cluster",
             telemetry.address.ifBlank { null }) {
             if (!telemetry.connected) onOpenDevices()

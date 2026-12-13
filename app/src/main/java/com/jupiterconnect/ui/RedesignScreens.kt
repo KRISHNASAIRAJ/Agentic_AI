@@ -78,7 +78,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.DeviceThermostat
 import androidx.compose.material3.AlertDialog
@@ -645,6 +644,7 @@ fun HomeScreenV2(
     lastReading: com.jupiterconnect.session.LastReading,
     onFindCluster: () -> Unit,
     onOpenLiveGraph: () -> Unit,
+    onOpenWeeklyStats: () -> Unit,
     activeTab: Int?,
     onTab: (Int) -> Unit,
     onSettings: () -> Unit,
@@ -761,7 +761,7 @@ fun HomeScreenV2(
                 ThisWeekCard(
                     stats = weeklyStats,
                     modifier = Modifier.heightIn(min = 182.dp),
-                    onClick = { onTab(2) },
+                    onClick = onOpenWeeklyStats,
                 )
                 Box(Modifier.heightIn(min = 182.dp).clip(RoundedCornerShape(JupiterMetrics.Card))
                     .background(JupiterColors.Low)

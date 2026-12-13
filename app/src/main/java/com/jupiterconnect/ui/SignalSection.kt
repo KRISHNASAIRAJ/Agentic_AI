@@ -280,6 +280,7 @@ internal fun SignalDetailsContent(
     val shownSide = if (side == junction.missingSide) junction.sides.first() else side
     var deletedSample by remember(junction.id) { mutableStateOf<SignalSample?>(null) }
     var showAllSamples by remember(junction.id) { mutableStateOf(false) }
+    var showClearConfirm by remember(junction.id) { mutableStateOf(false) }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("\u2190 Back", fontSize = 14.sp, color = JupiterColors.Accent,
@@ -361,9 +362,6 @@ internal fun SignalDetailsContent(
                     else JupiterColors.OnSurfaceVariant)
             }
         }
-        Text("Only your manual recordings teach timings while this is OFF. " +
-            "Predictions above keep using everything learned so far.",
-            fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
@@ -445,10 +443,31 @@ internal fun SignalDetailsContent(
     }
     Spacer(Modifier.height(14.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SecondaryButton("Clear samples", onClearSamples, Modifier.weight(1f))
+        SecondaryButton("Clear samples", { showClearConfirm = true }, Modifier.weight(1f))
         SecondaryButton("Delete junction", onDelete, Modifier.weight(1f))
     }
     Spacer(Modifier.height(10.dp))
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("Clear all samples?") },
+            text = {
+                Text(
+                    "${samples.size} recorded samples for ${junction.name} will be " +
+                        "deleted on this phone and in the cloud. This cannot be undone.",
+                    fontSize = 13.sp, color = JupiterColors.OnSurfaceVariant)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearConfirm = false
+                    onClearSamples()
+                }) { Text("Clear samples", color = JupiterColors.Red) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 private fun phaseColorOf(color: SignalColor): Color = when (color) {

@@ -75,7 +75,6 @@ import androidx.compose.material.icons.rounded.SentimentSatisfied
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Traffic
-import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.AlertDialog
@@ -112,8 +111,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -132,6 +134,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jupiterconnect.BuildConfig
+import com.jupiterconnect.R
 import com.jupiterconnect.ui.theme.JupiterColors
 import com.jupiterconnect.protocol.ScannedDevice
 import com.jupiterconnect.session.CloudGarageStore
@@ -415,6 +418,32 @@ private fun SettingsSwitchRow(
     subtitle: String?,
     checked: Boolean,
     enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    SettingsSwitchRowImpl(
+        rememberVectorPainter(icon), title, subtitle, checked, enabled, onChange)
+}
+
+/** Painter overload, for drawable glyphs like the shared scooty vector. */
+@Composable
+private fun SettingsSwitchRow(
+    icon: Painter,
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    SettingsSwitchRowImpl(icon, title, subtitle, checked, enabled, onChange)
+}
+
+@Composable
+private fun SettingsSwitchRowImpl(
+    icon: Painter,
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    enabled: Boolean,
     onChange: (Boolean) -> Unit,
 ) {
     Row(
@@ -1162,7 +1191,7 @@ private fun NotificationsSubScreen(
             SettingsSwitchRow(Icons.Rounded.EmojiEvents, "Sports", null,
                 sports, othersEnabled) { ClusterRepository.setSportsNotifications(it) }
             SettingsDivider()
-            SettingsSwitchRow(Icons.Rounded.TwoWheeler, "Ride coach comments",
+            SettingsSwitchRow(painterResource(R.drawable.ic_scooter), "Ride coach comments",
                 "Tips on ride cards and the latest fuel fill",
                 coachOn, othersEnabled) { ClusterRepository.setCoachComments(it) }
         }

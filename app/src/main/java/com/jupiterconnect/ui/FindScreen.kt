@@ -15,6 +15,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Looper
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -569,6 +570,21 @@ fun FindScreenV2(
     var signalsView by remember { mutableStateOf(SignalsView.CARD) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var detailSide by remember { mutableStateOf(Side.NORTH) }
+    // Details can be opened from the card or from the junction list; back
+    // (system button and the in-app Back alike) returns to whichever one
+    // opened it. List/List-inner screens step back one level at a time
+    // instead of jumping straight Home.
+    var detailsReturnView by remember { mutableStateOf(SignalsView.CARD) }
+    fun signalsGoBack() {
+        signalsView = when (signalsView) {
+            SignalsView.DETAILS -> detailsReturnView
+            SignalsView.LIST -> SignalsView.CARD
+            SignalsView.CARD -> SignalsView.CARD
+        }
+    }
+    BackHandler(enabled = activeTab == 3 && signalsView != SignalsView.CARD) {
+        signalsGoBack()
+    }
     // Keeps each Signals sub-view's scroll while another one is shown.
     val signalStates = rememberSaveableStateHolder()
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -695,6 +711,7 @@ fun FindScreenV2(
                 detailSide = nearest?.let { j ->
                     if (liveSide == j.missingSide) j.sides.first() else liveSide
                 } ?: liveSide
+                detailsReturnView = SignalsView.CARD
                 signalsView = SignalsView.DETAILS
             },
             onOpenSignalList = { signalsView = SignalsView.LIST },
@@ -712,9 +729,10 @@ fun FindScreenV2(
                 onOpen = {
                     selectedId = it.id
                     detailSide = if (liveSide == it.missingSide) it.sides.first() else liveSide
+                    detailsReturnView = SignalsView.LIST
                     signalsView = SignalsView.DETAILS
                 },
-                onBack = { signalsView = SignalsView.CARD },
+                onBack = { signalsGoBack() },
                 onImport = { SignalRepository.importJunctions(it) },
             )
         }
@@ -726,7 +744,7 @@ fun FindScreenV2(
                     Text("This junction no longer exists.", fontSize = 14.sp,
                         color = JupiterColors.OnSurfaceVariant)
                     Spacer(Modifier.height(10.dp))
-                    SecondaryButton("Back", { signalsView = SignalsView.LIST })
+                    SecondaryButton("Back", { signalsGoBack() })
                 }
             } else {
                 val junctionSamples = allSamples.filter { it.junctionId == junction.id }
@@ -747,7 +765,7 @@ fun FindScreenV2(
                         model = detailModel,
                         prediction = predictForSide(sideModels, detailSide, nowMs),
                         sideModels = sideModels,
-                        onBack = { signalsView = SignalsView.CARD },
+                        onBack = { signalsGoBack() },
                         onRename = { SignalRepository.rename(junction.id, it) },
                         onDelete = {
                             SignalRepository.remove(junction.id)

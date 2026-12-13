@@ -150,7 +150,7 @@ private val MANUAL_PARTS: List<ManualPart> = listOf(
                 b(
                     "Fuel ring: 6-segment fuel level from the cluster, plus engine temperature and battery voltage.",
                     "Scooter icon: driving mode on/off - the master Bluetooth switch.",
-                    "THIS WEEK: distance, rides and time this week; tap it to open Rides.",
+                    "THIS WEEK: distance ridden this week; tap it to open your weekly stats - this week's bars, rides and riding time, with an optional comparison against last week inside that screen.",
                     "Odometer card: live odometer (falls back to the last reading or the cloud value) and your all-time best speed.",
                     "Cluster link card: connected address or last-seen time, the current link error, and Find my cluster / Reconnect.",
                     "Range and average economy from the cluster; when disconnected the last known values stay, with the time they were seen.",

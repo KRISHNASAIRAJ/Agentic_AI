@@ -9,6 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
 import java.util.Locale
+import com.jupiterconnect.transport.ClusterRepository
 
 /** One signalised junction the rider crosses. */
 data class Junction(
@@ -75,11 +76,14 @@ object SignalRepository {
     private const val KEY_WIPRO_SEED = "wipro_seeded_v1"
     private const val KEY_IRDAI_SEED = "irdai_seeded_v1"
     private const val KEY_AUTO_LEARNING = "auto_learning"
+    private const val KEY_CLEARED_KEYS = "cleared_sample_keys_v1"
 
     /** Junction match radius for a stop, in metres. */
     const val MATCH_RADIUS_M = 80.0
     private const val MAX_SAMPLES = 1500
     private const val MAX_CANDIDATES = 200
+    /** Real samples needed before a time-bucket/day-type pool stands alone. */
+    private const val MIN_BUCKET_SAMPLES = 10
 
     private var prefs: SharedPreferences? = null
     private val _junctions = MutableStateFlow<List<Junction>>(emptyList())
@@ -91,6 +95,12 @@ object SignalRepository {
     private val _lastDeleted = MutableStateFlow<Junction?>(null)
     val lastDeleted: StateFlow<Junction?> = _lastDeleted.asStateFlow()
     private val modelCache = HashMap<String, PhaseModel?>()
+    /**
+     * Keys of samples the rider explicitly cleared (or deleted), kept as
+     * tombstones so the cloud backup drops them too and a later cloud
+     * restore can never resurrect them. Guarded by synchronizing on the set.
+     */
+    private val clearedSampleKeys = mutableSetOf<String>()
 
     /** Bumped on every junction/sample change: the cloud upload skips unchanged data. */
     @Volatile var version = 0L
@@ -113,6 +123,25 @@ object SignalRepository {
     fun setAutoLearning(on: Boolean) {
         autoLearning.value = on
         prefs?.edit()?.putBoolean(KEY_AUTO_LEARNING, on)?.apply()
+    }
+
+    /** Ask the service to back the signal store up to the cloud promptly. */
+    private fun requestCloudBackup() {
+        runCatching { ClusterRepository.requestSignalBackup() }
+    }
+
+    private fun clearedKeysSnapshot(): Set<String> =
+        synchronized(clearedSampleKeys) { clearedSampleKeys.toSet() }
+
+    private fun persistClearedKeys() {
+        val text = clearedKeysSnapshot().joinToString(";")
+        prefs?.edit()?.putString(KEY_CLEARED_KEYS, text)?.apply()
+    }
+
+    /** Tombstone one real (non-seeded) sample so cloud restores skip it. */
+    private fun tombstone(sample: SignalSample): Boolean {
+        if (sample.source == SampleSource.SEEDED) return false
+        return synchronized(clearedSampleKeys) { clearedSampleKeys.add(signalSampleKey(sample)) }
     }
 
     /** The two junctions the rider sent coordinates for; imported once. */
@@ -145,6 +174,10 @@ object SignalRepository {
         _samples.value = parseSamples(p.getString(KEY_SAMPLES, "").orEmpty())
         _candidates.value = parseCandidates(p.getString(KEY_CANDIDATES, "").orEmpty())
         _lastDeleted.value = parseJunctions(p.getString(KEY_DELETED, "").orEmpty()).firstOrNull()
+        synchronized(clearedSampleKeys) {
+            clearedSampleKeys.addAll(
+                p.getString(KEY_CLEARED_KEYS, "").orEmpty().split(';').filter { it.isNotBlank() })
+        }
         autoLearning.value = p.getBoolean(KEY_AUTO_LEARNING, false)
         if (!p.getBoolean(KEY_SEEDED, false)) {
             seeds.forEach { addJunction(it.name, it.lat, it.lng, seeded = true,
@@ -263,12 +296,21 @@ object SignalRepository {
         return true
     }
 
-    /** Drop every learned sample of a junction but keep the junction. */
+    /**
+     * Drop every learned sample of a junction but keep the junction. The
+     * removed real samples are tombstoned first, so the next cloud backup
+     * deletes them there too and a cloud restore can never bring them back.
+     */
     @Synchronized
     fun clearSamples(id: String) {
+        var tombstoned = false
+        _samples.value.filter { it.junctionId == id }
+            .forEach { if (tombstone(it)) tombstoned = true }
         _samples.value = _samples.value.filterNot { it.junctionId == id }
         modelCache.clear()
+        if (tombstoned) persistClearedKeys()
         persistSamples(commit = true)
+        requestCloudBackup()
     }
 
     /**
@@ -282,7 +324,10 @@ object SignalRepository {
         if (next.size == _samples.value.size) return false
         _samples.value = next
         modelCache.clear()
+        // Deletion is synced too (undo via addSample lifts the tombstone).
+        if (tombstone(sample)) persistClearedKeys()
         persistSamples(commit = true)
+        requestCloudBackup()
         return true
     }
 
@@ -333,6 +378,14 @@ object SignalRepository {
         val list = (_samples.value + sample)
         _samples.value = if (list.size > MAX_SAMPLES) list.takeLast(MAX_SAMPLES) else list
         persistSamples()
+        // Undoing a delete re-adds the exact sample: lift its tombstone.
+        val lifted = synchronized(clearedSampleKeys) {
+            clearedSampleKeys.remove(signalSampleKey(sample))
+        }
+        if (lifted) persistClearedKeys()
+        // Every newly found sample (tapped segment, auto stop) is backed
+        // up to the cloud promptly, not at the next five-minute sync.
+        requestCloudBackup()
     }
 
     /** Rider entered a colour and how long it lasts. */
@@ -376,6 +429,7 @@ object SignalRepository {
                 _samples.value = _samples.value.dropLast(1) +
                     last.copy(waitMs = last.waitMs + stop.waitMs)
                 persistSamples()
+                requestCloudBackup()
                 return
             }
             addSample(SignalSample(
@@ -413,7 +467,11 @@ object SignalRepository {
 
     /**
      * The learned model for one approach, using the current time-of-day
-     * bucket when it has enough samples, else the whole day. Null when the
+     * bucket when it has enough samples, else the whole day. Within a
+     * bucket, weekday and weekend samples are kept apart once the matching
+     * day-type has enough real samples of its own (some junctions - Wipro
+     * Circle, the rider suspects - run different weekend timings; the
+     * split is learned from recordings, never assumed). Null when the
      * data is too thin or too scattered to be trusted.
      */
     fun modelFor(junctionId: String, side: Side, atMs: Long): PhaseModel? {
@@ -434,19 +492,36 @@ object SignalRepository {
         val pool = if (realManual >= 2) real else all
         if (pool.isEmpty()) return null
         val bucket = timeBucket(atMs)
+        val weekend = weekendAt(atMs)
         val bucketed = pool.filter { timeBucket(it.atMs) == bucket }
+        val dayBucketed = bucketed.filter { weekendAt(it.atMs) == weekend }
         // Seeded rows are dictated stand-ins, not evidence for this time of
         // day: a fresh re-seed must not trigger a bucket-only fit on its own.
+        val realInDayBucket = dayBucketed.count { it.source != SampleSource.SEEDED }
         val realInBucket = bucketed.count { it.source != SampleSource.SEEDED }
-        val useBucket = realInBucket >= 10
-        val chosen = if (useBucket) bucketed else pool
-        val key = "$junctionId|$side|${if (useBucket) bucket else -1}|${chosen.size}"
+        val useDayBucket = realInDayBucket >= MIN_BUCKET_SAMPLES
+        val useBucket = !useDayBucket && realInBucket >= MIN_BUCKET_SAMPLES
+        val chosen = when {
+            useDayBucket -> dayBucketed
+            useBucket -> bucketed
+            else -> pool
+        }
+        val poolKey = when {
+            useDayBucket -> "day$bucket-${if (weekend) "we" else "wd"}"
+            useBucket -> "bucket$bucket"
+            else -> "-1"
+        }
+        val key = "$junctionId|$side|$poolKey|${chosen.size}"
         // When the rider's own recordings replaced the seeds (pool = real)
         // but do not fit yet - a green-only pass, say - fall back to the
         // seeded pool rather than showing nothing at all: dictated timings
         // stand in until real samples actually learn, not merely exist.
-        val seedFallback = if (pool === all) null else if (useBucket)
-            all.filter { timeBucket(it.atMs) == bucket } else all
+        val seedFallback = if (pool === all) null else when {
+            useDayBucket -> all.filter {
+                timeBucket(it.atMs) == bucket && weekendAt(it.atMs) == weekend }
+            useBucket -> all.filter { timeBucket(it.atMs) == bucket }
+            else -> all
+        }
         return synchronized(modelCache) {
             if (modelCache.containsKey(key)) modelCache[key]
             else estimateWithSeedFallback(
@@ -475,6 +550,12 @@ object SignalRepository {
     private fun timeBucket(atMs: Long): Int {
         val c = Calendar.getInstance().apply { timeInMillis = atMs }
         return c.get(Calendar.HOUR_OF_DAY) / 6
+    }
+
+    /** True when [atMs] falls on a local Saturday/Sunday (weekend plan). */
+    private fun weekendAt(atMs: Long): Boolean {
+        val c = Calendar.getInstance().apply { timeInMillis = atMs }
+        return isWeekendDay(c.get(Calendar.DAY_OF_WEEK))
     }
 
     fun exportJunctions(): String = _junctions.value.joinToString("\n") {
@@ -526,15 +607,43 @@ object SignalRepository {
                 .put("w", it.waitMs).put("d", it.durationMs))
         }
         put("samples", sampleArray)
+        // Tombstones of explicitly cleared/deleted samples: restores must
+        // skip these keys so cleared samples stay cleared in the cloud too.
+        val clearedArray = JSONArray()
+        clearedKeysSnapshot().forEach { clearedArray.put(it) }
+        put("clearedSamples", clearedArray)
     }
 
     /**
-     * Merge a cloud document into the local store: union only, never deletes,
-     * so a stale cloud copy cannot wipe newer local learning. Returns new rows.
+     * Merge a cloud document into the local store: union of samples, except
+     * keys the rider explicitly cleared ([clearSamples]) - those tombstones
+     * travel in the document and stay deleted everywhere, so a stale cloud
+     * copy can never resurrect cleared samples or wipe newer local learning.
+     * Returns new rows added.
      */
     @Synchronized
     fun mergeDocument(o: JSONObject): Int {
         var added = 0
+        // Cleared-sample tombstones from the cloud join the local set, then
+        // every tombstoned sample is dropped locally - including any a
+        // restore-before-upload race pulled in after the rider cleared.
+        val incomingCleared = mutableSetOf<String>()
+        o.optJSONArray("clearedSamples")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                arr.optString(i).takeIf { it.isNotBlank() }?.let { incomingCleared.add(it) }
+            }
+        }
+        val clearedChanged = synchronized(clearedSampleKeys) {
+            clearedSampleKeys.addAll(incomingCleared)
+        }
+        val cleared = clearedKeysSnapshot()
+        val keptSamples = withoutClearedSamples(_samples.value, cleared)
+        var droppedCleared = 0
+        if (keptSamples.size != _samples.value.size) {
+            droppedCleared = _samples.value.size - keptSamples.size
+            _samples.value = keptSamples
+            modelCache.clear()
+        }
         val known = _junctions.value.map { it.id }.toMutableSet()
         val junctionArray = o.optJSONArray("junctions") ?: JSONArray()
         val newJunctions = mutableListOf<Junction>()
@@ -551,7 +660,7 @@ object SignalRepository {
             _junctions.value = _junctions.value + newJunctions
             added += newJunctions.size
         }
-        val seen = _samples.value.map { sampleKey(it) }.toHashSet()
+        val seen = _samples.value.map { signalSampleKey(it) }.toHashSet()
         val sampleArray = o.optJSONArray("samples") ?: JSONArray()
         val newSamples = mutableListOf<SignalSample>()
         for (i in 0 until sampleArray.length()) {
@@ -574,21 +683,22 @@ object SignalRepository {
             // Seeded rows from an older cloud backup must not come back:
             // seedGtReddyTimings regenerates the current set locally.
             if (s.source == SampleSource.SEEDED) continue
-            if (seen.add(sampleKey(s))) newSamples += s
+            // Explicitly cleared samples stay cleared, in every restore.
+            val key = signalSampleKey(s)
+            if (key in cleared) continue
+            if (seen.add(key)) newSamples += s
         }
         if (newSamples.isNotEmpty()) {
             _samples.value = (_samples.value + newSamples).takeLast(MAX_SAMPLES)
             added += newSamples.size
         }
-        if (added > 0) {
+        if (clearedChanged) persistClearedKeys()
+        if (added > 0 || droppedCleared > 0) {
             persistJunctions()
             persistSamples()
         }
         return added
     }
-
-    private fun sampleKey(s: SignalSample): String =
-        "${s.junctionId}|${s.atMs}|${s.side}|${s.color}|${s.source}"
 
     private fun junctionId(lat: Double, lng: Double): String =
         "%.4f,%.4f".format(Locale.US, lat, lng)
@@ -670,6 +780,22 @@ object SignalRepository {
                 p[3].toLongOrNull() ?: 0L, p[4].toLongOrNull() ?: 0L)
         }
 }
+
+/** Stable identity of one sample row across local/cloud copies. */
+internal fun signalSampleKey(s: SignalSample): String =
+    "${s.junctionId}|${s.atMs}|${s.side}|${s.color}|${s.source}"
+
+/** [samples] minus every row the rider explicitly cleared (tombstoned). */
+internal fun withoutClearedSamples(
+    samples: List<SignalSample>,
+    clearedKeys: Set<String>,
+): List<SignalSample> =
+    if (clearedKeys.isEmpty()) samples
+    else samples.filterNot { signalSampleKey(it) in clearedKeys }
+
+/** Weekend day-type for a [Calendar] DAY_OF_WEEK value (Sat/Sun plan). */
+internal fun isWeekendDay(dayOfWeek: Int): Boolean =
+    dayOfWeek == Calendar.SATURDAY || dayOfWeek == Calendar.SUNDAY
 
 /** [list] without the first row equal to [sample]; unchanged when absent. */
 internal fun removeFirstSample(

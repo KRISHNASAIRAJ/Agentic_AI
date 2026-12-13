@@ -26,6 +26,10 @@ import com.jupiterconnect.session.towardsPlaceLabel
 import com.jupiterconnect.session.recorderTap
 import com.jupiterconnect.session.seededSamplesFor
 import com.jupiterconnect.session.estimateWithSeedFallback
+import com.jupiterconnect.session.signalSampleKey
+import com.jupiterconnect.session.withoutClearedSamples
+import com.jupiterconnect.session.isWeekendDay
+import java.util.Calendar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -332,6 +336,38 @@ class SignalLearningTest {
         assertEquals(
             listOf(Side.WEST, Side.SOUTH, Side.EAST),
             cycleOrder(reversedTaps).filter { it != Side.NORTH })
+    }
+
+    @Test
+    fun weekend_day_type_is_saturday_and_sunday_only() {
+        // Weekend-plan pools (e.g. Wipro Circle) split Sat/Sun from Mon-Fri.
+        assertTrue(isWeekendDay(Calendar.SATURDAY))
+        assertTrue(isWeekendDay(Calendar.SUNDAY))
+        assertFalse(isWeekendDay(Calendar.MONDAY))
+        assertFalse(isWeekendDay(Calendar.TUESDAY))
+        assertFalse(isWeekendDay(Calendar.WEDNESDAY))
+        assertFalse(isWeekendDay(Calendar.THURSDAY))
+        assertFalse(isWeekendDay(Calendar.FRIDAY))
+    }
+
+    @Test
+    fun cleared_sample_keys_drop_exactly_those_rows() {
+        // Cloud-clear tombstones: a restore keeps every sample except the
+        // explicitly cleared keys, and an empty tombstone set changes none.
+        val keep = SignalSample(
+            "17.4256,78.3405", Side.EAST, SignalColor.GREEN, 1_000L,
+            SampleSource.MANUAL_ENTRY, durationMs = 30_000L)
+        val clearedRow = SignalSample(
+            "17.4256,78.3405", Side.WEST, SignalColor.RED, 2_000L,
+            SampleSource.MANUAL_ENTRY, durationMs = 90_000L)
+        val otherJunction = SignalSample(
+            "17.4270,78.3340", Side.SOUTH, SignalColor.RED, 3_000L,
+            SampleSource.AUTO_STOP, waitMs = 45_000L)
+        val all = listOf(keep, clearedRow, otherJunction)
+        assertEquals(
+            listOf(keep, otherJunction),
+            withoutClearedSamples(all, setOf(signalSampleKey(clearedRow))))
+        assertEquals(all, withoutClearedSamples(all, emptySet()))
     }
 
     @Test

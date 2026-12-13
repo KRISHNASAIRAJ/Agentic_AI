@@ -227,6 +227,9 @@ object ClusterRepository {
 
     /** Manual Sync button + sync-on-open: run one pass now. */
     fun requestSyncNow() = service?.requestSyncNow()
+
+    /** New signal sample(s) found: back them up to the cloud promptly. */
+    fun requestSignalBackup() = service?.scheduleSignalBackup()
     /**
      * One weather reading for the whole app. The dash's ambient byte and the
      * weather screen text both read this object, so they can never disagree.
@@ -764,6 +767,9 @@ class ClusterService : Service() {
     /** Signal learning cloud sync: pull once per session, push only on change. */
     private var signalRestored = false
     private var lastSignalUploadVersion = -1L
+    /** Debounced prompt signal backup (new taps/stops/clears), see below. */
+    private var signalBackupJob: Job? = null
+    private val signalUploadLock = Mutex()
     /** True once the account app-state has been pulled this process. */
     @Volatile private var accountStateRestored = false
     /** Repeated Sync taps inside this window reuse the pass already starting. */
@@ -2664,6 +2670,55 @@ class ClusterService : Service() {
     private suspend fun restoreSignalsFromCloud(token: String): Int? {
         val doc = SupabaseClient.downloadSignalData(token) ?: return null
         return SignalRepository.mergeDocument(doc)
+    }
+
+    /**
+     * Back up learned signal samples to the cloud promptly: every newly
+     * found sample (recorder taps, guided passes, auto stops) and every
+     * sample clear lands here instead of waiting for the five-minute
+     * full-sync pass. Debounced - a burst of taps collapses into one upload
+     * a couple of seconds after the last change. When this session has not
+     * pulled the cloud document yet, restore first, so a prompt backup can
+     * never overwrite cloud samples with a not-yet-restored local doc.
+     */
+    fun scheduleSignalBackup() {
+        signalBackupJob?.cancel()
+        signalBackupJob = scope.launch {
+            delay(2_000L)
+            backupSignalsToCloud()
+        }
+    }
+
+    private suspend fun backupSignalsToCloud() = withContext(NonCancellable) {
+        signalUploadLock.withLock {
+            val token = SupabaseClient.currentToken()
+            if (token.isNullOrBlank()) {
+                FrameLog.note("SIGNAL BACKUP skipped - sign in")
+                return@withLock
+            }
+            if (!signalRestored) {
+                val restored = restoreSignalsFromCloud(token)
+                if (restored == null) {
+                    // Cloud doc not pulled yet (offline/table missing): hold
+                    // the backup so local data can never overwrite samples
+                    // that have not been restored in this session.
+                    FrameLog.note("SIGNAL BACKUP held - cloud restore first")
+                    return@withLock
+                }
+                signalRestored = true
+                FrameLog.note("SIGNAL BACKUP restore first: $restored new rows")
+            }
+            val versionAtUpload = SignalRepository.version
+            if (versionAtUpload == lastSignalUploadVersion) return@withLock
+            val error = SupabaseClient.uploadSignalData(
+                SignalRepository.exportDocument(), token)
+            if (error == null) {
+                lastSignalUploadVersion = versionAtUpload
+                FrameLog.note("SIGNAL BACKUP sent")
+            } else {
+                FrameLog.note("SIGNAL BACKUP failed: $error")
+            }
+        }
     }
 
     /**

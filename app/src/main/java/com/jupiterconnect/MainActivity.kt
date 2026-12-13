@@ -48,7 +48,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.TwoWheeler
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -95,6 +95,7 @@ import com.jupiterconnect.ui.HomeScreenV2
 import com.jupiterconnect.ui.AllRidesScreen
 import com.jupiterconnect.ui.AllServiceIssuesScreen
 import com.jupiterconnect.ui.LiveGraphScreen
+import com.jupiterconnect.ui.WeeklyStatsScreen
 import com.jupiterconnect.ui.PermissionStatus
 import com.jupiterconnect.ui.RideScreenV2
 import com.jupiterconnect.ui.RidesScreenV2
@@ -385,6 +386,8 @@ fun JupiterApp() {
     // The LIVE SPEED card opens a dedicated full-screen chart instead of
     // expanding inside the card.
     var showLiveGraph by remember { mutableStateOf(false) }
+    // The Home THIS WEEK card opens the dedicated weekly stats screen.
+    var showWeeklyStats by remember { mutableStateOf(false) }
     var showAllRides by remember { mutableStateOf(false) }
     // Widget tap: open Rides (and expand the latest ride when one exists).
     var expandRideId by remember { mutableLongStateOf(-1L) }
@@ -434,10 +437,11 @@ fun JupiterApp() {
     // activity, so the app closed from anywhere. Walk back through the full-
     // screen overlays first, then return to Home from any other tab. From Home
     // itself leave the default behaviour intact so Back still exits the app.
-    BackHandler(enabled = showLiveGraph || showAllRides || showAllIssues ||
+    BackHandler(enabled = showLiveGraph || showWeeklyStats || showAllRides || showAllIssues ||
         showAllDevices || selected != 0) {
         when {
             showLiveGraph -> showLiveGraph = false
+            showWeeklyStats -> showWeeklyStats = false
             showAllRides -> showAllRides = false
             showAllIssues -> showAllIssues = false
             showAllDevices -> showAllDevices = false
@@ -451,6 +455,7 @@ fun JupiterApp() {
         // slide would show two pills sliding past each other).
         val overlayKey = when {
             showLiveGraph -> "graph"
+            showWeeklyStats -> "weekly"
             showAllRides -> "rides"
             showAllIssues -> "issues"
             showAllDevices -> "devices"
@@ -470,6 +475,10 @@ fun JupiterApp() {
                 "graph" -> LiveGraphScreen(
                     telemetry = telemetry,
                     onBack = { showLiveGraph = false },
+                )
+                "weekly" -> WeeklyStatsScreen(
+                    rides = rides,
+                    onBack = { showWeeklyStats = false },
                 )
                 "rides" -> AllRidesScreen(rides = rides, onBack = { showAllRides = false })
                 "issues" -> AllServiceIssuesScreen(onBack = { showAllIssues = false })
@@ -506,6 +515,7 @@ fun JupiterApp() {
                 lastReading = lastReading,
                 onFindCluster = { findCluster(3) },
                 onOpenLiveGraph = { showLiveGraph = true },
+                onOpenWeeklyStats = { showWeeklyStats = true },
                 activeTab = 0,
                 onTab = selectTab,
                 onSettings = { selected = 4 },
@@ -627,7 +637,7 @@ private fun DrivingModePopup() {
                 Modifier.fillMaxWidth().padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Icon(Icons.Rounded.TwoWheeler, "Driving mode",
+                Icon(painterResource(R.drawable.ic_scooter), "Driving mode",
                     Modifier.size(34.dp), JupiterColors.Accent)
                 Spacer(Modifier.height(10.dp))
                 Text("Turn on Driving mode",
