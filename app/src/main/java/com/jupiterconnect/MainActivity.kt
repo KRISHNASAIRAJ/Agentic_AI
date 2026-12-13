@@ -33,8 +33,14 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.History
@@ -42,11 +48,15 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.TwoWheeler
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -63,9 +73,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -376,6 +391,18 @@ fun JupiterApp() {
     var showAllIssues by remember { mutableStateOf(false) }
     var showAllDevices by remember { mutableStateOf(false) }
     var showLoginDialog by remember { mutableStateOf(false) }
+    // Bluetooth connect tapped with driving mode off: a 2-second popup,
+    // then control transfers to Home (tab 0) where the rider turns
+    // driving mode on with the bike icon on the Fuel card.
+    var showDrivingPopup by remember { mutableStateOf(false) }
+    LaunchedEffect(showDrivingPopup) {
+        if (showDrivingPopup) {
+            delay(2_000L)
+            showDrivingPopup = false
+            showAllDevices = false
+            selected = 0
+        }
+    }
     var cloudEmail by remember {
         mutableStateOf(com.jupiterconnect.sync.SupabaseClient.currentEmail())
     }
@@ -448,7 +475,10 @@ fun JupiterApp() {
                 "issues" -> AllServiceIssuesScreen(onBack = { showAllIssues = false })
                 "devices" -> com.jupiterconnect.ui.AllDevicesScreen(
                     devices = devices,
-                    onConnect = { address -> connectAndRemember(address) },
+                    onConnect = { address ->
+                        if (drivingMode) connectAndRemember(address)
+                        else showDrivingPopup = true
+                    },
                     onBack = { showAllDevices = false },
                 )
                 else -> AnimatedContent(
@@ -543,6 +573,7 @@ fun JupiterApp() {
                 onSync = { ClusterRepository.requestSyncNow() },
                 onTab = selectTab,
                 onRequestPermissions = { launcher.launch(permissions) },
+                onDrivingModeNeeded = { showDrivingPopup = true },
             )
                     }
             }
@@ -566,6 +597,57 @@ fun JupiterApp() {
                 ClusterRepository.requestSyncNow()
             },
         )
+    }
+    // Driving-mode popup: shown for 2 seconds, then the effect above
+    // transfers control to the Home tab.
+    if (showDrivingPopup) DrivingModePopup()
+}
+
+/**
+ * Short non-dismissible popup when Bluetooth connect is tapped with
+ * driving mode off. It explains and counts down; the caller navigates
+ * to Home after ~2 s, where the bike icon on the Fuel card turns
+ * driving mode on.
+ */
+@Composable
+private fun DrivingModePopup() {
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = JupiterColors.SurfaceBright),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(Icons.Rounded.TwoWheeler, "Driving mode",
+                    Modifier.size(34.dp), JupiterColors.Accent)
+                Spacer(Modifier.height(10.dp))
+                Text("Turn on Driving mode",
+                    color = JupiterColors.OnSurface,
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Bluetooth needs Driving mode. Taking you to Home - " +
+                        "tap the bike icon on the Fuel card to turn it on.",
+                    color = JupiterColors.OnSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center)
+                Spacer(Modifier.height(14.dp))
+                LinearProgressIndicator(
+                    Modifier.fillMaxWidth(),
+                    color = JupiterColors.Accent,
+                    trackColor = JupiterColors.Outline)
+            }
+        }
     }
 }
 

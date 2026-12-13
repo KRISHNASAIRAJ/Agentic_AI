@@ -412,6 +412,12 @@ object SignalRepository {
         _junctions.value.minByOrNull { distanceM(lat, lng, it.lat, it.lng) }
             ?.takeIf { distanceM(lat, lng, it.lat, it.lng) <= maxM }
 
+    /** Every junction within [maxM] of a point, nearest first. */
+    fun junctionsWithin(lat: Double, lng: Double, maxM: Double): List<Junction> =
+        _junctions.value
+            .filter { distanceM(lat, lng, it.lat, it.lng) <= maxM }
+            .sortedBy { distanceM(lat, lng, it.lat, it.lng) }
+
     fun samplesFor(junctionId: String): List<SignalSample> =
         _samples.value.filter { it.junctionId == junctionId }
 
@@ -451,9 +457,17 @@ object SignalRepository {
         val useBucket = realInBucket >= 10
         val chosen = if (useBucket) bucketed else pool
         val key = "$junctionId|$side|${if (useBucket) bucket else -1}|${chosen.size}"
+        // When the rider's own recordings replaced the seeds (pool = real)
+        // but do not fit yet - a green-only pass, say - fall back to the
+        // seeded pool rather than showing nothing at all: dictated timings
+        // stand in until real samples actually learn, not merely exist.
+        val seedFallback = if (pool === all) null else if (useBucket)
+            all.filter { timeBucket(it.atMs) == bucket } else all
         return synchronized(modelCache) {
             if (modelCache.containsKey(key)) modelCache[key]
-            else PhaseEstimator.estimate(chosen.mapNotNull { it.toTiming() })
+            else estimateWithSeedFallback(
+                chosen.mapNotNull { it.toTiming() },
+                seedFallback?.mapNotNull { it.toTiming() })
                 .also { modelCache[key] = it }
         }
     }
@@ -845,6 +859,19 @@ internal fun recorderTap(
     next[side] = SideRecording(color, atMs)
     return RecorderTapResult(next, closed)
 }
+
+/**
+ * Estimate from the rider's own timings, falling back to the seeded pool
+ * only when the real recordings do not fit yet. A working real fit always
+ * wins, so re-timed controllers are learned from recordings, not dragged
+ * by the dictated stand-ins.
+ */
+internal fun estimateWithSeedFallback(
+    primary: List<TimingSample>,
+    fallback: List<TimingSample>?,
+): PhaseModel? =
+    PhaseEstimator.estimate(primary)
+        ?: fallback?.let { PhaseEstimator.estimate(it) }
 
 /** Amber (orange) change-over before a green: 1 s orange + 2 s shifting to red. */
 internal const val AMBER_BEFORE_GREEN_MS = 3_000L

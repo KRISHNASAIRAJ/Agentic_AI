@@ -79,6 +79,8 @@ import com.jupiterconnect.session.StopTracker
 import com.jupiterconnect.session.Side
 import com.jupiterconnect.session.Phase
 import com.jupiterconnect.session.predictForSide
+import com.jupiterconnect.session.distanceM
+import com.jupiterconnect.session.Junction
 import com.jupiterconnect.sync.SupabaseClient
 import com.jupiterconnect.sync.shouldReportOdo
 import com.jupiterconnect.widget.WidgetUpdater
@@ -879,11 +881,17 @@ class ClusterService : Service() {
     private var lastSignalText = ""
     private var lastSignalWriteAt = 0L
     private var signalWasShown = false
-    // Countdown rows on the theme screen (no navigation).
-    private var themeSignalShown = false
-    private var lastThemeSignalText = ""
-    private var lastThemeSignalWriteAt = 0L
-    private var themeSignalJunctionId = ""
+    // Countdown card with no navigation: the message-card pair (0x53 header
+    // + 0x4C body) - the channel that demonstrably renders text on this
+    // dash over any screen, unlike bare 0x4C/0x63 rows on a selected screen.
+    private var signalCardShown = false
+    private var lastSignalCardText = ""
+    private var lastSignalCardWriteAt = 0L
+    private var signalCardJunctionId = ""
+    // Last fresh-fix hunt for the signal countdown, and the last logged
+    // signal-state reason (logged once per state change, not per loop).
+    @Volatile private var lastSignalHuntAtMs = 0L
+    private var lastSignalLogKey = ""
     // Rider-photo transfer bookkeeping: the init is re-sent after an update
     // (the cluster can drop the stored photo) but never while one is running.
     @Volatile private var photoInitAtMs = 0L
@@ -1787,11 +1795,47 @@ class ClusterService : Service() {
         // 1 km cap matches WeatherLocationPicker: urban-canyon fixes at
         // 500-1000 m accuracy are still far better than ride-start stale.
         if (location.accuracy > 1000f) return false
+        val prev = liveLatLng
         liveLatLng = location.latitude to location.longitude
         liveFixAtMs = System.currentTimeMillis()
         liveFixTimeMs = location.time
         if (location.hasAccuracy()) gpsAccuracyM = location.accuracy
+        updateBearing(prev, location.latitude, location.longitude,
+            if (location.hasBearing()) location.bearing else -1f,
+            if (location.hasSpeed()) location.speed else -1f)
         return true
+    }
+
+    /**
+     * Heading for signal side selection. A provider bearing at walking
+     * pace or below is noise, so the movement vector between fixes wins
+     * there; at riding speed the provider bearing is the fresher truth.
+     */
+    private fun updateBearing(
+        prev: Pair<Double, Double>?, lat: Double, lng: Double,
+        providerBearingDeg: Float, speedMps: Float,
+    ) {
+        val movedBearing = if (prev != null &&
+            distanceM(prev.first, prev.second, lat, lng) > 15.0
+        ) movementBearingDeg(prev.first, prev.second, lat, lng) else -1.0
+        when {
+            providerBearingDeg >= 0f && speedMps >= 1.5f ->
+                lastBearingDeg = providerBearingDeg
+            movedBearing >= 0.0 -> lastBearingDeg = movedBearing.toFloat()
+            providerBearingDeg >= 0f && lastBearingDeg == 0f ->
+                lastBearingDeg = providerBearingDeg
+        }
+    }
+
+    private fun movementBearingDeg(lat1: Double, lng1: Double,
+        lat2: Double, lng2: Double): Double {
+        val dLng = Math.toRadians(lng2 - lng1)
+        val rLat1 = Math.toRadians(lat1)
+        val rLat2 = Math.toRadians(lat2)
+        val y = kotlin.math.sin(dLng) * kotlin.math.cos(rLat2)
+        val x = kotlin.math.cos(rLat1) * kotlin.math.sin(rLat2) -
+            kotlin.math.sin(rLat1) * kotlin.math.cos(rLat2) * kotlin.math.cos(dLng)
+        return (Math.toDegrees(kotlin.math.atan2(y, x)) + 360.0) % 360.0
     }
 
     /** GPS speed for the Kalman fusion with the cluster speedometer. */
@@ -1862,7 +1906,9 @@ class ClusterService : Service() {
                     ((at - prev.atMs) / 1000.0)).toFloat()
             else -> return
         }
-        if (location.hasBearing()) lastBearingDeg = location.bearing
+        // Provider bearing only counts at riding speed; below that the
+        // movement bearing from adoptLiveFix is the trustworthy heading.
+        if (location.hasBearing() && speed >= 1.5f) lastBearingDeg = location.bearing
         val fix = SignalFix(location.latitude, location.longitude, speed,
             lastBearingDeg, at)
         lastSignalFix = fix
@@ -4044,13 +4090,24 @@ class ClusterService : Service() {
                     lastSignalText = ""
                     navRowDirty = true
                 }
+                // No-navigation countdown card: release it once the junction
+                // is passed - but never blank over a live phone card or the
+                // speed-alert burst, which own the rows right now.
+                if (signal == null && !phoneActive && !alertActive) {
+                    releaseSignalCard()
+                }
                 if (reply != null && !alertActive && !phoneActive) write(buildNavText(reply))
                 // The reply owned the row; release it once it expires so the
                 // nav text is not ignored as an identical rewrite.
                 if (lastReply != null && reply == null) navRowDirty = true
                 lastReply = reply
-                if (ClusterRepository.mirroring.value) {
-                    ClusterRepository.navInstruction.value?.let { step ->
+                val navStep = if (ClusterRepository.mirroring.value)
+                    ClusterRepository.navInstruction.value else null
+                if (navStep != null) {
+                    // Real navigation owns the countdown row now; a card
+                    // opened moments earlier without nav must not linger.
+                    if (!phoneActive && !alertActive) releaseSignalCard()
+                    navStep.let { step ->
                         val distance = step.distanceMeters.coerceAtLeast(0)
                         val remaining = step.remainingMeters.coerceAtLeast(0)
                         val eta = if (step.etaMinutes > 0)
@@ -4075,7 +4132,7 @@ class ClusterService : Service() {
                             // replace it) and release the nav row afterwards.
                             navRowDirty = true
                         } else if (reply == null && signal != null) {
-                            writeSignalRow(signal.first, signal.second)
+                            writeSignalRow(signal.text, signal.secondsLeft)
                         } else if (reply == null) {
                             if (line != lastLine) {
                                 lastLine = line
@@ -4099,30 +4156,111 @@ class ClusterService : Service() {
                             }
                         }
                     }
+                } else if (signal != null) {
+                    // No navigation owns the dash (no route, or mirroring
+                    // off): the countdown rides the message-card pair -
+                    // 0x53 junction header + 0x4C body - the text channel
+                    // that renders over any dash screen. Bare rows on a
+                    // selected screen never showed (rider-verified).
+                    // writeSignalCard reopens the header when the junction
+                    // changes, so a stale card never lingers underneath.
+                    writeSignalCard(signal)
                 }
                 delay(1500)
             }
         }
     }
 
+    /** One cluster countdown showing: text plus the junction it belongs to. */
+    private data class SignalDisplay(
+        val text: String,
+        val secondsLeft: Int,
+        val junctionId: String,
+        val junctionName: String,
+    )
+
+    private fun logSignalState(key: String, msg: String) {
+        if (key == lastSignalLogKey) return
+        lastSignalLogKey = key
+        FrameLog.note(msg)
+    }
+
+    /**
+     * When the held fix is too stale to trust a 500 m entry, hunt a fresh
+     * one (fused first - it delivers screen-off under the location FGS
+     * type where the plain stream goes silent). Throttled: the countdown
+     * loops every ~1.5 s and must not hunt continuously.
+     */
+    private fun maybeHuntSignalFix(nowMs: Long) {
+        val fixAgeMs = if (liveFixTimeMs > 0L) nowMs - liveFixTimeMs
+            else nowMs - liveFixAtMs
+        if (fixAgeMs < 15_000L) return
+        if (nowMs - lastSignalHuntAtMs < 20_000L) return
+        lastSignalHuntAtMs = nowMs
+        scope.launch { runCatching { huntFreshLocation(8_000L) } }
+    }
+
     /**
      * Compact countdown for the next learned signal, or null when none is
      * near or the model is not confident. Runs on the nav bridge's loop.
+     *
+     * The freshest fix wins: provider caches (passive = Maps' own fixes
+     * while navigating) are adopted first, because our 2 s stream can be
+     * throttled to silence screen-off, which used to hide the whole
+     * approach. Every refusal is logged once per state change so the
+     * frame log shows exactly why a ride displayed nothing.
      */
-    private fun signalLineText(nowMs: Long): Pair<String, Int>? {
-        val fix = liveLatLng ?: return null
-        if (nowMs - liveFixAtMs > 60_000L) return null
-        val junction = SignalRepository.nearest(fix.first, fix.second, 500.0) ?: return null
-        // Junction-arbitrated prediction: never GREEN here while a sibling
-        // approach owns the green (per-side fits can overlap on their own).
-        val models = SignalRepository.modelsFor(junction.id, nowMs)
-        val p = predictForSide(models, Side.of(lastBearingDeg), nowMs) ?: return null
-        val text = when (p.phase) {
-            Phase.RED -> "RED ${p.secondsLeft}s"
-            Phase.GREEN -> "GREEN ${p.secondsLeft}s"
-            Phase.AMBER -> "AMBER ${p.secondsLeft}s"
+    private fun signalLineText(nowMs: Long): SignalDisplay? {
+        refreshLiveLocationNow()
+        val fix = liveLatLng
+        if (fix == null) {
+            logSignalState("nofix", "SIGNAL cluster: no live fix")
+            return null
         }
-        return text to p.secondsLeft
+        val near = SignalRepository.junctionsWithin(fix.first, fix.second, 500.0)
+        if (near.isEmpty()) {
+            logSignalState("far", "SIGNAL cluster: no junction within 500m")
+            maybeHuntSignalFix(nowMs)
+            return null
+        }
+        val fixAgeMs = if (liveFixTimeMs > 0L) nowMs - liveFixTimeMs
+            else nowMs - liveFixAtMs
+        if (fixAgeMs > 90_000L) {
+            val j = near.first()
+            logSignalState("stale:${j.id}",
+                "SIGNAL cluster: stale fix ${fixAgeMs / 1000}s at ${j.name}")
+            maybeHuntSignalFix(nowMs)
+            return null
+        }
+        val side = Side.of(lastBearingDeg)
+        // Nearest junction WITH a model for this approach wins: TNGOS and
+        // IRDAI sit ~170 m apart, so plain nearest can switch to an
+        // unmodelled junction mid-approach and blank the countdown.
+        // Junction-arbitrated prediction inside each junction: never GREEN
+        // here while a sibling approach owns the green.
+        var firstNoModel: Pair<Junction, Set<Side>>? = null
+        for (junction in near) {
+            val models = SignalRepository.modelsFor(junction.id, nowMs)
+            val p = predictForSide(models, side, nowMs)
+            if (p != null) {
+                logSignalState("show:${junction.id}:$side",
+                    "SIGNAL cluster: showing ${junction.name} $side ${p.phase} ${p.secondsLeft}s")
+                val text = when (p.phase) {
+                    Phase.RED -> "RED ${p.secondsLeft}s"
+                    Phase.GREEN -> "GREEN ${p.secondsLeft}s"
+                    Phase.AMBER -> "AMBER ${p.secondsLeft}s"
+                }
+                return SignalDisplay(text, p.secondsLeft, junction.id, junction.name)
+            }
+            if (firstNoModel == null) firstNoModel = junction to models.keys
+        }
+        val jm = firstNoModel
+        if (jm != null) {
+            logSignalState("nomodel:${jm.first.id}:$side",
+                "SIGNAL cluster: no model ${jm.first.name} side=$side " +
+                    "bearing=${lastBearingDeg.toInt()} modelled=${jm.second}")
+        }
+        return null
     }
 
     /**
@@ -4144,45 +4282,47 @@ class ClusterService : Service() {
     }
 
     /**
-     * Same countdown on the theme screen when no navigation is active: row 1
-     * names the junction, row 2 counts. The traffic bridge owns those rows, so
-     * the countdown outranks the rotating screens while approaching.
+     * No-navigation countdown card: the message-card pair the dash actually
+     * renders over any screen (the same pair behind incoming messages and
+     * READY TO GO). The 0x53 frame carries the junction name as the card
+     * header, sent statically when the card opens; the 0x4C row carries the
+     * countdown and pages every second like a message body. Bare 0x4C/0x63
+     * rows after a DEFAULT screen-select never rendered on this dash (they
+     * only flashed its empty navigation-assist state), which is why this
+     * channel replaced them.
      */
-    private suspend fun writeThemeSignalRow(text: String, secondsLeft: Int) {
-        val junction = liveLatLng?.let { SignalRepository.nearest(it.first, it.second, 500.0) }
+    private suspend fun writeSignalCard(display: SignalDisplay) {
         val now = System.currentTimeMillis()
-        if (text == lastThemeSignalText) return
-        if (now - lastThemeSignalWriteAt < 1_000L) return
-        if (junction?.id != themeSignalJunctionId) {
-            // Like the traffic screens: select the screen first, then write
-            // its rows - bare row writes on whatever screen is up may not
-            // render at all.
-            ClusterRepository.trafficScreen.value = TrafficScreen.DEFAULT
-            write(buildScreenSwitch(TrafficScreen.DEFAULT))
-            delay(300L)
-            write(buildNavText("", OutboundId.MESSAGE_ROW1))
-            delay(60L)
-            write(buildNavText((junction?.name ?: "SIGNAL")
-                .take(com.jupiterconnect.nav.NavScroll.WIDTH), OutboundId.MESSAGE_ROW1))
-            themeSignalJunctionId = junction?.id ?: ""
+        if (display.junctionId != signalCardJunctionId) {
+            repeat(3) {
+                write(buildMessageFrame(display.junctionName.take(17)))
+                delay(120L)
+            }
+            signalCardJunctionId = display.junctionId
+            lastSignalCardText = ""
         }
-        write(buildNavText("", OutboundId.MESSAGE_ROW2))
-        delay(60L)
-        write(buildNavText(text.take(com.jupiterconnect.nav.NavScroll.WIDTH),
-            OutboundId.MESSAGE_ROW2))
-        lastThemeSignalText = text
-        lastThemeSignalWriteAt = now
-        themeSignalShown = true
+        if (display.text == lastSignalCardText) return
+        if (now - lastSignalCardWriteAt < 1_000L) return
+        write(buildMessageRow(
+            display.text.take(com.jupiterconnect.nav.NavScroll.WIDTH)))
+        lastSignalCardText = display.text
+        lastSignalCardWriteAt = now
+        signalCardShown = true
     }
 
-    /** Hand the theme rows back once the junction is behind us. */
-    private suspend fun releaseThemeSignalRow() {
-        if (!themeSignalShown) return
-        write(buildNavText("", OutboundId.MESSAGE_ROW1))
-        write(buildNavText("", OutboundId.MESSAGE_ROW2))
-        themeSignalShown = false
-        lastThemeSignalText = ""
-        themeSignalJunctionId = ""
+    /**
+     * Close the countdown card once the junction is behind us, exactly like
+     * the message mirror finishes: blank the 0x4C body twice. The 0x53
+     * header is left alone - an empty 0x53 reopens a blank envelope card.
+     */
+    private suspend fun releaseSignalCard() {
+        if (!signalCardShown) return
+        write(buildMessageRow(""))
+        delay(150L)
+        write(buildMessageRow(""))
+        signalCardShown = false
+        lastSignalCardText = ""
+        signalCardJunctionId = ""
     }
 
     /** Cluster media buttons (0x6B byte 2) drive Android's media session. */
@@ -4246,7 +4386,9 @@ class ClusterService : Service() {
                         .getOrNull() ?: continue
                     if (l.time > 0L) {
                         out += LocationEvidence(
-                            l.latitude, l.longitude, l.time, l.accuracy, source)
+                            l.latitude, l.longitude, l.time, l.accuracy, source,
+                            bearingDeg = if (l.hasBearing()) l.bearing else -1f,
+                            speedMps = if (l.hasSpeed()) l.speed else -1f)
                     }
                 }
             }
@@ -4264,10 +4406,13 @@ class ClusterService : Service() {
         // rider to the ride's starting point (the old code adopted it anyway
         // and stamped it "just received", pinning weather to one place).
         if (freshest.fixTimeMs <= liveFixTimeMs) return
+        val prev = liveLatLng
         liveLatLng = freshest.lat to freshest.lon
         liveFixTimeMs = freshest.fixTimeMs
         liveFixAtMs = System.currentTimeMillis()
         gpsAccuracyM = freshest.accuracyM
+        updateBearing(prev, freshest.lat, freshest.lon,
+            freshest.bearingDeg, freshest.speedMps)
     }
 
     /**
@@ -4353,10 +4498,14 @@ class ClusterService : Service() {
         // the location foreground-service type.
         val fused = fusedCurrentLocation()
         if (fused != null && fused.time > huntStartFixMs) {
+            val prev = liveLatLng
             liveLatLng = fused.latitude to fused.longitude
             liveFixTimeMs = fused.time
             liveFixAtMs = System.currentTimeMillis()
             if (fused.hasAccuracy()) gpsAccuracyM = fused.accuracy
+            updateBearing(prev, fused.latitude, fused.longitude,
+                if (fused.hasBearing()) fused.bearing else -1f,
+                if (fused.hasSpeed()) fused.speed else -1f)
             FrameLog.note(
                 "WEATHER hunt fused acc=${fused.accuracy.toInt()}m " +
                     "ageMin=${(System.currentTimeMillis() - fused.time) / 60_000L}")
@@ -4531,20 +4680,20 @@ class ClusterService : Service() {
             val cricketHoldMs = 10_000L
             while (isActive) {
                 // Signal countdown outranks the rotating screens while
-                // approaching, whenever navigation is not owning the dash:
-                // with Maps active the nav bridge writes the row, otherwise
-                // (mirroring on or off) the theme rows carry it.
+                // approaching: the nav bridge owns the display in both
+                // cases (nav row with navigation, message card without),
+                // so this bridge simply holds off rotating screens - a
+                // screen-select here would pull the dash away from the
+                // countdown card.
                 val navOwnsDash = ClusterRepository.mirroring.value &&
                     ClusterRepository.navInstruction.value != null
                 val signal = if (!navOwnsDash &&
                     phoneEventJob?.isActive != true
                 ) signalLineText(System.currentTimeMillis()) else null
                 if (signal != null) {
-                    writeThemeSignalRow(signal.first, signal.second)
                     delay(1_000L)
                     continue
                 }
-                releaseThemeSignalRow()
                 if (!ClusterRepository.trafficEnabled.value) {
                     ClusterRepository.trafficStatus.value = "Off"
                     delay(1000L)

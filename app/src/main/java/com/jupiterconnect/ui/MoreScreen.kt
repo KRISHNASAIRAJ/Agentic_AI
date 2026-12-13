@@ -185,6 +185,7 @@ fun MoreScreenV2(
     onSync: () -> Unit,
     onTab: (Int) -> Unit,
     onRequestPermissions: () -> Unit = {},
+    onDrivingModeNeeded: () -> Unit = {},
 ) {
     var route by remember { mutableStateOf(MoreRoute.Main) }
     BackHandler(enabled = route != MoreRoute.Main) { route = MoreRoute.Main }
@@ -223,6 +224,7 @@ fun MoreScreenV2(
                     email = email,
                     onSignOut = onSignOut,
                     onRoute = { route = it },
+                    onDrivingModeNeeded = onDrivingModeNeeded,
                 )
                 MoreRoute.ClusterDisplay -> MoreSubScreen(
                     "CLUSTER DISPLAY", "Display", { route = MoreRoute.Main }) {
@@ -478,12 +480,14 @@ private fun MoreMain(
     email: String?,
     onSignOut: () -> Unit,
     onRoute: (MoreRoute) -> Unit,
+    onDrivingModeNeeded: () -> Unit = {},
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ProfileCard(email, onRoute)
         ClusterCard(
             devices, rememberedAddress, bluetoothOn, bleReady,
             onEnableBluetooth, onScan, onConnect, onForget,
+            onDrivingModeNeeded,
         )
         QuickToggles(phoneMirroring, onPhoneMirroring, mirroring, onMirroring)
         SettingsListCard(
@@ -550,6 +554,7 @@ private fun ClusterCard(
     onScan: () -> Unit,
     onConnect: (String) -> Unit,
     onForget: () -> Unit,
+    onDrivingModeNeeded: () -> Unit = {},
 ) {
     var connectResult by remember { mutableStateOf("") }
     var showSheet by remember { mutableStateOf(false) }
@@ -566,7 +571,13 @@ private fun ClusterCard(
         connectResult = when {
             !bleReady -> "Grant Bluetooth permissions first (More → Settings)"
             !bluetoothOn -> "Turn on Bluetooth first"
-            !driving -> "Turn on Driving mode (bike icon on Home) first"
+            !driving -> {
+                // No grey fine print: a short popup explains, then hands
+                // over to Home where the driving-mode bike icon lives.
+                showSheet = false
+                onDrivingModeNeeded()
+                ""
+            }
             address == null -> "No device remembered"
             else -> {
                 onConnect(address)

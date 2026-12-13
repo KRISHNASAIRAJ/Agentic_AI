@@ -25,6 +25,7 @@ import com.jupiterconnect.session.shortPlaceLabel
 import com.jupiterconnect.session.towardsPlaceLabel
 import com.jupiterconnect.session.recorderTap
 import com.jupiterconnect.session.seededSamplesFor
+import com.jupiterconnect.session.estimateWithSeedFallback
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -636,5 +637,40 @@ class SignalLearningTest {
         assertEquals(3, model.amberSec)
         assertEquals(110, model.redSec)
         assertEquals(((ref / 1000L) % 140L).toInt(), model.greenStartSec)
+    }
+
+    @Test
+    fun bad_real_recordings_fall_back_to_dictated_seeds() {
+        // The rider's own tapped pass exists (so the seeds were dropped
+        // from the primary pool) but does not fit yet - bare green starts
+        // with no segments. The dictated timings must still produce a
+        // model instead of leaving the approach blank on the cluster.
+        val ref = 1796896644000L
+        val unlearnable = listOf(
+            TimingSample(ref, TimingSample.Kind.GREEN_START),
+            TimingSample(ref + 140_000L, TimingSample.Kind.GREEN_START))
+        assertNull(PhaseEstimator.estimate(unlearnable))
+        val seeds = seededSamplesFor("17.4140,78.3330", Side.EAST, 27, 110, ref, ref + 500_000L)
+            .mapNotNull { it.toTiming() }
+        val model = estimateWithSeedFallback(unlearnable, seeds)
+        assertNotNull(model)
+        assertEquals(140, model!!.cycleSec)
+        assertEquals(27, model.greenSec)
+    }
+
+    @Test
+    fun working_real_recordings_win_over_seeds() {
+        // A fitting real pass always beats the dictated stand-ins, so a
+        // re-timed controller is learned from recordings.
+        val ref = 1796896644000L
+        val real = seededSamplesFor("17.4140,78.3330", Side.SOUTH, 37, 100, ref, ref + 500_000L)
+            .map { it.copy(source = SampleSource.MANUAL_TAP) }
+            .mapNotNull { it.toTiming() }
+        val seeds = seededSamplesFor("17.4140,78.3330", Side.EAST, 27, 110, ref, ref + 500_000L)
+            .mapNotNull { it.toTiming() }
+        val model = estimateWithSeedFallback(real, seeds)
+        assertNotNull(model)
+        assertEquals(140, model!!.cycleSec)
+        assertEquals(37, model.greenSec)
     }
 }
