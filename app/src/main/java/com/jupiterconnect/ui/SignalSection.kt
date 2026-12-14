@@ -1,17 +1,22 @@
 package com.jupiterconnect.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import com.jupiterconnect.session.Junction
 import com.jupiterconnect.session.JunctionCandidate
 import com.jupiterconnect.session.Phase
@@ -222,30 +228,50 @@ internal fun SignalRing(prediction: PhasePrediction, model: PhaseModel, sizeDp: 
 @Composable
 private fun SideChips(counts: List<Int>, selected: Side?, missingSide: Side?,
     order: List<Side>, junctionId: String, onSelect: (Side) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        // Arrows run in learned cycle order (which way the cycle goes),
-        // each labelled with the place it heads towards where known.
-        order.filter { it != missingSide }.forEach { side ->
-            val selectedNow = side == selected
-            Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(JupiterMetrics.Chip))
-                    .background(if (selectedNow) JupiterColors.ActiveTab else JupiterColors.High)
-                    .border(1.dp,
-                        if (selectedNow) JupiterColors.Accent else JupiterColors.Outline,
-                        RoundedCornerShape(JupiterMetrics.Chip))
-                    .clickable { onSelect(side) }
-                    .padding(vertical = 8.dp, horizontal = 2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(side.arrow, fontSize = 16.sp,
-                    color = if (selectedNow) JupiterColors.Accent else JupiterColors.OnSurface)
-                shortPlaceLabel(junctionId, side)?.let { place ->
-                    Text(place, fontSize = 9.sp, maxLines = 2,
+    val shown = Side.values().filter { it != missingSide }
+    if (shown.isEmpty()) return
+    // Chips sit in fixed compass slots and slide to their learned cycle
+    // order whenever the green order changes - the rearrangement itself
+    // shows which side goes green after which.
+    val targetIndex = order.filter { it in shown }
+        .withIndex().associate { (index, side) -> side to index }
+    val spacing = 8.dp
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val slot = (maxWidth - spacing * (shown.size - 1).toFloat()) / shown.size.toFloat()
+        Row(horizontalArrangement = Arrangement.spacedBy(spacing)) {
+            shown.forEachIndexed { index, side ->
+                val target = targetIndex[side] ?: index
+                val offset by animateDpAsState(
+                    targetValue = (slot + spacing) * (target - index),
+                    animationSpec = tween(380, easing = FastOutSlowInEasing),
+                    label = "chipSlide",
+                )
+                val selectedNow = side == selected
+                Column(
+                    Modifier.weight(1f)
+                        .zIndex(if (target != index) 1f else 0f)
+                        .offset(x = offset)
+                        .clip(RoundedCornerShape(JupiterMetrics.Chip))
+                        .background(if (selectedNow) JupiterColors.ActiveTab else JupiterColors.High)
+                        .border(1.dp,
+                            if (selectedNow) JupiterColors.Accent else JupiterColors.Outline,
+                            RoundedCornerShape(JupiterMetrics.Chip))
+                        .clickable { onSelect(side) }
+                        .padding(vertical = 8.dp, horizontal = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(side.arrow, fontSize = 16.sp,
+                        color = if (selectedNow) JupiterColors.Accent else JupiterColors.OnSurface)
+                    // Two reserved label lines keep every chip the same
+                    // height, so the counts share one baseline even when a
+                    // place name wraps ("Medicover Hosp.").
+                    Text(shortPlaceLabel(junctionId, side) ?: "", fontSize = 9.sp,
+                        minLines = 2, maxLines = 2,
                         color = if (selectedNow) JupiterColors.Accent
                         else JupiterColors.OnSurfaceVariant)
+                    Text("${counts.getOrElse(side.ordinal) { 0 }}", fontSize = 10.sp,
+                        color = JupiterColors.OnSurfaceVariant)
                 }
-                Text("${counts.getOrElse(side.ordinal) { 0 }}", fontSize = 10.sp,
-                    color = JupiterColors.OnSurfaceVariant)
             }
         }
     }

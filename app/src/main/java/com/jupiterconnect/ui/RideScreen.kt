@@ -108,12 +108,6 @@ private fun RideScreenBody(
     instruction: NavInstruction?,
 ) {
     val live = telemetry.connected && telemetry.ignitionOn
-    val lastSeenMs by RideStore.lastSeenMs.collectAsState()
-    val staleCaption = if (!telemetry.connected && lastSeenMs > 0) {
-        "last seen " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply {
-            timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
-        }.format(java.util.Date(lastSeenMs))
-    } else null
 
     val fuelBars = if (telemetry.connected) telemetry.fuelBars else lastReading.fuelBars
     val rangeKm = if (telemetry.connected && telemetry.distanceToEmptyKm > 0)
@@ -179,7 +173,7 @@ private fun RideScreenBody(
                         icon = Icons.Rounded.LocalGasStation, label = "FUEL",
                         value = "$fuelBars", unit = "/ 6",
                         warning = false, live = telemetry.connected,
-                        caption = staleCaption, modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f),
                     ) {
                         FuelSegments(
                             bars = fuelBars,
@@ -192,7 +186,7 @@ private fun RideScreenBody(
                         value = if (rangeKm > 0) "$rangeKm" else "--",
                         unit = if (rangeKm > 0) "km" else null,
                         warning = false, live = telemetry.connected,
-                        caption = staleCaption, modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f),
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -201,14 +195,14 @@ private fun RideScreenBody(
                         value = if (econ > 0) "$econ" else "--",
                         unit = if (econ > 0) "km/L" else null,
                         warning = false, live = telemetry.connected,
-                        caption = staleCaption, modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f),
                     )
                     MetricTile(
                         icon = Icons.Rounded.DeviceThermostat, label = "ENGINE TEMP",
                         value = if (tempC != 0) "$tempC" else "--",
                         unit = if (tempC != 0) "°C" else null,
                         warning = tempWarning, live = telemetry.connected,
-                        caption = staleCaption, modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -509,7 +503,6 @@ fun MetricTile(
     unit: String?,
     warning: Boolean,
     live: Boolean,
-    caption: String?,
     modifier: Modifier = Modifier,
     below: (@Composable () -> Unit)? = null,
 ) {
@@ -550,10 +543,6 @@ fun MetricTile(
         if (below != null) {
             Spacer(Modifier.height(8.dp))
             below()
-        }
-        if (caption != null) {
-            Spacer(Modifier.height(6.dp))
-            Text(caption, fontSize = 11.sp, color = RideGrey)
         }
     }
 }

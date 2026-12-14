@@ -69,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -382,7 +383,16 @@ fun JupiterApp() {
     }
 
     var selected by remember { mutableIntStateOf(0) }
-    val selectTab = { i: Int -> selected = i }
+    // Back walks the tab history instead of always landing on Home:
+    // Ride -> Find -> junction details -> back goes details -> Find, and
+    // only then back to Ride.
+    val tabHistory = remember { mutableStateListOf<Int>() }
+    val selectTab = { i: Int ->
+        if (i != selected) {
+            tabHistory.add(selected)
+            selected = i
+        }
+    }
     // The LIVE SPEED card opens a dedicated full-screen chart instead of
     // expanding inside the card.
     var showLiveGraph by remember { mutableStateOf(false) }
@@ -403,6 +413,7 @@ fun JupiterApp() {
             delay(2_000L)
             showDrivingPopup = false
             showAllDevices = false
+            tabHistory.clear()
             selected = 0
         }
     }
@@ -415,7 +426,10 @@ fun JupiterApp() {
     // its Bluetooth row can then be tapped to turn it on.
     fun findCluster(tab: Int) {
         bluetoothReady("find your cluster")
-        selected = tab
+        if (tab != selected) {
+            tabHistory.add(selected)
+            selected = tab
+        }
     }
 
     // A widget tap lands on MainActivity with an explicit target. Apply it
@@ -445,7 +459,7 @@ fun JupiterApp() {
             showAllRides -> showAllRides = false
             showAllIssues -> showAllIssues = false
             showAllDevices -> showAllDevices = false
-            selected != 0 -> selected = 0
+            selected != 0 -> selected = tabHistory.removeLastOrNull() ?: 0
         }
     }
 
@@ -518,7 +532,7 @@ fun JupiterApp() {
                 onOpenWeeklyStats = { showWeeklyStats = true },
                 activeTab = 0,
                 onTab = selectTab,
-                onSettings = { selected = 4 },
+                onSettings = { selectTab(4) },
             )
             1 -> RideScreenV2(
                 telemetry = telemetry,
@@ -526,20 +540,20 @@ fun JupiterApp() {
                 instruction = navInstruction,
                 activeTab = 1,
                 onTab = selectTab,
-                onSettings = { selected = 4 },
+                onSettings = { selectTab(4) },
             )
             2 -> RidesScreenV2(
                 rides = rides,
                 activeTab = 2,
                 onTab = selectTab,
-                onSettings = { selected = 4 },
+                onSettings = { selectTab(4) },
                 onViewAll = { showAllRides = true },
                 initialExpandedRideId = expandRideId.takeIf { it > 0L },
             )
             3 -> FindScreenV2(
                 activeTab = 3,
                 onTab = selectTab,
-                onSettings = { selected = 4 },
+                onSettings = { selectTab(4) },
                 onRequestLocationPermission = { launcher.launch(permissions) },
             )
             4 -> MoreScreenV2(
