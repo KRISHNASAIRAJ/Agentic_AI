@@ -406,11 +406,17 @@ object SupabaseClient {
             } else null
         }
 
-    /** Read the signal document back; null when offline or not created yet. */
+    /**
+     * Read the signal document back. Null means the download FAILED (offline,
+     * token expired, table missing) - callers must then hold any upload, or
+     * they would overwrite a cloud copy they never saw. When the query works
+     * but the rider has no row yet, an empty document is returned so the
+     * first-ever backup can still upload.
+     */
     suspend fun downloadSignalData(token: String): JSONObject? = withContext(Dispatchers.IO) {
         val rows = getTable("jc_signal_data", "select=*&limit=1", token)
             ?: return@withContext null
-        val row = rows.optJSONObject(0) ?: return@withContext null
+        val row = rows.optJSONObject(0) ?: return@withContext JSONObject()
         row.optJSONObject("details") ?: row
     }
 

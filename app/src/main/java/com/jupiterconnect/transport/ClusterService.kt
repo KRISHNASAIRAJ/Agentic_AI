@@ -75,6 +75,7 @@ import com.jupiterconnect.session.WarmupPhase
 import com.jupiterconnect.session.WarmupState
 import com.jupiterconnect.session.SignalFix
 import com.jupiterconnect.session.SignalRepository
+import com.jupiterconnect.session.SignalSnapshot
 import com.jupiterconnect.session.StopTracker
 import com.jupiterconnect.session.Side
 import com.jupiterconnect.session.Phase
@@ -2695,6 +2696,10 @@ class ClusterService : Service() {
 
     private suspend fun backupSignalsToCloud() = withContext(NonCancellable) {
         signalUploadLock.withLock {
+            // Keep a recoverable on-disk copy before any cloud decision -
+            // also while signed out, where no upload happens at all. The
+            // snapshots in Downloads survive an app uninstall.
+            SignalSnapshot.save(applicationContext, SignalRepository.exportDocument())
             val token = SupabaseClient.currentToken()
             if (token.isNullOrBlank()) {
                 FrameLog.note("SIGNAL BACKUP skipped - sign in")
@@ -2714,8 +2719,9 @@ class ClusterService : Service() {
             }
             val versionAtUpload = SignalRepository.version
             if (versionAtUpload == lastSignalUploadVersion) return@withLock
-            val error = SupabaseClient.uploadSignalData(
-                SignalRepository.exportDocument(), token)
+            val doc = SignalRepository.exportDocument()
+            SignalSnapshot.save(applicationContext, doc)
+            val error = SupabaseClient.uploadSignalData(doc, token)
             if (error == null) {
                 lastSignalUploadVersion = versionAtUpload
                 FrameLog.note("SIGNAL BACKUP sent")
@@ -3915,14 +3921,23 @@ class ClusterService : Service() {
                         // local store changed. A missing table (migration 0003 not
                         // applied) just logs - it never fails the whole sync.
                         if (!signalRestored) {
-                            signalRestored = true
                             val restored = restoreSignalsFromCloud(token)
-                            FrameLog.note("SIGNAL SYNC restore " +
-                                (restored?.let { "$it new rows" } ?: "skipped"))
+                            if (restored == null) {
+                                // Cloud copy not pulled (offline/token/table):
+                                // uploading now would overwrite it with a
+                                // local document that may be missing rows.
+                                FrameLog.note("SIGNAL SYNC restore failed - upload held")
+                            } else {
+                                signalRestored = true
+                                FrameLog.note("SIGNAL SYNC restore $restored new rows")
+                            }
                         }
-                        if (SignalRepository.version != lastSignalUploadVersion) {
+                        if (signalRestored &&
+                            SignalRepository.version != lastSignalUploadVersion) {
+                            val signalDoc = SignalRepository.exportDocument()
+                            SignalSnapshot.save(applicationContext, signalDoc)
                             val signalError = SupabaseClient.uploadSignalData(
-                                SignalRepository.exportDocument(), token)
+                                signalDoc, token)
                             if (signalError == null) {
                                 lastSignalUploadVersion = SignalRepository.version
                             } else {
