@@ -887,12 +887,11 @@ class ClusterService : Service() {
     private var lastSignalText = ""
     private var lastSignalWriteAt = 0L
     private var signalWasShown = false
-    // Countdown card with no navigation: the message-card pair (0x53 header
-    // + 0x4C body) - the channel that demonstrably renders text on this
-    // dash over any screen, unlike bare 0x4C/0x63 rows on a selected screen.
+    // Countdown card with no navigation: the message-card pair (0x53
+    // countdown + 0x4C junction name) - the channel that demonstrably
+    // renders text on this dash over any screen, unlike bare 0x4C/0x63
+    // rows on a selected screen.
     private var signalCardShown = false
-    private var lastSignalCardText = ""
-    private var lastSignalCardWriteAt = 0L
     private var signalCardJunctionId = ""
     // Last fresh-fix hunt for the signal countdown, and the last logged
     // signal-state reason (logged once per state change, not per loop).
@@ -2146,6 +2145,7 @@ class ClusterService : Service() {
                     // A call holds the row until its notification is removed and
                     // a message holds it for 12 s - neither may be overwritten.
                     if (!connectionEstablished || phoneEventJob?.isActive == true ||
+                        signalCardShown ||
                         warmupNoticeJob?.isActive != true || speedAlertJob?.isActive == true
                     ) {
                         delay(2_000L)
@@ -2156,7 +2156,7 @@ class ClusterService : Service() {
                     try {
                         while (isActive && System.currentTimeMillis() < until &&
                             connectionEstablished && phoneEventJob?.isActive != true &&
-                            warmupReadyNow()
+                            !signalCardShown && warmupReadyNow()
                         ) {
                             // Same pair the message card uses: 0x4C is Jupiter's
                             // text row, 0x53 the genuine TVS message ID that opens
@@ -2177,7 +2177,8 @@ class ClusterService : Service() {
                         // then, or "READY TO GO" stays on the dash forever - but
                         // never blank a newer call/message card.
                         withContext(NonCancellable) {
-                            if (connectionEstablished && phoneEventJob?.isActive != true) {
+                            if (connectionEstablished && phoneEventJob?.isActive != true &&
+                                !signalCardShown) {
                                 runCatching {
                                     write(buildMessageRow(""))
                                     write(buildMessageFrame(""))
@@ -2865,7 +2866,8 @@ class ClusterService : Service() {
         // more important than clearing a traffic screen.
         if ((ClusterRepository.mirroring.value &&
                 ClusterRepository.navInstruction.value != null) ||
-            phoneEventJob?.isActive == true || warmupNoticeJob?.isActive == true
+            phoneEventJob?.isActive == true || warmupNoticeJob?.isActive == true ||
+            signalCardShown
         ) return
         ClusterRepository.trafficScreen.value = TrafficScreen.DEFAULT
         write(buildScreenSwitch(TrafficScreen.DEFAULT))
@@ -4214,11 +4216,9 @@ class ClusterService : Service() {
                 } else if (signal != null) {
                     // No navigation owns the dash (no route, or mirroring
                     // off): the countdown rides the message-card pair -
-                    // 0x53 junction header + 0x4C body - the text channel
-                    // that renders over any dash screen. Bare rows on a
-                    // selected screen never showed (rider-verified).
-                    // writeSignalCard reopens the header when the junction
-                    // changes, so a stale card never lingers underneath.
+                    // 0x53 countdown + 0x4C junction name - the text
+                    // channel that renders over any dash screen. Bare rows
+                    // on a selected screen never showed (rider-verified).
                     writeSignalCard(signal)
                 }
                 delay(1500)
@@ -4339,36 +4339,36 @@ class ClusterService : Service() {
     /**
      * No-navigation countdown card: the message-card pair the dash actually
      * renders over any screen (the same pair behind incoming messages and
-     * READY TO GO). The 0x53 frame carries the junction name as the card
-     * header, sent statically when the card opens; the 0x4C row carries the
-     * countdown and pages every second like a message body. Bare 0x4C/0x63
-     * rows after a DEFAULT screen-select never rendered on this dash (they
-     * only flashed its empty navigation-assist state), which is why this
-     * channel replaced them.
+     * READY TO GO). Rider-verified 2026-12-14: the junction name sent on
+     * 0x53 rendered on the dash but the countdown sent only on 0x4C never
+     * did, so the countdown now rides 0x53 - the line that demonstrably
+     * renders - and the junction name rides 0x4C underneath it. Both frames
+     * are resent on every tick with no dedup, twice per tick ~500 ms apart,
+     * in the repeated-pair pattern of the message mirror and READY TO GO:
+     * a single-shot send can land while the dash is still opening the card
+     * and be lost for good. Bare 0x4C/0x63 rows after a DEFAULT
+     * screen-select never rendered on this dash (they only flashed its
+     * empty navigation-assist state), which is why this channel replaced
+     * them.
      */
     private suspend fun writeSignalCard(display: SignalDisplay) {
-        val now = System.currentTimeMillis()
         if (display.junctionId != signalCardJunctionId) {
-            repeat(3) {
-                write(buildMessageFrame(display.junctionName.take(17)))
-                delay(120L)
-            }
+            FrameLog.note("SIGNAL CARD open ${display.junctionName} ${display.text}")
             signalCardJunctionId = display.junctionId
-            lastSignalCardText = ""
         }
-        if (display.text == lastSignalCardText) return
-        if (now - lastSignalCardWriteAt < 1_000L) return
-        write(buildMessageRow(
-            display.text.take(com.jupiterconnect.nav.NavScroll.WIDTH)))
-        lastSignalCardText = display.text
-        lastSignalCardWriteAt = now
+        write(buildMessageFrame(display.text.take(17)))
+        write(buildMessageRow(display.junctionName.take(17)))
+        delay(450L)
+        write(buildMessageFrame(display.text.take(17)))
+        write(buildMessageRow(display.junctionName.take(17)))
         signalCardShown = true
     }
 
     /**
      * Close the countdown card once the junction is behind us, exactly like
-     * the message mirror finishes: blank the 0x4C body twice. The 0x53
-     * header is left alone - an empty 0x53 reopens a blank envelope card.
+     * the message mirror finishes: blank the 0x4C row twice (it carries the
+     * junction name now) and let the dash's own card timeout clear the
+     * 0x53 countdown line. An empty 0x53 reopens a blank envelope card.
      */
     private suspend fun releaseSignalCard() {
         if (!signalCardShown) return
@@ -4376,7 +4376,6 @@ class ClusterService : Service() {
         delay(150L)
         write(buildMessageRow(""))
         signalCardShown = false
-        lastSignalCardText = ""
         signalCardJunctionId = ""
     }
 
@@ -4792,7 +4791,8 @@ class ClusterService : Service() {
                         !(ClusterRepository.mirroring.value &&
                             ClusterRepository.navInstruction.value != null) &&
                         phoneEventJob?.isActive != true &&
-                        warmupNoticeJob?.isActive != true
+                        warmupNoticeJob?.isActive != true &&
+                        !signalCardShown
                     ) {
                         delay(500L)
                     }
@@ -4843,7 +4843,8 @@ class ClusterService : Service() {
                             delay(500L)
                         }
                         if (ClusterRepository.navInstruction.value == null &&
-                            phoneEventJob?.isActive != true && warmupNoticeJob?.isActive != true
+                            phoneEventJob?.isActive != true && warmupNoticeJob?.isActive != true &&
+                            !signalCardShown
                         ) {
                             write(buildNavText("", 0x4C))
                             write(buildNavText("", 0x63))
