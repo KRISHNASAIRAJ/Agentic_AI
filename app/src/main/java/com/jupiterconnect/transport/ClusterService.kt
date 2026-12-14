@@ -888,10 +888,13 @@ class ClusterService : Service() {
     private var lastSignalWriteAt = 0L
     private var signalWasShown = false
     // Countdown card with no navigation: the message-card pair (0x53
-    // countdown + 0x4C junction name) - the channel that demonstrably
+    // junction name + 0x4C countdown) - the channel that demonstrably
     // renders text on this dash over any screen, unlike bare 0x4C/0x63
-    // rows on a selected screen.
-    private var signalCardShown = false
+    // rows on a selected screen. A dedicated job repeats the pair every
+    // 500 ms (see startSignalCardJob): slower repeats let the dash card
+    // expire between ticks and reopen - the visible flash.
+    private var signalCardJob: Job? = null
+    @Volatile private var signalCardShown = false
     private var signalCardJunctionId = ""
     // Last fresh-fix hunt for the signal countdown, and the last logged
     // signal-state reason (logged once per state change, not per loop).
@@ -4151,7 +4154,7 @@ class ClusterService : Service() {
                 // is passed - but never blank over a live phone card or the
                 // speed-alert burst, which own the rows right now.
                 if (signal == null && !phoneActive && !alertActive) {
-                    releaseSignalCard()
+                    stopSignalCard()
                 }
                 if (reply != null && !alertActive && !phoneActive) write(buildNavText(reply))
                 // The reply owned the row; release it once it expires so the
@@ -4163,7 +4166,7 @@ class ClusterService : Service() {
                 if (navStep != null) {
                     // Real navigation owns the countdown row now; a card
                     // opened moments earlier without nav must not linger.
-                    if (!phoneActive && !alertActive) releaseSignalCard()
+                    if (!phoneActive && !alertActive) stopSignalCard()
                     navStep.let { step ->
                         val distance = step.distanceMeters.coerceAtLeast(0)
                         val remaining = step.remainingMeters.coerceAtLeast(0)
@@ -4215,11 +4218,10 @@ class ClusterService : Service() {
                     }
                 } else if (signal != null) {
                     // No navigation owns the dash (no route, or mirroring
-                    // off): the countdown rides the message-card pair -
-                    // 0x53 countdown + 0x4C junction name - the text
-                    // channel that renders over any dash screen. Bare rows
-                    // on a selected screen never showed (rider-verified).
-                    writeSignalCard(signal)
+                    // off): a dedicated job keeps the countdown card
+                    // steady on screen, repeating the message-card pair
+                    // every 500 ms so it never expires and reopens.
+                    startSignalCardJob(signal)
                 }
                 delay(1500)
             }
@@ -4337,46 +4339,65 @@ class ClusterService : Service() {
     }
 
     /**
-     * No-navigation countdown card: the message-card pair the dash actually
-     * renders over any screen (the same pair behind incoming messages and
-     * READY TO GO). Rider-verified 2026-12-14: the junction name sent on
-     * 0x53 rendered on the dash but the countdown sent only on 0x4C never
-     * did, so the countdown now rides 0x53 - the line that demonstrably
-     * renders - and the junction name rides 0x4C underneath it. Both frames
-     * are resent on every tick with no dedup, twice per tick ~500 ms apart,
-     * in the repeated-pair pattern of the message mirror and READY TO GO:
-     * a single-shot send can land while the dash is still opening the card
-     * and be lost for good. Bare 0x4C/0x63 rows after a DEFAULT
-     * screen-select never rendered on this dash (they only flashed its
-     * empty navigation-assist state), which is why this channel replaced
-     * them.
+     * No-navigation countdown card, as a dedicated job - the message
+     * mirror's own pattern: a static 0x53 header (the junction name) and
+     * the 0x4C body (the countdown) repeated every 500 ms for the whole
+     * approach. The 500 ms cadence is what every steady dash card on this
+     * bike uses (messages, READY TO GO, call cards): slower repeats let
+     * the dash card expire between frames, so it visibly flashed open and
+     * shut on every nav-bridge tick (rider-verified 2026-12-14). Repeated
+     * identical header frames are ignored by the dash; the body text
+     * updates in place as the seconds count down. The job ends itself
+     * when the approach ends (junction passed, navigation starts, or a
+     * call/message or the speed-alert burst takes the dash) and blanks
+     * the body twice on the way out, exactly like the message mirror -
+     * unless a phone card or the alert burst owns the rows by then.
      */
-    private suspend fun writeSignalCard(display: SignalDisplay) {
-        if (display.junctionId != signalCardJunctionId) {
-            FrameLog.note("SIGNAL CARD open ${display.junctionName} ${display.text}")
-            signalCardJunctionId = display.junctionId
-        }
-        write(buildMessageFrame(display.text.take(17)))
-        write(buildMessageRow(display.junctionName.take(17)))
-        delay(450L)
-        write(buildMessageFrame(display.text.take(17)))
-        write(buildMessageRow(display.junctionName.take(17)))
+    private fun startSignalCardJob(first: SignalDisplay) {
+        if (signalCardJob?.isActive == true) return
         signalCardShown = true
+        signalCardJunctionId = first.junctionId
+        FrameLog.note("SIGNAL CARD open ${first.junctionName} ${first.text}")
+        signalCardJob = scope.launch {
+            val me = coroutineContext[Job]
+            var junctionId = first.junctionId
+            var junctionName = first.junctionName
+            try {
+                while (isActive && phoneEventJob?.isActive != true && !speedAlertBurst) {
+                    val fresh = signalLineText(System.currentTimeMillis())
+                    if (fresh == null) break
+                    if (fresh.junctionId != junctionId) {
+                        junctionId = fresh.junctionId
+                        junctionName = fresh.junctionName
+                        signalCardJunctionId = junctionId
+                        FrameLog.note(
+                            "SIGNAL CARD open ${fresh.junctionName} ${fresh.text}")
+                    }
+                    write(buildMessageFrame(junctionName.take(17)))
+                    write(buildMessageRow(fresh.text.take(17)))
+                    delay(500L)
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    if (phoneEventJob?.isActive != true && !speedAlertBurst) {
+                        runCatching {
+                            write(buildMessageRow(""))
+                            delay(150L)
+                            write(buildMessageRow(""))
+                        }
+                    }
+                }
+                signalCardShown = false
+                signalCardJunctionId = ""
+                if (signalCardJob === me) signalCardJob = null
+            }
+        }
     }
 
-    /**
-     * Close the countdown card once the junction is behind us, exactly like
-     * the message mirror finishes: blank the 0x4C row twice (it carries the
-     * junction name now) and let the dash's own card timeout clear the
-     * 0x53 countdown line. An empty 0x53 reopens a blank envelope card.
-     */
-    private suspend fun releaseSignalCard() {
-        if (!signalCardShown) return
-        write(buildMessageRow(""))
-        delay(150L)
-        write(buildMessageRow(""))
-        signalCardShown = false
-        signalCardJunctionId = ""
+    /** End the countdown card job; its cleanup blanks the body row. */
+    private fun stopSignalCard() {
+        signalCardJob?.cancel()
+        signalCardJob = null
     }
 
     /** Cluster media buttons (0x6B byte 2) drive Android's media session. */
