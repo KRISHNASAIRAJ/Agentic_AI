@@ -47,10 +47,30 @@ jobs:
       # GitHub runners already ship the Android SDK; the wrapper just needs its path.
       - name: Write local.properties
         run: echo "sdk.dir=$ANDROID_HOME" >> local.properties
+      # Bounded retries: Maven Central intermittently rate-limits shared
+      # GitHub runners (HTTP 429 while resolving dependencies), which fails
+      # the step before any test or lint actually runs. A genuine failure
+      # still fails the step after the last attempt.
       - name: Run JVM tests
-        run: bash ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+        run: |
+          for attempt in 1 2 3; do
+            if bash ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace; then
+              exit 0
+            fi
+            echo "Gradle attempt $attempt failed - retrying in 30s"
+            sleep 30
+          done
+          exit 1
       - name: Run lint (AppDoctor gate, see docs/APPDOCTOR.md)
-        run: bash ./gradlew :app:lintDebug --no-daemon --stacktrace
+        run: |
+          for attempt in 1 2 3; do
+            if bash ./gradlew :app:lintDebug --no-daemon --stacktrace; then
+              exit 0
+            fi
+            echo "Gradle attempt $attempt failed - retrying in 30s"
+            sleep 30
+          done
+          exit 1
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -76,7 +96,15 @@ jobs:
       - name: Write local.properties
         run: echo "sdk.dir=$ANDROID_HOME" >> local.properties
       - name: Build debug APK (R8-shrunk)
-        run: bash ./gradlew :app:assembleDebug -PminifyDebug=true --no-daemon --stacktrace
+        run: |
+          for attempt in 1 2 3; do
+            if bash ./gradlew :app:assembleDebug -PminifyDebug=true --no-daemon --stacktrace; then
+              exit 0
+            fi
+            echo "Gradle attempt $attempt failed - retrying in 30s"
+            sleep 30
+          done
+          exit 1
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
