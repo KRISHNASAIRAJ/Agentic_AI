@@ -98,6 +98,10 @@ fun StatsSection(rides: List<Ride>, fills: List<FuelFill>) {
     }
     val latest = rides.firstOrNull()
     val eco = remember(rides) { latest?.let { RideAnalytics.ecoScore(it) } }
+    val health = remember(rides) { RideAnalytics.healthTrend(rides) }
+    val idleCost = remember(rides) {
+        RideAnalytics.idleFuelCostRupees(rides, System.currentTimeMillis())
+    }
     val lastReading by RideStore.lastReading.collectAsState()
     val advice = remember(rides, lastReading.odometerKm) {
         RideAnalytics.serviceAdvice(rides, lastReading.odometerKm)
@@ -136,21 +140,24 @@ fun StatsSection(rides: List<Ride>, fills: List<FuelFill>) {
             }
         }
         StatEnter(2) {
-            EcoScoreCard(eco = eco)
+            EcoScoreCard(eco = eco, idleCostRupees = idleCost)
+        }
+        StatEnter(3) {
+            HealthCard(health = health)
         }
         Row(
             Modifier.height(IntrinsicSize.Max),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            StatEnter(2, Modifier.weight(1f).fillMaxHeight()) {
+            StatEnter(4, Modifier.weight(1f).fillMaxHeight()) {
                 ServiceCard(kmLeft = kmLeft, intervalKm = serviceInterval,
                     modifier = Modifier.fillMaxSize())
             }
-            StatEnter(3, Modifier.weight(1f).fillMaxHeight()) {
+            StatEnter(5, Modifier.weight(1f).fillMaxHeight()) {
                 ChecksCard(flags = flags, modifier = Modifier.fillMaxSize())
             }
         }
-        StatEnter(4) {
+        StatEnter(6) {
             EtaCard(factor = factor, sessions = etaSessions)
         }
     }
@@ -372,7 +379,11 @@ fun FillCoachCard(
 }
 
 @Composable
-fun EcoScoreCard(eco: RideAnalytics.EcoScore?, modifier: Modifier = Modifier) {
+fun EcoScoreCard(
+    eco: RideAnalytics.EcoScore?,
+    modifier: Modifier = Modifier,
+    idleCostRupees: Int = 0,
+) {
     StatCard(modifier) {
         StatHeader(Icons.Rounded.Eco, "ECO SCORE") {
             Text("Latest ride", fontSize = 11.sp, color = StatGrey)
@@ -393,7 +404,103 @@ fun EcoScoreCard(eco: RideAnalytics.EcoScore?, modifier: Modifier = Modifier) {
                     eco?.let { "%.0f%%".format(it.idleShare * 100) } ?: "--")
             }
         }
+        if (idleCostRupees > 0) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Idle fuel, last 30 days ≈ ₹$idleCostRupees",
+                fontSize = 11.sp,
+                color = if (idleCostRupees >= 200) StatAmber else StatGrey,
+            )
+        }
     }
+}
+
+/**
+ * Scooter-health trends from per-ride captures: battery start sag (falling
+ * minimum = weakening battery), belt-slip ratio at cruise (rising =
+ * belt/rollers wearing), and the cluster 0-60 raw timer (trend only —
+ * the raw unit is uncalibrated, so no verdict is drawn from it).
+ */
+@Composable
+fun HealthCard(health: RideAnalytics.HealthTrend?, modifier: Modifier = Modifier) {
+    StatCard(modifier) {
+        StatHeader(Icons.Rounded.Build, "SCOOTER HEALTH")
+        Spacer(Modifier.height(12.dp))
+        if (health == null) {
+            Text(
+                "Health trends build up over rides — battery, belt and launch " +
+                    "readings are captured automatically",
+                fontSize = 12.sp, color = StatGrey,
+            )
+        } else {
+            if (health.batterySamples > 0) {
+                HealthRow(
+                    "Battery start",
+                    "%.1f V".format(health.batteryNowV),
+                    "was %.1f V".format(health.batteryBaselineV),
+                )
+                if (health.batteryDropV >= 0.3) {
+                    HealthVerdict(
+                        "Start voltage sagging — get the battery checked",
+                        if (health.batteryDropV >= 0.5) StatRed else StatAmber,
+                    )
+                }
+            }
+            if (health.beltSamples > 0) {
+                Spacer(Modifier.height(10.dp))
+                HealthRow(
+                    "Belt (rpm/km/h)",
+                    "%.0f".format(health.beltNow),
+                    "was %.0f · %+.0f%%".format(health.beltBaseline, health.beltDriftPct),
+                )
+                if (health.beltDriftPct >= 3.0) {
+                    HealthVerdict(
+                        "Ratio rising — belt/rollers wearing, plan service",
+                        if (health.beltDriftPct >= 6.0) StatRed else StatAmber,
+                    )
+                }
+            }
+            if (health.tempSamples > 0) {
+                Spacer(Modifier.height(10.dp))
+                HealthRow(
+                    "Engine temp peak",
+                    "${health.tempNowC}°C",
+                    "was ${health.tempBaselineC}°C",
+                )
+                if (health.tempRiseC >= 8) {
+                    HealthVerdict(
+                        "Running hotter than usual — check oil/airflow",
+                        if (health.tempRiseC >= 12) StatRed else StatAmber,
+                    )
+                }
+            }
+            if (health.zeroSamples > 0) {
+                Spacer(Modifier.height(10.dp))
+                HealthRow(
+                    "0-60 (cluster raw)",
+                    "${health.zeroNow}",
+                    "was ${health.zeroBaseline}",
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HealthRow(label: String, value: String, caption: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, fontSize = 12.sp, color = StatGrey)
+            Text(caption, fontSize = 11.sp, color = StatGrey)
+        }
+        Text(value, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Color.White)
+    }
+}
+
+@Composable
+private fun HealthVerdict(text: String, color: Color) {
+    Spacer(Modifier.height(4.dp))
+    Text(text, fontSize = 11.sp, color = color)
 }
 
 @Composable

@@ -264,6 +264,10 @@ object SupabaseClient {
                     // No cloud column yet: reads 0 (UI hides it) until one is
                     // added; safe to read now so a future column just works.
                     tripMileageKmpl = o.optInt("trip_mileage_kmpl", 0),
+                    startBatteryMinV = o.optDouble("start_battery_min_v", 0.0),
+                    cruiseRpmPerKmh = o.optDouble("cruise_rpm_per_kmh", 0.0),
+                    zeroToSixtyRaw = o.optInt("zero_to_sixty_raw", 0),
+                    maxEngineTempC = o.optInt("max_engine_temp_c", 0),
                 )
             }.getOrNull()
         }

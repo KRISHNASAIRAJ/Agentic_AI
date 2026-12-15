@@ -60,6 +60,24 @@ data class Ride(
     val coldHeavyThrottleMs: Long = 0L,
     /** Ms the engine was off at signals via idle-stop (ISS) during this ride. */
     val issMs: Long = 0L,
+    /**
+     * Lowest battery voltage seen in this ride's first 20 s (crank/load sag).
+     * Trended across rides by RideAnalytics.healthTrend: a falling sag
+     * minimum is the early sign of a weakening battery. 0 = never seen.
+     */
+    val startBatteryMinV: Double = 0.0,
+    /**
+     * Median RPM per km/h at steady cruise (35–75 km/h, part throttle).
+     * A rising ratio at the same road speed means the CVT belt/rollers are
+     * slipping or worn. 0 = no steady-cruise samples this ride.
+     */
+    val cruiseRpmPerKmh: Double = 0.0,
+    /** Latest cluster 0–60 raw value seen this ride. Trended only; the raw
+     *  unit is uncalibrated, so no good/bad claim is made from it. */
+    val zeroToSixtyRaw: Int = 0,
+    /** Highest engine temperature seen this ride (°C). A rising peak trend
+     *  points at cooling/airflow/oil issues before they become overheats. */
+    val maxEngineTempC: Int = 0,
 ) {
     val dateLabel: String
         get() {
@@ -473,6 +491,11 @@ object RideStore {
      */
     private var rideFuelLitres = 0.0
     private var rideFuelDistanceKm = 0.0
+    /** Health-trend accumulators (see the Ride fields of the same names). */
+    private var rideStartBatteryMinV = 0.0
+    private val rideCruiseRatios = mutableListOf<Double>()
+    private var rideZeroToSixtyRaw = 0
+    private var rideMaxEngineTempC = 0
     // Coach counters (see Ride fields). Harsh events need a previous primary
     // speed and a cooldown so one manoeuvre is counted once, not per frame.
     private var rideOverspeedMs = 0L
@@ -711,6 +734,10 @@ object RideStore {
         rideTripMileageKmpl = 0
         rideFuelLitres = 0.0
         rideFuelDistanceKm = 0.0
+        rideStartBatteryMinV = 0.0
+        rideCruiseRatios.clear()
+        rideZeroToSixtyRaw = 0
+        rideMaxEngineTempC = 0
         rideOverspeedMs = 0L
         rideOverspeedMaxKmh = 0
         rideHarshBrakeCount = 0
@@ -773,6 +800,19 @@ object RideStore {
         // is 0 whenever ignition is off or the link is down, so the last
         // riding value survives an ignition-off frame before disconnect.
         if (t.tripMileageKmpl > 0) rideTripMileageKmpl = t.tripMileageKmpl
+        // Health trend: lowest battery voltage in the ride's first 20 s
+        // (starting/crank sag) and the latest cluster 0-60 raw value.
+        if (active && t.batteryVoltage > 0 &&
+            System.currentTimeMillis() - rideStartMs < 20_000L
+        ) {
+            if (rideStartBatteryMinV <= 0.0 || t.batteryVoltage < rideStartBatteryMinV) {
+                rideStartBatteryMinV = t.batteryVoltage
+            }
+        }
+        if (t.zeroToSixtyRaw > 0) rideZeroToSixtyRaw = t.zeroToSixtyRaw
+        if (active && t.engineTempC > rideMaxEngineTempC) {
+            rideMaxEngineTempC = t.engineTempC
+        }
         // ISS duration is a lifetime cumulative counter on the cluster. Adopt
         // it as a floor (true "from day one" carbon) while keeping app-tracked
         // deltas as a fallback for clusters that reset it per ride.
@@ -848,6 +888,11 @@ object RideStore {
                 if (frameDistanceKm > 0 && t.instantEconomy > 0) {
                     rideFuelLitres += frameDistanceKm / t.instantEconomy
                     rideFuelDistanceKm += frameDistanceKm
+                }
+                // Health trend: RPM per km/h at steady cruise. A rising
+                // ratio over months means the CVT belt/rollers slip more.
+                if (t.speedKmh in 35..75 && t.throttlePosition in 25..75 && t.rpm > 0) {
+                    rideCruiseRatios += t.rpm.toDouble() / t.speedKmh
                 }
                 lastSpeedAtMs = now
                 // Adaptive sampling: 2 s while cruising, but 0.5 s while the
@@ -965,6 +1010,10 @@ object RideStore {
         rideTripMileageKmpl = 0
         rideFuelLitres = 0.0
         rideFuelDistanceKm = 0.0
+        rideStartBatteryMinV = 0.0
+        rideCruiseRatios.clear()
+        rideZeroToSixtyRaw = 0
+        rideMaxEngineTempC = 0
         rideOverspeedMs = 0L
         rideOverspeedMaxKmh = 0
         rideHarshBrakeCount = 0
@@ -1028,6 +1077,11 @@ object RideStore {
             powerModeMs = ridePowerModeMs,
             coldHeavyThrottleMs = rideColdHeavyMs,
             issMs = rideIssMs,
+            startBatteryMinV = rideStartBatteryMinV,
+            cruiseRpmPerKmh = if (rideCruiseRatios.isEmpty()) 0.0
+                else rideCruiseRatios.sorted()[rideCruiseRatios.size / 2],
+            zeroToSixtyRaw = rideZeroToSixtyRaw,
+            maxEngineTempC = rideMaxEngineTempC,
         )
         // A ride finalised from saved/imported data can carry a higher top than
         // this session saw live; keep the all-time best in step with the Rides tab.
@@ -1133,6 +1187,37 @@ object RideStore {
     /** startedAt of the ride in progress, or 0 when no ride is active. */
     fun activeRideStartMs(): Long = if (active) rideStartMs else 0L
 
+    /**
+     * One-line eco summary for the dash at ignition-off: eco score (0-100)
+     * from the live accumulators, plus the cluster's trip mileage. Null
+     * for short/unscored rides so driveway hops don't spam the dash.
+     */
+    fun ecoFlashText(): String? {
+        if (!active) return null
+        val startOdo = rideStartOdo ?: return null
+        val odoDelta = ((rideLastOdo ?: startOdo) - startOdo).coerceAtLeast(0.0)
+        val distance = chooseRideDistance(odoDelta, integratedKm)
+        if (distance < 1.0) return null
+        val durationMs = (System.currentTimeMillis() - rideStartMs).coerceAtLeast(60_000L)
+        val pseudo = Ride(
+            startedAt = rideStartMs,
+            endedAt = System.currentTimeMillis(),
+            distanceKm = distance,
+            avgSpeedKmh = distance / (durationMs / 3_600_000.0),
+            topSpeedKmh = _liveTopSpeed.value,
+            durationMin = durationMs / 60_000L,
+            idleMs = idleMs,
+            maxRpm = maxRpm,
+            speedSamples = rideSpeeds.toList(),
+            throttleSamples = rideThrottles.toList(),
+            tripMileageKmpl = rideTripMileageKmpl,
+        )
+        val eco = RideAnalytics.ecoScore(pseudo)
+        if (eco.samples < 10) return null
+        return if (rideTripMileageKmpl > 0) "${eco.score} · $rideTripMileageKmpl KM/L"
+        else "${eco.score}"
+    }
+
     /** Mark a ride as successfully uploaded so it is not retried forever. */
     fun markSynced(id: Long) {
         if (!syncedIds.add(id)) return
@@ -1186,6 +1271,9 @@ object RideStore {
             r.overspeedMs, r.overspeedMaxKmh.toLong(), r.harshBrakeCount.toLong(),
             r.harshAccelCount.toLong(), r.ecoModeMs, r.powerModeMs,
             r.coldHeavyThrottleMs, r.issMs,
+            // Health-trend fields (22..24); older rows parse as 0.
+            (r.startBatteryMinV * 100).toLong(), (r.cruiseRpmPerKmh * 10).toLong(),
+            r.zeroToSixtyRaw.toLong(), r.maxEngineTempC.toLong(),
         ).joinToString(",")
     }
 
@@ -1219,6 +1307,11 @@ object RideStore {
                         coldHeavyThrottleMs = f[20].toLong(),
                         // Added later: old 21-field rows simply have no ISS.
                         issMs = f.getOrNull(21)?.toLongOrNull() ?: 0L,
+                        // Health-trend fields (22..24), absent on older rows.
+                        startBatteryMinV = (f.getOrNull(22)?.toLongOrNull() ?: 0L) / 100.0,
+                        cruiseRpmPerKmh = (f.getOrNull(23)?.toLongOrNull() ?: 0L) / 10.0,
+                        zeroToSixtyRaw = f.getOrNull(24)?.toIntOrNull() ?: 0,
+                        maxEngineTempC = f.getOrNull(25)?.toIntOrNull() ?: 0,
                     )
                     // Legacy 16-field format: 11=ISS, 12/13=fuel bars, 14=maxRpm, 15=ETA.
                     f.size >= 16 -> Ride(

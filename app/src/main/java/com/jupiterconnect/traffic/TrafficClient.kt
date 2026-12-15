@@ -3,6 +3,7 @@ package com.jupiterconnect.traffic
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.LocalDate
 
 /** Free, keyless data sources. No TVS account and no TVS cloud endpoints. */
 object TrafficClient {
@@ -220,5 +221,25 @@ object TrafficClient {
             .replace("&lt;", "<").replace("&gt;", ">")
             .trim()
         return if (title.isEmpty()) null else News(title)
+    }
+
+    /**
+     * First bill due today/tomorrow (or overdue and unpaid this month) as a
+     * cluster line, or null. Rows are (name, due_date yyyy-MM-dd,
+     * last_paid_month yyyy-MM) ordered by due date; a bill counts as paid
+     * for the month once last_paid_month reaches the current month —
+     * mirroring Meridian's own due logic.
+     */
+    fun billDueLine(
+        rows: List<Triple<String, String, String>>,
+        today: LocalDate,
+    ): String? {
+        val currentMonth = "%04d-%02d".format(today.year, today.monthValue)
+        val due = rows.firstOrNull { (_, dueDate, lastPaid) ->
+            val d = runCatching { LocalDate.parse(dueDate) }.getOrNull()
+                ?: return@firstOrNull false
+            lastPaid < currentMonth && !d.isAfter(today.plusDays(1))
+        } ?: return null
+        return "BILL DUE ${due.first.uppercase().take(24)}"
     }
 }
