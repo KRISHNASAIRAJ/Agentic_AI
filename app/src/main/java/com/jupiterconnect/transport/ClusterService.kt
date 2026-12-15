@@ -897,6 +897,18 @@ class ClusterService : Service() {
     private var signalCardJob: Job? = null
     @Volatile private var signalCardShown = false
     private var signalCardJunctionId = ""
+    // Per-junction approach state for the countdown: a junction you have
+    // already passed, or one you have idled far from for minutes, must not
+    // keep a card on the dash. Reset once the junction was not seen for a
+    // minute, so the next visit starts a fresh approach.
+    private class SignalApproach(
+        var closestM: Double,
+        var lastM: Double,
+        var lastMoveAtMs: Long,
+        var lastSeenAtMs: Long,
+        var passed: Boolean = false,
+    )
+    private val signalApproaches = HashMap<String, SignalApproach>()
     // Last fresh-fix hunt for the signal countdown, and the last logged
     // signal-state reason (logged once per state change, not per loop).
     @Volatile private var lastSignalHuntAtMs = 0L
@@ -2402,8 +2414,8 @@ class ClusterService : Service() {
      * Mirror a call or message to the cluster without touching the navigation
      * row. Jupiter's own branch in TVS Connect 8.14.3 sends a single 20-byte
      * 0x43 frame; the legacy 1/3/2 sequence is available via a debug flag.
-     * Messages use the Jupiter 0x4C text row; 0x53 is a genuine TVS ID whose
-     * rendering on this cluster is still unverified.
+     * Messages page the body over the Jupiter 0x4C text row AND the 0x53
+     * message-card line together - the pair this dash renders.
      */
     fun sendPhoneEvent(
         isCall: Boolean,
@@ -2460,11 +2472,13 @@ class ClusterService : Service() {
                         delay(500L)
                     }
                 } else {
-                    // 0x53 carries the sender NAME only (official
-                    // createSendSMSNameArray), sent statically at the start.
-                    // Paging body chunks through 0x53 made the card's icon cell
-                    // flicker per chunk (blank envelope / smile glyph), so body
-                    // paging stays on the Jupiter 0x4C row only.
+                    // The dash renders message text on the 0x53 line: the
+                    // earlier build wrote every page to BOTH rows and WhatsApp
+                    // messages displayed (rider-reported regression since the
+                    // name-only header change). Keep the sender name as the
+                    // card header, then page the body on 0x53 again with 0x4C
+                    // alongside it - the sender is already part of the page
+                    // text, so nothing is lost when the header scrolls off.
                     if (senderName.isNotBlank()) {
                         repeat(3) {
                             write(buildMessageFrame(senderName.take(17)))
@@ -2476,6 +2490,7 @@ class ClusterService : Service() {
                         val slot = (elapsed * pages.size / messageHoldMs).toInt().coerceIn(0, pages.lastIndex)
                         val page = pages[slot]
                         write(buildMessageRow(page))
+                        write(buildMessageFrame(page))
                         delay(500L)
                     }
                 }
@@ -4289,10 +4304,20 @@ class ClusterService : Service() {
             logSignalState("nofix", "SIGNAL cluster: no live fix")
             return null
         }
-        val near = SignalRepository.junctionsWithin(fix.first, fix.second, 500.0)
+        val within = SignalRepository.junctionsWithin(fix.first, fix.second, 500.0)
+        val near = within.filter {
+            signalApproachEligible(
+                it.id, distanceM(fix.first, fix.second, it.lat, it.lng), nowMs)
+        }
         if (near.isEmpty()) {
-            logSignalState("far", "SIGNAL cluster: no junction within 500m")
-            maybeHuntSignalFix(nowMs)
+            val held = within.firstOrNull()
+            if (held == null) {
+                logSignalState("far", "SIGNAL cluster: no junction within 500m")
+                maybeHuntSignalFix(nowMs)
+            } else {
+                logSignalState("held:${held.id}",
+                    "SIGNAL cluster: ${held.name} held (passed or parked)")
+            }
             return null
         }
         val fixAgeMs = if (liveFixTimeMs > 0L) nowMs - liveFixTimeMs
@@ -4336,6 +4361,35 @@ class ClusterService : Service() {
     }
 
     /**
+     * True while the rider is still approaching junction [id]. The countdown
+     * must not linger once the junction was passed (the distance grew past
+     * the closest point seen) or while idling far from it (parked inside the
+     * radius for minutes). State resets after a minute without a sighting so
+     * every visit starts a fresh approach; a red light keeps the card because
+     * it is close (under 200 m) even when standing still.
+     */
+    private fun signalApproachEligible(id: String, d: Double, nowMs: Long): Boolean =
+        synchronized(signalApproaches) {
+            val s = signalApproaches[id]
+            if (s == null || nowMs - s.lastSeenAtMs > 60_000L) {
+                signalApproaches[id] = SignalApproach(d, d, nowMs, nowMs)
+                return@synchronized true
+            }
+            s.lastSeenAtMs = nowMs
+            if (d - s.lastM > 15.0 || s.lastM - d > 15.0) {
+                s.lastM = d
+                s.lastMoveAtMs = nowMs
+            }
+            if (d < s.closestM) s.closestM = d
+            // Hysteresis: hide once clearly receding, show again only when
+            // the rider is back near the closest point (a U-turn at the light).
+            if (d < s.closestM + 20.0) s.passed = false
+            if (d > s.closestM + 40.0) s.passed = true
+            val parked = nowMs - s.lastMoveAtMs > 180_000L && d > 200.0
+            !s.passed && !parked
+        }
+
+    /**
      * Write the countdown row. The seconds count down continuously on the
      * cluster (never a static value): at most one write per second, with the
      * blank before the text releasing the row - the dash latches the first
@@ -4354,19 +4408,19 @@ class ClusterService : Service() {
     }
 
     /**
-     * No-navigation countdown card, as a dedicated job - the message
-     * mirror's own pattern: a static 0x53 header (the junction name) and
-     * the 0x4C body (the countdown) repeated every 500 ms for the whole
-     * approach. The 500 ms cadence is what every steady dash card on this
-     * bike uses (messages, READY TO GO, call cards): slower repeats let
-     * the dash card expire between frames, so it visibly flashed open and
-     * shut on every nav-bridge tick (rider-verified 2026-12-14). Repeated
-     * identical header frames are ignored by the dash; the body text
-     * updates in place as the seconds count down. The job ends itself
-     * when the approach ends (junction passed, navigation starts, or a
-     * call/message or the speed-alert burst takes the dash) and blanks
-     * the body twice on the way out, exactly like the message mirror -
-     * unless a phone card or the alert burst owns the rows by then.
+     * No-navigation countdown card, as a dedicated job following the
+     * message mirror exactly: the 0x53 header (the junction name) is sent a
+     * few times when the card opens, then only the 0x4C body (the countdown)
+     * is repeated every 500 ms for the whole approach. The 500 ms cadence is
+     * what every steady dash card on this bike uses (messages, call cards):
+     * slower repeats let the dash card expire between frames. Repeating the
+     * 0x53 header re-opened the envelope card on every tick - rider-verified
+     * 2026-12-15: it popped continuously and the countdown never showed - so
+     * the header is opened once per junction. The job ends itself when the
+     * approach ends (junction passed, navigation starts, or a call/message
+     * or the speed-alert burst takes the dash) and blanks the body twice on
+     * the way out, exactly like the message mirror - unless a phone card or
+     * the alert burst owns the rows by then.
      */
     private fun startSignalCardJob(first: SignalDisplay) {
         if (signalCardJob?.isActive == true) return
@@ -4377,7 +4431,19 @@ class ClusterService : Service() {
             val me = coroutineContext[Job]
             var junctionId = first.junctionId
             var junctionName = first.junctionName
+            // The 0x53 envelope header is opened once (sent a few times, the
+            // message mirror's pattern) and NOT repeated every tick: each
+            // repeat re-opens the card, so it popped on the dash and wiped
+            // the countdown body underneath. Only the body row (0x4C) is
+            // repeated to keep the card alive and update the seconds.
+            suspend fun openHeader(name: String) {
+                repeat(3) {
+                    write(buildMessageFrame(name.take(17)))
+                    delay(120L)
+                }
+            }
             try {
+                openHeader(junctionName)
                 while (isActive && phoneEventJob?.isActive != true && !speedAlertBurst) {
                     val fresh = signalLineText(System.currentTimeMillis())
                     if (fresh == null) break
@@ -4387,8 +4453,8 @@ class ClusterService : Service() {
                         signalCardJunctionId = junctionId
                         FrameLog.note(
                             "SIGNAL CARD open ${fresh.junctionName} ${fresh.text}")
+                        openHeader(junctionName)
                     }
-                    write(buildMessageFrame(junctionName.take(17)))
                     write(buildMessageRow(fresh.text.take(17)))
                     delay(500L)
                 }
