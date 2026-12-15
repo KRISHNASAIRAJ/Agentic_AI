@@ -592,7 +592,12 @@ private fun ClusterCard(
     val scanning by ClusterRepository.scanning.collectAsState()
     // Once the link is up the sheet has done its job; back also dismisses it.
     LaunchedEffect(link.connected) {
-        if (link.connected) showSheet = false
+        if (link.connected) {
+            showSheet = false
+            // Clear the tapped "Connecting to..." result or it sticks on
+            // the card forever after a successful link-up.
+            connectResult = ""
+        }
     }
     androidx.activity.compose.BackHandler(enabled = showSheet) { showSheet = false }
     val visibleDevices = if (bluetoothOn) devices else emptyList()

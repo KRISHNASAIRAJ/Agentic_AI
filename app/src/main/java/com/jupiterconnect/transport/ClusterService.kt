@@ -4438,7 +4438,11 @@ class ClusterService : Service() {
      * message mirror exactly: the 0x53 header (the junction name) is sent a
      * few times when the card opens, then only the 0x4C body (the countdown)
      * is repeated every 500 ms for the whole approach. The 500 ms cadence is
-     * what every steady dash card on this bike uses (messages, call cards):
+     * what every steady dash card on this bike uses (messages, call cards);
+     * if the GATT stack starts rejecting writes (queue congestion from the
+     * sustained cadence), the repeat backs off exponentially to 2 s until
+     * writes succeed again, so keepalive writes are never starved into a
+     * TX-dead forced-redial flap loop:
      * slower repeats let the dash card expire between frames. Repeating the
      * 0x53 header re-opened the envelope card on every tick - rider-verified
      * 2026-12-15: it popped continuously and the countdown never showed - so
@@ -4470,6 +4474,7 @@ class ClusterService : Service() {
             }
             try {
                 openHeader(junctionName)
+                var repeatMs = 500L
                 while (isActive && phoneEventJob?.isActive != true && !speedAlertBurst) {
                     val fresh = signalLineText(System.currentTimeMillis())
                     if (fresh == null) break
@@ -4481,8 +4486,11 @@ class ClusterService : Service() {
                             "SIGNAL CARD open ${fresh.junctionName} ${fresh.text}")
                         openHeader(junctionName)
                     }
-                    write(buildMessageRow(fresh.text.take(17)))
-                    delay(500L)
+                    val sent = write(buildMessageRow(fresh.text.take(17)))
+                    // Congestion backoff (see the function doc): halve the
+                    // sustained repeat rate while writes are rejected.
+                    repeatMs = if (sent) 500L else (repeatMs * 2).coerceAtMost(2_000L)
+                    delay(repeatMs)
                 }
             } finally {
                 withContext(NonCancellable) {
