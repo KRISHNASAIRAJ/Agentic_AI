@@ -31,12 +31,13 @@ data class Ride(
     /** Maps' ETA at ride start, kept for the personal arrival-time correction. */
     val mapsEtaMinutes: Int = -1,
     /**
-     * This ride's own mileage (km/L): distance covered divided by fuel used,
-     * integrated from the cluster's instant-economy byte during the ride.
-     * Falls back to the cluster's reported average economy when no usable
-     * instant data was seen. 0 for rides recorded before this field existed
-     * or restored from the cloud (no cloud column yet); the UI hides the
-     * mileage figure in that case rather than showing a misleading 0.
+     * This ride's mileage (km/L) exactly as the cluster displayed it: the
+     * latest 0x19 trip-average value seen during the ride (see
+     * [com.jupiterconnect.protocol.Telemetry.tripMileageKmpl]). Trip Info
+     * must match the dash, so the cluster figure wins; the integrated
+     * instant-economy estimate is only a fallback for rides where the
+     * cluster never reported a non-zero average. UI hides the figure at 0
+     * rather than showing a misleading value.
      */
     val tripMileageKmpl: Int = 0,
     /**
@@ -464,10 +465,11 @@ object RideStore {
     /** Latest cluster trip mileage (km/L) seen this ride; saved onto the Ride. */
     private var rideTripMileageKmpl = 0
     /**
-     * Fuel-use integration for this ride's true trip mileage: litres burned
-     * (distance / instant economy, summed per frame) and the distance those
-     * litres cover. The cluster's byte-8 average is a long-run average, so
-     * per-ride mileage is computed from the instant byte instead.
+     * Fuel-use integration kept as a fallback trip-mileage estimate: litres
+     * burned (distance / instant economy, summed per frame) and the
+     * distance those litres cover. Used only when the cluster never
+     * reported a non-zero trip average during the ride, so Trip Info
+     * normally shows the cluster's own figure.
      */
     private var rideFuelLitres = 0.0
     private var rideFuelDistanceKm = 0.0
@@ -1007,13 +1009,16 @@ object RideStore {
             speedSamples = rideSpeeds.toList(),
             throttleSamples = rideThrottles.toList(),
             mapsEtaMinutes = rideMapsEtaMinutes,
-            // Per-ride mileage from integrated fuel use; the cluster's byte-8
-            // average (a long-run figure) is only the fallback when instant
-            // economy was unusable for most of the ride.
-            tripMileageKmpl = if (rideFuelLitres > 0 && rideFuelDistanceKm >= distance * 0.5) {
+            // Trip mileage exactly as the cluster displayed it: the latest
+            // 0x19 trip-average value seen this ride. The integrated
+            // instant-economy estimate is only a fallback for rides where
+            // the cluster never reported a non-zero average.
+            tripMileageKmpl = if (rideTripMileageKmpl > 0) {
+                rideTripMileageKmpl
+            } else if (rideFuelLitres > 0 && rideFuelDistanceKm >= distance * 0.5) {
                 kotlin.math.round(rideFuelDistanceKm / rideFuelLitres).toInt()
             } else {
-                rideTripMileageKmpl
+                0
             },
             overspeedMs = rideOverspeedMs,
             overspeedMaxKmh = rideOverspeedMaxKmh,
