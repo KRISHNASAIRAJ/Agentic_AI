@@ -921,6 +921,13 @@ class ClusterService : Service() {
     // separate thread so a burst of fixes cannot delay them.
     private var gpsThread: HandlerThread? = null
     private val batteryHistory = ArrayDeque<Double>()
+    // Fault-card edge/timer state (see checkFaultCards).
+    private var prevMilOn = false
+    private var prevFuelSensorFault = false
+    private var chargingSinceMs = 0L
+    private var chargingCardShown = false
+    private var indicatorSinceMs = 0L
+    private var indicatorCardShown = false
     private var lastAnomalyKey = ""
     @SuppressLint("MissingPermission") private var scanCallback: ScanCallback? = null
 
@@ -1955,7 +1962,12 @@ class ClusterService : Service() {
         }
         val notes = mutableListOf<String>()
         val v = t.batteryVoltage
-        if (v > 0 && v < 12.2) notes += "Battery low: %.1f V".format(v)
+        // Revving but still sagging: the charging system is not keeping up.
+        if (v > 0 && v < 12.9 && t.rpm >= 2500) {
+            notes += "Charging low: %.1f V while running".format(v)
+        } else if (v > 0 && v < 12.2) {
+            notes += "Battery low: %.1f V".format(v)
+        }
         if (batteryHistory.size >= 10 && v > 0) {
             val avg = batteryHistory.average()
             if (v < avg - 0.4) notes += "Battery dropping: %.1f V vs %.1f V trend".format(v, avg)
@@ -2065,6 +2077,11 @@ class ClusterService : Service() {
             lastSeenOdoKm = t.odometerKm
             scheduleOdometerBackup()
         }
+        // Capture the eco flash before the ride is finalised/discarded
+        // below clears the live accumulators it is computed from.
+        val ecoFlash = if (!t.ignitionOn && RideStore.activeRideStartMs() != 0L) {
+            RideStore.ecoFlashText()
+        } else null
         if (!t.ignitionOn && RideStore.activeRideStartMs() != 0L) {
             // Do not wait for a separate BLE disconnect. Fold this ignition-off
             // frame into the ride, persist the complete snapshot, then upload.
@@ -2075,6 +2092,14 @@ class ClusterService : Service() {
             RideStore.onDisconnected()
             RideStore.discardResumableRide()
             scope.launch { uploadPendingRides() }
+            if (ecoFlash != null && phoneEventJob?.isActive != true &&
+                signalCardJob?.isActive != true && !speedAlertBurst
+            ) {
+                sendPhoneEvent(
+                    isCall = false, text = ecoFlash, holdMs = 6_000L,
+                    senderName = "TRIP ECO",
+                )
+            }
             // The last reading of the ride must reach the cloud even if the
             // rider switches the bike off immediately afterwards.
             scheduleOdometerBackup()
@@ -2083,6 +2108,7 @@ class ClusterService : Service() {
         ClusterRepository.recordSpeed(t.speedKmh)
         ClusterRepository.recordParkingSpeed(t.speedKmh)
         checkAnomalies(t)
+        checkFaultCards(t)
         val state = coldStartTracker.update(t)
         ClusterRepository.warmup.value = state
         RideStore.warmupLastRunMs = coldStartTracker.getLastRunMs()
@@ -4814,6 +4840,117 @@ class ClusterService : Service() {
     }
 
     /**
+     * Edge-triggered fault/reminder cards on the message pair: check-engine
+     * (MIL) and fuel-sensor faults on their rising edge, sustained
+     * charging-low while revving, and an indicator left on at riding speed.
+     * Never steals the dash from a phone card, the signal card or the
+     * overspeed burst; DND is honoured inside sendPhoneEvent.
+     */
+    private fun checkFaultCards(t: Telemetry) {
+        val now = System.currentTimeMillis()
+        val clearToSend = phoneEventJob?.isActive != true &&
+            signalCardJob?.isActive != true && !speedAlertBurst
+        if (t.milOn && !prevMilOn && clearToSend) {
+            val text = if (t.milBlinkCode > 0) {
+                "CHECK ENGINE CODE ${t.milBlinkCode}"
+            } else {
+                "CHECK ENGINE"
+            }
+            sendPhoneEvent(
+                isCall = false, text = text, holdMs = 8_000L, senderName = "FAULT",
+            )
+        }
+        prevMilOn = t.milOn
+        if (t.fuelSensorFault && !prevFuelSensorFault && clearToSend) {
+            sendPhoneEvent(
+                isCall = false, text = "FUEL SENSOR FAULT", holdMs = 8_000L,
+                senderName = "FAULT",
+            )
+        }
+        prevFuelSensorFault = t.fuelSensorFault
+
+        val chargingLow = t.ignitionOn && t.rpm >= 2500 &&
+            t.batteryVoltage > 0.0 && t.batteryVoltage < 12.9
+        if (chargingLow) {
+            if (chargingSinceMs == 0L) chargingSinceMs = now
+            if (!chargingCardShown && now - chargingSinceMs >= 30_000L && clearToSend) {
+                sendPhoneEvent(
+                    isCall = false,
+                    text = "CHARGING LOW %.1fV".format(t.batteryVoltage),
+                    holdMs = 8_000L, senderName = "FAULT",
+                )
+                chargingCardShown = true
+            }
+        } else {
+            chargingSinceMs = 0L
+            chargingCardShown = false
+        }
+
+        if (t.turnIndicator != 0 && t.speedKmh > 25) {
+            if (indicatorSinceMs == 0L) indicatorSinceMs = now
+            if (!indicatorCardShown && now - indicatorSinceMs >= 45_000L && clearToSend) {
+                sendPhoneEvent(
+                    isCall = false, text = "INDICATOR STILL ON", holdMs = 6_000L,
+                    senderName = "REMINDER",
+                )
+                indicatorCardShown = true
+            }
+        } else {
+            indicatorSinceMs = 0L
+            indicatorCardShown = false
+        }
+    }
+
+    /** Service countdown line for the DEFAULT-screen rotation, if due soon. */
+    private fun serviceTickerLine(): String? {
+        val t = ClusterRepository.telemetry.value
+        if (t.serviceDue) return "SERVICE DUE NOW"
+        val odo = if (t.odometerKm > 0) t.odometerKm
+        else CloudGarageStore.odometerKm.value
+        if (odo <= 0) return null
+        val kmLeft = nextServiceFromRecords(
+            CloudGarageStore.maintenance.value, odo).kmLeft ?: return null
+        return when {
+            kmLeft < 0 -> "SERVICE OVERDUE"
+            kmLeft < 500 -> "SERVICE IN $kmLeft KM"
+            else -> null
+        }
+    }
+
+    /** Conservative range line when the tank is nearly empty. */
+    private fun fuelTickerLine(): String? {
+        val t = ClusterRepository.telemetry.value
+        if (!t.connected || t.fuelBars !in 1..2) return null
+        val recent = RideStore.rides.value
+            .filter { it.tripMileageKmpl > 0 }
+            .take(5)
+            .map { it.tripMileageKmpl }
+        val range = RideAnalytics.trustedRangeKm(
+            t.fuelBars, recent, t.averageFuelEconomy)
+        return if (range > 0) "FUEL ~$range KM LEFT" else null
+    }
+
+    /** Meridian bill due today/tomorrow (or overdue unpaid) as a dash line. */
+    private suspend fun fetchBillDueLine(): String? {
+        val token = SupabaseClient.currentToken() ?: return null
+        val rows = SupabaseClient.getTable(
+            "fixed_expenses",
+            "select=name,due_date,last_paid_month&order=due_date.asc&limit=20",
+            token,
+        ) ?: return null
+        val parsed = (0 until rows.length()).mapNotNull { i ->
+            val o = rows.optJSONObject(i) ?: return@mapNotNull null
+            Triple(
+                o.optString("name"),
+                o.optString("due_date"),
+                o.optString("last_paid_month"),
+            )
+        }
+        val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"))
+        return TrafficClient.billDueLine(parsed, today)
+    }
+
+    /**
      * Traffic screens need BOTH a screen-select frame (5B 4C 00 <id> ...) and the
      * matching data frame. Weather (5 min) and cricket (6 min) own their own
      * beats; only market and headlines rotate. Navigation owns the dash while
@@ -4827,6 +4964,8 @@ class ClusterService : Service() {
             var news: TrafficClient.News? = null
             var lastFetch = 0L
             var index = 0
+            var billLine: String? = null
+            var infoTextIndex = 0
             // A due screen waits for a free row instead of losing its slot.
             var lastWeatherShownAt = 0L
             var lastCricketShownAt = 0L
@@ -4863,6 +5002,7 @@ class ClusterService : Service() {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         market = runCatching { TrafficClient.market() }.getOrNull()
                         news = runCatching { TrafficClient.news() }.getOrNull()
+                        billLine = runCatching { fetchBillDueLine() }.getOrNull()
                     }
                     lastFetch = now
                     ClusterRepository.trafficStatus.value = when {
@@ -4961,7 +5101,10 @@ class ClusterService : Service() {
                     if (!notificationsOff && ClusterRepository.sportsNotifications.value &&
                         market != null
                     ) add(TrafficScreen.MARKET)
-                    if (!notificationsOff && news != null) add(TrafficScreen.DEFAULT)
+                    if (!notificationsOff && (news != null || billLine != null ||
+                            serviceTickerLine() != null || fuelTickerLine() != null ||
+                            (w?.aqi ?: 0) > 150)
+                    ) add(TrafficScreen.DEFAULT)
                 }
                 if (screens.isEmpty()) {
                     restoreDefaultScreen()
@@ -4982,7 +5125,21 @@ class ClusterService : Service() {
                         write(buildNavText(
                             "S %d %+.1f".format(it.sensex.toInt(), it.sensexPct), 0x63))
                     }
-                    TrafficScreen.DEFAULT -> news?.let { write(buildNewsFrame(it.headline)) }
+                    TrafficScreen.DEFAULT -> {
+                        // Priority lines first, news last: service countdown,
+                        // bill due, trusted fuel range, poor-AQI warning.
+                        val texts = buildList {
+                            serviceTickerLine()?.let { add(it) }
+                            billLine?.let { add(it) }
+                            fuelTickerLine()?.let { add(it) }
+                            w?.takeIf { it.aqi > 150 }?.let { add("AQI ${it.aqi} POOR AIR") }
+                            news?.headline?.let { add(it) }
+                        }
+                        if (texts.isNotEmpty()) {
+                            write(buildNewsFrame(texts[infoTextIndex % texts.size]))
+                            infoTextIndex++
+                        }
+                    }
                 }
                 index++
                 delay(8000L)
