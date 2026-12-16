@@ -2212,15 +2212,20 @@ class ClusterService : Service() {
                     val until = System.currentTimeMillis() + 10_000L
                     var written = false
                     try {
+                        // Same pattern the message/signal cards use: open the
+                        // 0x53 card ONCE (the genuine TVS message ID), then
+                        // repeat only the 0x4C body. Repeating 0x53 re-opens
+                        // the card and flickers its icon cell every tick. The
+                        // 0x4F direction row is untouched.
+                        repeat(3) {
+                            write(buildMessageFrame("READY TO GO"))
+                            delay(120L)
+                        }
                         while (isActive && System.currentTimeMillis() < until &&
                             connectionEstablished && phoneEventJob?.isActive != true &&
                             !signalCardShown && warmupReadyNow()
                         ) {
-                            // Same pair the message card uses: 0x4C is Jupiter's
-                            // text row, 0x53 the genuine TVS message ID that opens
-                            // the dash card. The 0x4F direction row is untouched.
                             write(buildMessageRow("READY TO GO"))
-                            write(buildMessageFrame("READY TO GO"))
                             if (!written) {
                                 written = true
                                 // Burn the daily guard only after a frame reached
@@ -2237,9 +2242,13 @@ class ClusterService : Service() {
                         withContext(NonCancellable) {
                             if (connectionEstablished && phoneEventJob?.isActive != true &&
                                 !signalCardShown) {
+                                // Blank only the 0x4C body (twice, message-card
+                                // style): an empty 0x53 frame reopens a blank
+                                // envelope card on the dash.
                                 runCatching {
                                     write(buildMessageRow(""))
-                                    write(buildMessageFrame(""))
+                                    delay(150L)
+                                    write(buildMessageRow(""))
                                 }
                             }
                         }
@@ -2456,8 +2465,9 @@ class ClusterService : Service() {
      * Mirror a call or message to the cluster without touching the navigation
      * row. Jupiter's own branch in TVS Connect 8.14.3 sends a single 20-byte
      * 0x43 frame; the legacy 1/3/2 sequence is available via a debug flag.
-     * Messages page the body over the Jupiter 0x4C text row AND the 0x53
-     * message-card line together - the pair this dash renders.
+     * Messages open the 0x53 card once with a header, then page the body on
+     * the Jupiter 0x4C text row only (repeated 0x53 frames flicker the card's
+     * icon cell - see the message branch below).
      */
     fun sendPhoneEvent(
         isCall: Boolean,
@@ -2514,16 +2524,22 @@ class ClusterService : Service() {
                         delay(500L)
                     }
                 } else {
-                    // The dash renders message text on the 0x53 line: the
-                    // earlier build wrote every page to BOTH rows and WhatsApp
-                    // messages displayed (rider-reported regression since the
-                    // name-only header change). Keep the sender name as the
-                    // card header, then page the body on 0x53 again with 0x4C
-                    // alongside it - the sender is already part of the page
-                    // text, so nothing is lost when the header scrolls off.
-                    if (senderName.isNotBlank()) {
+                    // The signal-card pattern (rider-verified 2026-12-15): open
+                    // the card ONCE with a 0x53 header, then page the body on
+                    // the 0x4C row only. Paging the body through 0x53 every tick
+                    // re-renders the card's icon cell on every page change
+                    // (blank envelope / smile glyph flicker - rider report), so
+                    // 0x53 is never repeated here. The header must always open:
+                    // 0x4C alone does not render, which is what made messages
+                    // vanish 2026-12-07..15 whenever no sender header was sent.
+                    // Header text is the cleaned sender name, or the first page
+                    // when the sender is blank/emoji-only (the sender is already
+                    // part of the page text, so nothing is lost either way).
+                    val header = com.jupiterconnect.nav.PhoneEventFormat
+                        .message("", senderName).ifBlank { pages.firstOrNull().orEmpty() }
+                    if (header.isNotBlank()) {
                         repeat(3) {
-                            write(buildMessageFrame(senderName.take(17)))
+                            write(buildMessageFrame(header.take(17)))
                             delay(120L)
                         }
                     }
@@ -2532,7 +2548,6 @@ class ClusterService : Service() {
                         val slot = (elapsed * pages.size / messageHoldMs).toInt().coerceIn(0, pages.lastIndex)
                         val page = pages[slot]
                         write(buildMessageRow(page))
-                        write(buildMessageFrame(page))
                         delay(500L)
                     }
                 }
