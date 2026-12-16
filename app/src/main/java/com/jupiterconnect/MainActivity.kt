@@ -100,6 +100,7 @@ import com.jupiterconnect.ui.WeeklyStatsScreen
 import com.jupiterconnect.ui.PermissionStatus
 import com.jupiterconnect.ui.RideScreenV2
 import com.jupiterconnect.ui.RidesScreenV2
+import com.jupiterconnect.ui.rememberReducedMotion
 
 import com.jupiterconnect.ui.PremiumDevicesScreen
 import com.jupiterconnect.ui.PremiumFindScreen
@@ -463,6 +464,7 @@ fun JupiterApp() {
         }
     }
 
+    val reducedMotion = rememberReducedMotion()
     Box(Modifier.fillMaxSize()) {
         // Screen transitions: overlays rise over the tabs; tab switches
         // crossfade (the nav pill lives inside each screen's shell, so a
@@ -478,10 +480,14 @@ fun JupiterApp() {
         AnimatedContent(
             targetState = overlayKey,
             transitionSpec = {
-                (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
-                    slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 8 }) togetherWith
-                    (fadeOut(tween(220, easing = FastOutSlowInEasing)) +
-                        slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it / 8 })
+                if (reducedMotion) {
+                    fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                } else {
+                    (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 8 }) togetherWith
+                        (fadeOut(tween(220, easing = FastOutSlowInEasing)) +
+                            slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it / 8 })
+                }
             },
             label = "overlaySwitch",
         ) { overlay ->
@@ -507,18 +513,22 @@ fun JupiterApp() {
                 else -> AnimatedContent(
                     targetState = selected,
                     transitionSpec = {
-                        // Directional: the new tab enters from the side it
-                        // lives on, so a switch reads as movement, not a
-                        // blink. Kept short (240-280 ms) to stay snappy.
-                        val dir = if (targetState > initialState) 1 else -1
-                        (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
-                            slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) {
-                                dir * it / 8
-                            }) togetherWith
-                            (fadeOut(tween(180, easing = FastOutSlowInEasing)) +
-                                slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) {
-                                    -dir * it / 10
-                                })
+                        if (reducedMotion) {
+                            fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                        } else {
+                            // Directional: the new tab enters from the side it
+                            // lives on, so a switch reads as movement, not a
+                            // blink. Kept short (240-280 ms) to stay snappy.
+                            val dir = if (targetState > initialState) 1 else -1
+                            (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                                slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) {
+                                    dir * it / 8
+                                }) togetherWith
+                                (fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                                    slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) {
+                                        -dir * it / 10
+                                    })
+                        }
                     },
                     label = "tabSwitch",
                 ) { tab ->
@@ -608,9 +618,11 @@ fun JupiterApp() {
     // Sign-out brings back the same simple sign-in screen used at startup.
     AnimatedVisibility(
         visible = showLoginDialog,
-        enter = fadeIn(tween(240, easing = FastOutSlowInEasing)) +
-            scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.96f),
-        exit = fadeOut(tween(180)) + scaleOut(tween(200), targetScale = 0.98f),
+        enter = if (reducedMotion) fadeIn(tween(150))
+            else fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.96f),
+        exit = if (reducedMotion) fadeOut(tween(120))
+            else fadeOut(tween(180)) + scaleOut(tween(200), targetScale = 0.98f),
     ) {
         com.jupiterconnect.ui.LoginScreen(
             onSuccess = {

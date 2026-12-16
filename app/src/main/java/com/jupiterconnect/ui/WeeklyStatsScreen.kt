@@ -248,7 +248,7 @@ private fun WeekDetailDayColumn(
                     fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Normal)
             }
             if (comparing && (lastKm ?: 0f) > 0f) {
-                Text("%.1f".format(lastKm), fontSize = 10.sp, maxLines = 1,
+                Text("%.1f".format(lastKm), fontSize = 11.sp, maxLines = 1,
                     color = JupiterColors.OnSurfaceVariant)
             }
         }

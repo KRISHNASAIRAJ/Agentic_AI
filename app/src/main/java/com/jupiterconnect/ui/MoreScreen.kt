@@ -282,17 +282,24 @@ private fun MoreSubScreen(
             Modifier.fillMaxWidth().padding(bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // 48dp touch target around the 36dp visual circle.
             Box(
                 Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(MoreBg)
-                    .border(0.5.dp, MoreBorder, CircleShape)
+                    .size(48.dp)
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back",
-                    Modifier.size(18.dp), JupiterColors.OnSurface)
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(MoreBg)
+                        .border(0.5.dp, MoreBorder, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back",
+                        Modifier.size(18.dp), JupiterColors.OnSurface)
+                }
             }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(kicker, fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey,
@@ -301,7 +308,7 @@ private fun MoreSubScreen(
                 Text(title, fontSize = 22.sp, fontWeight = FontWeight.Medium,
                     color = Color.White, maxLines = 1)
             }
-            Spacer(Modifier.size(36.dp))
+            Spacer(Modifier.size(48.dp))
         }
         content()
     }
@@ -322,27 +329,35 @@ private fun MoreSwitch(
         animationSpec = tween(200, easing = FastOutSlowInEasing),
         label = "moreSwitch",
     )
+    // 48dp tall touch area; the visible track stays 44x26, centred in it.
     Box(
         Modifier
-            .width(44.dp)
-            .height(26.dp)
-            .clip(RoundedCornerShape(50.dp))
-            .background(if (checked) MoreRed else MoreBorder)
-            .alpha(if (enabled) 1f else 0.38f)
+            .width(52.dp)
+            .height(48.dp)
             .clickable(role = Role.Switch, enabled = enabled) { onChange(!checked) }
             .semantics {
                 role = Role.Switch
                 stateDescription = if (checked) "On" else "Off"
             },
+        contentAlignment = Alignment.Center,
     ) {
         Box(
             Modifier
-                .offset { IntOffset(thumbX.dp.roundToPx(), 0) }
-                .size(20.dp)
-                .align(Alignment.CenterStart)
-                .clip(CircleShape)
-                .background(Color.White),
-        )
+                .width(44.dp)
+                .height(26.dp)
+                .clip(RoundedCornerShape(50.dp))
+                .background(if (checked) MoreRed else MoreBorder)
+                .alpha(if (enabled) 1f else 0.38f),
+        ) {
+            Box(
+                Modifier
+                    .offset { IntOffset(thumbX.dp.roundToPx(), 0) }
+                    .size(20.dp)
+                    .align(Alignment.CenterStart)
+                    .clip(CircleShape)
+                    .background(Color.White),
+            )
+        }
     }
 }
 
@@ -360,7 +375,7 @@ private fun requestIgnoreBatteryOptimizations(context: Context) {
     }
 }
 
-/** 42dp pill button: filled red, or red outline with red text. */
+/** 48dp pill button: filled red, or red outline with red text. */
 @Composable
 private fun MorePillButton(
     label: String,
@@ -372,7 +387,7 @@ private fun MorePillButton(
     val fg = if (filled) Color.White else MoreRed
     Row(
         modifier
-            .height(42.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(50.dp))
             .background(if (filled) MoreRed else Color.Transparent)
             .then(if (!filled) Modifier.border(1.dp, MoreRed, RoundedCornerShape(50.dp)) else Modifier)
@@ -398,7 +413,7 @@ private fun SegmentChip(
 ) {
     Box(
         modifier
-            .height(40.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(50.dp))
             .background(if (selected) MoreRedTint else MoreChipBg)
             .border(1.dp, if (selected) MoreRed else MoreBorder, RoundedCornerShape(50.dp))
@@ -1003,7 +1018,7 @@ private fun LogoutButton(onSignOut: () -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(46.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(50.dp))
             .border(1.dp, MoreRed, RoundedCornerShape(50.dp))
             .clickable { showDialog = true },
@@ -1746,7 +1761,8 @@ private fun CloudSyncSubScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(
-                        Modifier.clickable { expanded = !expanded },
+                        Modifier.heightIn(min = 48.dp)
+                            .clickable { expanded = !expanded },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Details", fontSize = 13.sp, color = MoreRed)

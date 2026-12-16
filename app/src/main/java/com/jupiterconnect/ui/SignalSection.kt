@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
@@ -220,7 +221,7 @@ internal fun SignalRing(prediction: PhasePrediction, model: PhaseModel, sizeDp: 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text("${prediction.secondsLeft}", fontSize = 26.sp, fontWeight = FontWeight.SemiBold,
                 color = JupiterColors.OnSurface)
-            Text("sec", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
+            Text("sec", fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
         }
     }
 }
@@ -265,11 +266,11 @@ private fun SideChips(counts: List<Int>, selected: Side?, missingSide: Side?,
                     // Two reserved label lines keep every chip the same
                     // height, so the counts share one baseline even when a
                     // place name wraps ("Medicover Hosp.").
-                    Text(shortPlaceLabel(junctionId, side) ?: "", fontSize = 9.sp,
+                    Text(shortPlaceLabel(junctionId, side) ?: "", fontSize = 11.sp,
                         minLines = 2, maxLines = 2,
                         color = if (selectedNow) JupiterColors.Accent
                         else JupiterColors.OnSurfaceVariant)
-                    Text("${counts.getOrElse(side.ordinal) { 0 }}", fontSize = 10.sp,
+                    Text("${counts.getOrElse(side.ordinal) { 0 }}", fontSize = 11.sp,
                         color = JupiterColors.OnSurfaceVariant)
                 }
             }
@@ -853,7 +854,8 @@ internal fun SignalListContent(
                 Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
                 Spacer(Modifier.height(8.dp))
             }
-            Row(Modifier.fillMaxWidth().clickable { onOpen(j) },
+            Row(Modifier.fillMaxWidth().heightIn(min = JupiterMetrics.MinTouch)
+                .clickable { onOpen(j) },
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(j.name, fontSize = 15.sp, color = JupiterColors.OnSurface)

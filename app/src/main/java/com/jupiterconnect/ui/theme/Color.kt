@@ -6,14 +6,19 @@ import androidx.compose.ui.unit.dp
 /**
  * One radius and spacing scale for the whole app. Every card uses [Card],
  * every button [Button], every chip [Chip] — no one-off shapes.
+ * Spacing steps and radii follow the 4/8/12/16/20/24/32 scale and the
+ * 10/14/22 radii (skill suggestion); [MinTouch] is Apple's 44pt hit target
+ * translated to Android's 48dp minimum interactive size.
  */
 object JupiterMetrics {
-    val Card = 20.dp
+    val Card = 22.dp
     val Button = 14.dp
-    val Chip = 8.dp
+    val Chip = 10.dp
     val Screen = 16.dp
-    val Gap = 10.dp
+    val Gap = 12.dp
     val Inset = 16.dp
+    /** Minimum touch target on every tappable control. */
+    val MinTouch = 48.dp
 }
 
 /**

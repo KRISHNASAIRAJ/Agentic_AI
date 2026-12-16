@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -434,7 +435,7 @@ private fun RouteCard(instruction: NavInstruction?) {
     }
 }
 
-/** 42dp pill that launches a navigation app (filled red, or red outline). */
+/** 48dp pill that launches a navigation app (filled red, or red outline). */
 @Composable
 private fun NavAppButton(
     label: String,
@@ -446,7 +447,7 @@ private fun NavAppButton(
     val fg = if (filled) Color.White else RideRed
     Row(
         modifier
-            .height(42.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(50.dp))
             .background(if (filled) RideRed else Color.Transparent)
             .then(if (!filled) Modifier.border(1.dp, RideRed, RoundedCornerShape(50.dp)) else Modifier)

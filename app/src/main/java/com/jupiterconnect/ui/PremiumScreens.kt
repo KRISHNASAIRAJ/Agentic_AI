@@ -1155,7 +1155,7 @@ fun PremiumSettingsScreen(
                         "No frames captured yet. Connect to the cluster to start logging."
                     else entries.takeLast(12).joinToString("\n") { it.line },
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth(),
                 )

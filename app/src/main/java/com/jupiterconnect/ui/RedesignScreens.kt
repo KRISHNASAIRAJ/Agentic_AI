@@ -28,7 +28,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -120,6 +122,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -187,16 +194,17 @@ fun JupiterShell(
                     Spacer(Modifier.height(2.dp))
                     Text(title, fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
                         color = JupiterColors.OnSurface, textAlign = TextAlign.Center,
-                        maxLines = 1)
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 Spacer(Modifier.size(48.dp))
             }
             Column(Modifier.padding(horizontal = JupiterMetrics.Screen), content = content)
-            Spacer(Modifier.height(108.dp))
+            Spacer(Modifier.height(120.dp))
         }
         Row(
             Modifier.align(Alignment.BottomCenter)
                 .padding(horizontal = JupiterMetrics.Screen, vertical = 12.dp)
+                .windowInsetsPadding(WindowInsets.navigationBars)
                 .fillMaxWidth().height(62.dp)
                 .clip(RoundedCornerShape(22.dp)).background(JupiterColors.NavPill)
                 .border(1.dp, JupiterColors.Outline, RoundedCornerShape(22.dp)),
@@ -209,11 +217,15 @@ fun JupiterShell(
                     Modifier.weight(1f).fillMaxHeight().padding(vertical = 5.dp)
                         .clip(RoundedCornerShape(JupiterMetrics.Button))
                         .background(if (selected) JupiterColors.ActiveTab else Color.Transparent)
+                        .semantics(mergeDescendants = true) {
+                            this.selected = selected
+                            role = Role.Tab
+                        }
                         .pressClickable { onTab(i) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Icon(TAB_ICONS[i], label,
+                    Icon(TAB_ICONS[i], null,
                         modifier = Modifier.size(20.dp),
                         tint = if (selected) JupiterColors.Accent else JupiterColors.OnSurfaceVariant)
                     Spacer(Modifier.height(3.dp))
@@ -244,7 +256,7 @@ internal fun Label(text: String) = Text(
 /** Compact label for the three-across telemetry tiles. */
 @Composable
 private fun TileLabel(text: String) = Text(
-    text.uppercase(), fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+    text.uppercase(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
     color = JupiterColors.OnSurfaceVariant, letterSpacing = 0.4.sp,
     maxLines = 1, softWrap = false,
 )
@@ -496,24 +508,32 @@ private fun ColdStartCardV2() {
                         )
                     }
                     Spacer(Modifier.weight(1f))
+                    // 48dp touch target around the 28dp visual circle.
                     Box(
-                        Modifier.size(28.dp).clip(CircleShape)
-                            .background(JupiterColors.RedTint)
+                        Modifier.size(JupiterMetrics.MinTouch)
                             .clickable { expanded = !expanded },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            Icons.Rounded.ChevronRight,
-                            contentDescription = if (expanded) "Collapse" else "Details",
-                            tint = JupiterColors.Accent,
-                            modifier = Modifier.size(18.dp).rotate(chevronTurn),
-                        )
+                        Box(
+                            Modifier.size(28.dp).clip(CircleShape)
+                                .background(JupiterColors.RedTint),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.ChevronRight,
+                                contentDescription = if (expanded) "Collapse" else "Details",
+                                tint = JupiterColors.Accent,
+                                modifier = Modifier.size(18.dp).rotate(chevronTurn),
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 // Progress pill in its track; at READY it becomes the bar.
+                // Min-height (not fixed) so the label can grow with larger
+                // system text sizes instead of clipping.
                 Box(
-                    Modifier.fillMaxWidth().height(22.dp)
+                    Modifier.fillMaxWidth().heightIn(min = 24.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(JupiterColors.High),
                     contentAlignment = Alignment.Center,
@@ -625,7 +645,7 @@ private fun BigValue(value: String, unit: String, size: Int = 40) {
 
 @Composable
 internal fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) = Button(
-    onClick = onClick, modifier = modifier.height(48.dp),
+    onClick = onClick, modifier = modifier.heightIn(min = JupiterMetrics.MinTouch),
     shape = RoundedCornerShape(JupiterMetrics.Button),
     colors = ButtonDefaults.buttonColors(
         containerColor = JupiterColors.Red, contentColor = Color.White),
@@ -633,7 +653,7 @@ internal fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier
 
 @Composable
 internal fun SecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) = OutlinedButton(
-    onClick = onClick, modifier = modifier.height(48.dp),
+    onClick = onClick, modifier = modifier.heightIn(min = JupiterMetrics.MinTouch),
     shape = RoundedCornerShape(JupiterMetrics.Button),
     border = BorderStroke(1.dp, JupiterColors.Accent.copy(alpha = 0.55f)),
     colors = ButtonDefaults.outlinedButtonColors(contentColor = JupiterColors.Accent),
@@ -848,7 +868,7 @@ fun HomeScreenV2(
             }
             Spacer(Modifier.height(12.dp))
             Box(
-                Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(50.dp))
+                Modifier.fillMaxWidth().heightIn(min = JupiterMetrics.MinTouch).clip(RoundedCornerShape(50.dp))
                     .background(JupiterColors.Accent)
                     .clickable { onFindCluster() },
                 contentAlignment = Alignment.Center,
@@ -1139,7 +1159,7 @@ fun RidesScreenV2(
                         }) {
                         Box(Modifier.fillMaxWidth().height(18.dp),
                             contentAlignment = Alignment.BottomCenter) {
-                            if (isSelected) Text("%.0f km".format(km), fontSize = 10.sp,
+                            if (isSelected) Text("%.0f km".format(km), fontSize = 11.sp,
                                 color = JupiterColors.Accent, maxLines = 1, softWrap = false)
                         }
                         // Bottom-centred inside a full-height slot: the bar
@@ -1155,7 +1175,7 @@ fun RidesScreenV2(
                         Spacer(Modifier.height(4.dp))
                         Box(Modifier.fillMaxWidth().height(14.dp),
                             contentAlignment = Alignment.TopCenter) {
-                            Text(label, fontSize = 9.sp,
+                            Text(label, fontSize = 11.sp,
                                 color = if (isSelected) JupiterColors.Accent
                                 else JupiterColors.OnSurfaceVariant,
                                 maxLines = 1, softWrap = false)
@@ -1267,7 +1287,7 @@ private fun RideCoachBlock(coach: RideCommentaryEngine.RideCommentary) {
             Modifier.fillMaxWidth().clip(RoundedCornerShape(JupiterMetrics.Chip))
                 .background(JupiterColors.RedTint).padding(horizontal = 10.dp, vertical = 8.dp),
         ) {
-            Text("FOCUS", fontSize = 10.sp, color = JupiterColors.Accent, letterSpacing = 1.sp)
+            Text("FOCUS", fontSize = 11.sp, color = JupiterColors.Accent, letterSpacing = 1.sp)
             Spacer(Modifier.height(2.dp))
             Text(tip, fontSize = 12.sp, color = JupiterColors.OnSurface)
         }
@@ -1277,7 +1297,7 @@ private fun RideCoachBlock(coach: RideCommentaryEngine.RideCommentary) {
 /** Small pill for a coach score ("Eco 82"). */
 @Composable
 private fun CoachChip(text: String) {
-    Text(text, fontSize = 10.sp, color = JupiterColors.Accent,
+    Text(text, fontSize = 11.sp, color = JupiterColors.Accent,
         modifier = Modifier.clip(RoundedCornerShape(50)).background(JupiterColors.RedTint)
             .padding(horizontal = 8.dp, vertical = 3.dp))
 }
@@ -1716,7 +1736,7 @@ private fun ChoiceChip(
             contentColor = if (selected) JupiterColors.Accent else JupiterColors.OnSurface,
         ),
     ) {
-        Text(label, fontSize = 10.sp, maxLines = 1, softWrap = false)
+        Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false)
     }
 }
 
@@ -1729,14 +1749,21 @@ internal fun BrightnessSegments(level: Int) {
         Spacer(Modifier.width(6.dp))
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             (1..5).forEach { step ->
-                Box(Modifier.weight(1f).height(12.dp)
+                // 48dp touch height; the slanted bar itself stays 12dp.
+                Box(Modifier.weight(1f).height(JupiterMetrics.MinTouch)
+                    .semantics {
+                        contentDescription = "Brightness level $step of 5"
+                        selected = step == level
+                    }
                     .clickable {
                         ClusterRepository.setIllumination(step)
                         // Write only when the rider changes the slider. The
                         // cluster keeps the value, so reopening the app or
                         // reconnecting never re-applies or flickers it.
                         ClusterRepository.applyClusterSettings(writeRideMode = false)
-                    }
+                    }) {
+                  Box(Modifier.fillMaxWidth().height(12.dp)
+                    .align(Alignment.Center)
                     .drawBehind {
                         val w = size.width
                         val h = size.height
@@ -1750,6 +1777,7 @@ internal fun BrightnessSegments(level: Int) {
                         }
                         drawPath(bar, if (step <= level) JupiterColors.Red else JupiterColors.High)
                     })
+                }
             }
         }
         Spacer(Modifier.width(6.dp))

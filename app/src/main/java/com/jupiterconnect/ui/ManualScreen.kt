@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -471,7 +472,8 @@ private fun ManualSectionCard(section: ManualSection) {
             .border(0.5.dp, JupiterColors.Outline, RoundedCornerShape(18.dp)),
     ) {
         Row(
-            Modifier.fillMaxWidth().clickable { expanded = !expanded }
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .clickable { expanded = !expanded }
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

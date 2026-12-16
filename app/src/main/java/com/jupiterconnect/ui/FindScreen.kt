@@ -434,7 +434,7 @@ private fun CompassArrow(bearing: Float, heading: Float, available: Boolean) {
             )
         }
         Text(if (available) "Live compass" else "Compass unavailable",
-            fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
+            fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
     }
 }
 
