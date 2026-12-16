@@ -58,7 +58,7 @@ placeholders, if ever needed, belong in `.env.example` with dummy values.
 
 ```powershell
 $env:ANDROID_HOME='C:\Users\krish\AppData\Local\Android\Sdk'
-.\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon
+.\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --no-daemon
 ```
 
 All three must be green before an APK is copied anywhere or pushed.
