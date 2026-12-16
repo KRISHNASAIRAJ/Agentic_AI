@@ -124,6 +124,8 @@ private fun RideScreenBody(
     val odoKm = maxOf(telemetry.odometerKm, lastReading.odometerKm, cloudOdo)
     val tripKm by RideStore.liveTripKm.collectAsState()
     val topSpeed by RideStore.liveTopSpeed.collectAsState()
+    val lowFuel by RideStore.lowFuel.collectAsState()
+    val tripFKm by RideStore.tripFKm.collectAsState()
 
     // Low-fuel pulse runs only while the warning is actually showing.
     val pulseTransition = rememberInfiniteTransition(label = "lowFuelPulse")
@@ -204,6 +206,22 @@ private fun RideScreenBody(
                         warning = tempWarning, live = telemetry.connected,
                         modifier = Modifier.weight(1f),
                     )
+                }
+                if (lowFuel) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.LocalGasStation, "Reserve",
+                            Modifier.size(16.dp), RideRed,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Reserve · Trip F %.1f km".format(tripFKm),
+                            fontSize = 13.sp, fontWeight = FontWeight.Medium, color = RideRed,
+                        )
+                    }
                 }
             }
         }

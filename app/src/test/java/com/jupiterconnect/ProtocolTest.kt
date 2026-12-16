@@ -2,6 +2,7 @@ package com.jupiterconnect
 
 import com.jupiterconnect.nav.NavInstruction
 import com.jupiterconnect.nav.NavParsing
+import com.jupiterconnect.nav.RoundaboutAlternator
 import com.jupiterconnect.profile.ClusterImageTransfer
 import com.jupiterconnect.session.ColdStartTracker
 import com.jupiterconnect.session.FuelFill
@@ -91,6 +92,10 @@ class ProtocolTest {
         assertEquals("Hyderabad", ClusterPlace.label("17.43159, 78.48670", "Hyderabad"))
         // A geocoder feature name that is a Maps plus code falls back too.
         assertEquals("Hyderabad", ClusterPlace.label("Q8CJP8+X6", "Hyderabad"))
+        // Digit-heavy names (plot/house numbers) must fall back here too:
+        // buildLocationFrame blanks them, so accepting one left the
+        // weather place row empty ("sometimes no location name").
+        assertEquals("Hyderabad", ClusterPlace.label("Plot 1234 Enclave", "Hyderabad"))
         assertEquals("", ClusterPlace.label(null, null))
     }
 
@@ -377,6 +382,30 @@ class ProtocolTest {
         val plain = NavParsing.parse("At the roundabout", "", "", "")
         assertEquals(NavInstruction.ROUNDABOUT, plain.pictogram)
         assertEquals("At the roundabout", plain.maneuver)
+    }
+
+    @Test
+    fun roundabout_exit_line_alternates_with_the_word_until_crossed() {
+        val alt = RoundaboutAlternator()
+        val exit = "EXIT 2 - MG Road"
+        // Starts on the exit line, flips to the word after ~2 s, back to
+        // the exit line after another ~2 s, and keeps alternating.
+        assertEquals(exit, alt.shownLine(exit, 0L))
+        assertEquals(exit, alt.shownLine(exit, 1_500L))
+        assertEquals("ROUNDABOUT", alt.shownLine(exit, 2_000L))
+        assertEquals("ROUNDABOUT", alt.shownLine(exit, 3_500L))
+        assertEquals(exit, alt.shownLine(exit, 4_000L))
+        // Crossing the exit changes the instruction: alternation stops
+        // and the new line shows as-is.
+        assertEquals("Turn left onto Ring Rd", alt.shownLine("Turn left onto Ring Rd", 4_500L))
+        // A later roundabout starts again from its exit line.
+        assertEquals("EXIT 3", alt.shownLine("EXIT 3", 10_000L))
+        assertEquals("ROUNDABOUT", alt.shownLine("EXIT 3", 12_500L))
+        // A different exit line mid-alternation restarts on that exit.
+        assertEquals("EXIT 1", alt.shownLine("EXIT 1", 13_000L))
+        assertTrue(RoundaboutAlternator.isExitLine("EXIT 12"))
+        assertTrue(!RoundaboutAlternator.isExitLine("EXIT"))
+        assertTrue(!RoundaboutAlternator.isExitLine("Take exit 2"))
     }
 
     @Test

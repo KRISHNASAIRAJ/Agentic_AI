@@ -89,6 +89,7 @@ import com.jupiterconnect.nav.NavInstruction
 import com.jupiterconnect.profile.ClusterImageTransfer
 import com.jupiterconnect.protocol.buildKeepalive
 import com.jupiterconnect.protocol.buildLocationFrame
+import com.jupiterconnect.protocol.isCoordinateLikeText
 import com.jupiterconnect.protocol.isPlusCodeText
 import com.jupiterconnect.protocol.buildNavControl
 import com.jupiterconnect.protocol.buildScreenSwitch
@@ -2847,6 +2848,12 @@ class ClusterService : Service() {
      */
     fun showScreen(id: Int) {
         scope.launch {
+            // Resolve the weather place before switching, for the same
+            // reason as the automatic weather show: geocoding latency must
+            // not leave the dash sitting on an empty weather screen.
+            val weatherPlace = if (id == TrafficScreen.WEATHER &&
+                ClusterRepository.weather.value != null
+            ) clusterPlaceLabel() else null
             ClusterRepository.trafficScreen.value = id
             write(buildScreenSwitch(id))
             delay(300L)
@@ -2855,7 +2862,10 @@ class ClusterService : Service() {
                 TrafficScreen.WEATHER -> {
                     val w = ClusterRepository.weather.value
                     if (w != null) {
-                        write(buildLocationFrame(clusterPlaceLabel()))
+                        val place = weatherPlace
+                            ?: ClusterPlace.label(
+                                null, Cities.byName(ClusterRepository.weatherCity.value).name)
+                        write(buildLocationFrame(place))
                         write(buildWeatherFrameWithCode(w.code, w.desc, w.aqi, w.rainPct))
                         sent = true
                     }
@@ -4170,7 +4180,8 @@ class ClusterService : Service() {
      * navigation bridge: one instruction in, two cluster frames out.
      * The control frame is a liveness signal, so it is re-sent every 1.5 s
      * for as long as a route is active. The text row alternates nothing -
-     * the cluster renders distance itself from the control frame.
+     * the cluster renders distance itself from the control frame - except
+     * roundabout exits, whose text toggles EXIT line <-> ROUNDABOUT.
      */
     private fun startNavigationBridge() {
         if (navJob?.isActive == true) return
@@ -4178,6 +4189,7 @@ class ClusterService : Service() {
             var scrollOffset = 0
             var lastLine = ""
             var lastReply: String? = null
+            val roundaboutAlt = com.jupiterconnect.nav.RoundaboutAlternator()
             while (isActive) {
                 // Personal correction from real rides; neutral until 5 rides
                 // carry a Maps ETA, and always bounded.
@@ -4230,6 +4242,13 @@ class ClusterService : Service() {
                             RideAnalytics.adjustedEta(step.etaMinutes, etaFactor)
                         else step.etaMinutes
                         val line = step.displayLine
+                        // Roundabout exits alternate EXIT line <-> ROUNDABOUT
+                        // every ~2 s until the rider crosses the exit (the
+                        // instruction changes and resets the alternator).
+                        // The control frame, pictogram and line count stay
+                        // on the exit instruction; only the text alternates.
+                        val shownLine = roundaboutAlt.shownLine(
+                            line, System.currentTimeMillis())
                         val long = line.length > com.jupiterconnect.nav.NavScroll.WIDTH
                         // The control frame keeps the map screen alive. It must
                         // keep flowing during the over-speed burst too: without
@@ -4250,12 +4269,12 @@ class ClusterService : Service() {
                         } else if (reply == null && signal != null) {
                             writeSignalRow(signal.text, signal.secondsLeft)
                         } else if (reply == null) {
-                            if (line != lastLine) {
-                                lastLine = line
+                            if (shownLine != lastLine) {
+                                lastLine = shownLine
                                 scrollOffset = 0
                             }
                             if (!phoneActive) {
-                                val window = com.jupiterconnect.nav.NavScroll.window(line, scrollOffset)
+                                val window = com.jupiterconnect.nav.NavScroll.window(shownLine, scrollOffset)
                                 // The dash latches the first text of a frame pair
                                 // and ignores later identical writes. A blank
                                 // frame releases it - needed for each scrolled
@@ -4272,12 +4291,17 @@ class ClusterService : Service() {
                             }
                         }
                     }
-                } else if (signal != null) {
-                    // No navigation owns the dash (no route, or mirroring
-                    // off): a dedicated job keeps the countdown card
-                    // steady on screen, repeating the message-card pair
-                    // every 500 ms so it never expires and reopens.
-                    startSignalCardJob(signal)
+                } else {
+                    // Route ended or mirroring off: the next roundabout
+                    // starts its alternation from the exit line again.
+                    roundaboutAlt.reset()
+                    if (signal != null) {
+                        // No navigation owns the dash (no route, or mirroring
+                        // off): a dedicated job keeps the countdown card
+                        // steady on screen, repeating the message-card pair
+                        // every 500 ms so it never expires and reopens.
+                        startSignalCardJob(signal)
+                    }
                 }
                 delay(1500)
             }
@@ -4782,7 +4806,15 @@ class ClusterService : Service() {
      * city is used only when every source fails - never as the default
      * answer for every place.
      */
-    private suspend fun reverseGeocodePlace(lat: Double, lng: Double): String? {
+    // Bounded: the Android geocoder can hang for many seconds on this OEM
+    // and the OSM fallback allows ~18 s of socket timeouts; together they
+    // once ate the whole 10 s weather hold, so the place row never showed.
+    // Past the bound the caller falls back to the nearby cached place or
+    // the fallback city - a name always goes out, never a blank row.
+    private suspend fun reverseGeocodePlace(lat: Double, lng: Double): String? =
+        withTimeoutOrNull(6_000L) { reverseGeocodePlaceBounded(lat, lng) }
+
+    private suspend fun reverseGeocodePlaceBounded(lat: Double, lng: Double): String? {
         val android = withContext(Dispatchers.IO) {
             if (!Geocoder.isPresent()) {
                 FrameLog.note("PLACE geocoder absent")
@@ -4805,7 +4837,7 @@ class ClusterService : Service() {
                         ) + lineTokens).map { it.trim() }
                             .firstOrNull {
                                 it.isNotBlank() && it.any(Char::isLetter) &&
-                                    !isPlusCodeText(it)
+                                    !isPlusCodeText(it) && !isCoordinateLikeText(it)
                             }
                     }
             }
@@ -4835,10 +4867,15 @@ class ClusterService : Service() {
         val fallback = Cities.byName(ClusterRepository.weatherCity.value).name
         val name = reverseGeocodePlace(lat, lng)
         if (name != null) {
-            lastGoodPlace = name
-            lastGoodPlaceLat = lat
-            lastGoodPlaceLng = lng
-            return ClusterPlace.label(name, fallback)
+            val labelled = ClusterPlace.label(name, fallback)
+            // Cache only names the dash will actually render; a rejected
+            // (coordinate-like) name must not poison the nearby fallback.
+            if (labelled == name) {
+                lastGoodPlace = name
+                lastGoodPlaceLat = lat
+                lastGoodPlaceLng = lng
+            }
+            return labelled
         }
         val nearby = lastGoodPlace?.takeIf {
             kotlin.math.abs(lat - lastGoodPlaceLat) < 0.02 &&
@@ -4928,7 +4965,14 @@ class ClusterService : Service() {
     /** Conservative range line when the tank is nearly empty. */
     private fun fuelTickerLine(): String? {
         val t = ClusterRepository.telemetry.value
-        if (!t.connected || t.fuelBars !in 1..2) return null
+        if (!t.connected) return null
+        // Reserve (the dash's Trip F): distance travelled since the last
+        // bar started blinking outranks any range estimate.
+        if (RideStore.lowFuel.value) {
+            val f = RideStore.tripFKm.value
+            return if (f > 0) "TRIP F %.1f KM".format(f) else "RESERVE · TRIP F"
+        }
+        if (t.fuelBars !in 1..2) return null
         val recent = RideStore.rides.value
             .filter { it.tripMileageKmpl > 0 }
             .take(5)
@@ -5026,6 +5070,13 @@ class ClusterService : Service() {
                 if (!notificationsOff && ClusterRepository.weatherNotifications.value &&
                     w != null && now - lastWeatherShownAt >= weatherCooldownMs
                 ) {
+                    // Resolve the place BEFORE switching screens and before
+                    // stamping the show time: reverse geocoding can take
+                    // seconds on this OEM, and stamping first let it eat
+                    // the whole 10 s hold - the dash switched back before
+                    // the location row was ever readable. The previous
+                    // screen simply stays up during resolution.
+                    val place = clusterPlaceLabel()
                     lastWeatherShownAt = System.currentTimeMillis()
                     ClusterRepository.trafficScreen.value = TrafficScreen.WEATHER
                     write(buildScreenSwitch(TrafficScreen.WEATHER))
@@ -5034,8 +5085,9 @@ class ClusterService : Service() {
                     // shown. Earlier the row was written only at connect, so a
                     // failed reverse geocode left old "Near <lat> <lng>" text
                     // on the dash indefinitely.
-                    write(buildLocationFrame(clusterPlaceLabel()))
+                    write(buildLocationFrame(place))
                     write(buildWeatherFrameWithCode(w.code, w.desc, w.aqi, w.rainPct))
+                    FrameLog.note("WEATHER SHOW place=${place.ifBlank { "<blank>" }}")
                     val holdUntil = lastWeatherShownAt + weatherHoldMs
                     while (isActive && System.currentTimeMillis() < holdUntil &&
                         !(ClusterRepository.mirroring.value &&
@@ -5138,8 +5190,8 @@ class ClusterService : Service() {
                         // bill due, trusted fuel range, poor-AQI warning.
                         val texts = buildList {
                             serviceTickerLine()?.let { add(it) }
-                            billLine?.let { add(it) }
                             fuelTickerLine()?.let { add(it) }
+                            billLine?.let { add(it) }
                             w?.takeIf { it.aqi > 150 }?.let { add("AQI ${it.aqi} POOR AIR") }
                             news?.headline?.let { add(it) }
                         }

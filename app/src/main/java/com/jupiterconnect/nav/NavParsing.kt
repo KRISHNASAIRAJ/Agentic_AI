@@ -50,6 +50,49 @@ object NavScroll {
     }
 }
 
+/**
+ * Roundabout exit lines ("EXIT 2 - MG Road") alternate between the exit
+ * instruction and the word ROUNDABOUT every [flipMs] until the instruction
+ * changes (the rider crossed the exit). Showing the exit line once was
+ * easy to miss; showing only the word hides which exit to take. Pure and
+ * clock-injected so the nav bridge can drive it per tick and tests can
+ * step it deterministically.
+ */
+class RoundaboutAlternator(private val flipMs: Long = 2_000L) {
+    private var exitLine: String? = null
+    private var showWord = false
+    private var flipAtMs = 0L
+
+    fun shownLine(line: String, nowMs: Long): String {
+        if (!isExitLine(line)) {
+            reset()
+            return line
+        }
+        if (exitLine != line) {
+            exitLine = line
+            showWord = false
+            flipAtMs = nowMs + flipMs
+        } else if (nowMs >= flipAtMs) {
+            showWord = !showWord
+            flipAtMs = nowMs + flipMs
+        }
+        return if (showWord) WORD else line
+    }
+
+    fun reset() {
+        exitLine = null
+        showWord = false
+        flipAtMs = 0L
+    }
+
+    companion object {
+        const val WORD = "ROUNDABOUT"
+
+        fun isExitLine(line: String): Boolean =
+            line.startsWith("EXIT ") && line.getOrNull(5)?.isDigit() == true
+    }
+}
+
 /** Parse Google Maps / MapMyIndia notification extras without a maps SDK. */
 object NavParsing {
     private val DISTANCE = Regex("""(\d+(?:[.,]\d+)?)\s*(km|mi|ft|m)(?![A-Za-z])""", RegexOption.IGNORE_CASE)
