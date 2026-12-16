@@ -46,6 +46,16 @@ class ColdStartTracker(
 ) {
     private var phase = WarmupPhase.READY
     private var cold = false
+    /** True once [startSession] has anchored a session in this instance. A
+     *  fresh tracker (service restart/update mid-warm-up) must anchor at the
+     *  current temperature even when the persisted last-run time is only
+     *  minutes old: without this, the initial READY phase survived, the
+     *  session never started, and the card showed 100% at e.g. 41°C. */
+    private var sessionActive = false
+    /** First time the current >= target stretch was seen; READY needs it
+     *  sustained (see [READY_CONFIRM_MS]) so one stale/spiked hot frame
+     *  cannot latch 100% on a cold engine. */
+    private var readySinceMs = 0L
     private var runStartMs = 0L
     private var lastRunMs = 0L
     private var startTemp = 0
@@ -120,14 +130,50 @@ class ColdStartTracker(
         }
 
         val gap = if (lastRunMs == 0L) null else now - lastRunMs
-        if (gap == null || gap > SESSION_GAP_MS) startSession(t, now, gap)
+        if (!sessionActive || gap == null || gap > SESSION_GAP_MS) {
+            startSession(t, now, gap)
+        }
         lastRunMs = now
+
+        // Invariant: READY is never a latch. A phase left READY by an earlier
+        // completion, a stale hot temperature merged in just after connect
+        // (yesterday's last reading until the first real ENGINE frame), or a
+        // single spiked hot frame must not keep showing 100% once the live
+        // temperature is back below target ("100% without reaching target").
+        if (phase == WarmupPhase.READY && t.engineTempC < TARGET_C) {
+            downgrade(t, now)
+        }
 
         if (phase != WarmupPhase.READY) advance(t, now)
         return snapshot(t, engineOn = true)
     }
 
+    /** Undo a READY claim the live temperature no longer supports. */
+    private fun downgrade(t: Telemetry, now: Long) {
+        readySinceMs = 0L
+        val today = todayIst(now)
+        if (completedDay == today) {
+            invalidatedDay = today
+            completedDay = ""
+        }
+        if (target <= 0 || startTemp >= target) {
+            // The anchor itself was at/above target (hot/stale first frame),
+            // so it gives no meaningful progress scale. Re-anchor here.
+            startSession(t, now, null)
+        } else {
+            // Real warm-up anchor: keep it, so progress stays honest
+            // (e.g. 50°C on a 26->57°C warm-up is 77%, not a reset to 0%).
+            phase = if (now - runStartMs < STARTING_MS) {
+                WarmupPhase.STARTING
+            } else {
+                WarmupPhase.WARMING
+            }
+        }
+    }
+
     private fun startSession(t: Telemetry, now: Long, gapMs: Long?) {
+        sessionActive = true
+        readySinceMs = 0L
         ambient = t.intakeTempC
         startTemp = t.engineTempC
         runStartMs = now
@@ -162,13 +208,20 @@ class ColdStartTracker(
         lastSlope = slopeCPerMin()
         phase = if (elapsed < STARTING_MS) WarmupPhase.STARTING else WarmupPhase.WARMING
         // The only route to READY (besides an already-hot engine at start) is
-        // the engine actually reaching the target temperature. No plateau or
-        // timeout shortcut may claim "ready" before that happens.
+        // the engine actually reaching the target temperature - and staying
+        // there: a single hot frame (glitch byte, or a stale merged reading
+        // not yet replaced by a real ENGINE frame) must not latch 100%.
+        // Progress reads 99% during the confirm window, then flips to READY.
         if (t.engineTempC >= target) {
-            phase = WarmupPhase.READY
-            val today = todayIst(now)
-            if (completedDay != today) completedDay = today
-            invalidatedDay = ""
+            if (readySinceMs == 0L) readySinceMs = now
+            if (now - readySinceMs >= READY_CONFIRM_MS) {
+                phase = WarmupPhase.READY
+                val today = todayIst(now)
+                if (completedDay != today) completedDay = today
+                invalidatedDay = ""
+            }
+        } else {
+            readySinceMs = 0L
         }
     }
 
@@ -212,6 +265,8 @@ class ColdStartTracker(
         const val COLD_DELTA_C = 12
         /** Fixed warm-up target temperature for this engine. */
         const val TARGET_C = 57
+        /** READY needs the engine at/above [TARGET_C] continuously this long. */
+        const val READY_CONFIRM_MS = 15_000L
         // Air-cooled 124.8 cc ETFi: idle briefly, then ride gently until hot.
         const val STARTING_MS = 30_000L
         const val SAMPLE_MS = 15_000L

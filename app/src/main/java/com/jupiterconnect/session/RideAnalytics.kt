@@ -118,6 +118,130 @@ object RideAnalytics {
         )
     }
 
+    data class HealthTrend(
+        val batteryNowV: Double,
+        val batteryBaselineV: Double,
+        /** Baseline minus now; positive means the start sag is deepening. */
+        val batteryDropV: Double,
+        val batterySamples: Int,
+        val beltNow: Double,
+        val beltBaseline: Double,
+        /** (now - baseline) / baseline * 100; positive means more slip. */
+        val beltDriftPct: Double,
+        val beltSamples: Int,
+        val zeroNow: Int,
+        val zeroBaseline: Int,
+        val zeroSamples: Int,
+        val tempNowC: Int,
+        val tempBaselineC: Int,
+        /** Now minus baseline; positive means running hotter than usual. */
+        val tempRiseC: Int,
+        val tempSamples: Int,
+    )
+
+    private fun medianOf(values: List<Double>): Double =
+        if (values.isEmpty()) 0.0 else values.sorted()[values.size / 2]
+
+    /**
+     * Scooter-health trends from per-ride captures (see the Ride fields):
+     * battery start sag, belt-slip ratio at cruise, and the cluster 0-60
+     * raw timer. Each metric compares the median of the last 5 readings
+     * with the median of everything earlier; a metric needs 8+ readings
+     * (5 recent + 3 baseline) before it is reported. Medians keep one bad
+     * cold morning or one hard launch from skewing the verdict.
+     */
+    fun healthTrend(rides: List<Ride>): HealthTrend? {
+        val ordered = rides.sortedBy { it.startedAt }
+
+        fun split(values: List<Double>): Pair<Double, Double>? {
+            if (values.size < 8) return null
+            val baseline = medianOf(values.dropLast(5))
+            val now = medianOf(values.takeLast(5))
+            return now to baseline
+        }
+
+        val battery = split(ordered.mapNotNull {
+            it.startBatteryMinV.takeIf { v -> v in 8.0..16.0 }
+        })
+        val belt = split(ordered.mapNotNull {
+            it.cruiseRpmPerKmh.takeIf { v -> v in 20.0..300.0 }
+        })
+        val zero = split(ordered.mapNotNull {
+            it.zeroToSixtyRaw.takeIf { v -> v > 0 }?.toDouble()
+        })
+        val temp = split(ordered.mapNotNull {
+            it.maxEngineTempC.takeIf { v -> v > 0 }?.toDouble()
+        })
+        if (battery == null && belt == null && zero == null && temp == null) return null
+        return HealthTrend(
+            batteryNowV = battery?.first ?: 0.0,
+            batteryBaselineV = battery?.second ?: 0.0,
+            batteryDropV = (battery?.second ?: 0.0) - (battery?.first ?: 0.0),
+            batterySamples = if (battery == null) 0 else ordered.count { it.startBatteryMinV > 0 },
+            beltNow = belt?.first ?: 0.0,
+            beltBaseline = belt?.second ?: 0.0,
+            beltDriftPct = if (belt != null && belt.second > 0) {
+                (belt.first - belt.second) / belt.second * 100.0
+            } else 0.0,
+            beltSamples = if (belt == null) 0 else ordered.count { it.cruiseRpmPerKmh > 0 },
+            zeroNow = zero?.first?.roundToInt() ?: 0,
+            zeroBaseline = zero?.second?.roundToInt() ?: 0,
+            zeroSamples = if (zero == null) 0 else ordered.count { it.zeroToSixtyRaw > 0 },
+            tempNowC = temp?.first?.roundToInt() ?: 0,
+            tempBaselineC = temp?.second?.roundToInt() ?: 0,
+            tempRiseC = (temp?.first?.roundToInt() ?: 0) - (temp?.second?.roundToInt() ?: 0),
+            tempSamples = if (temp == null) 0 else ordered.count { it.maxEngineTempC > 0 },
+        )
+    }
+
+    /**
+     * Petrol believed to remain for a fuel-bar count, from the owner's
+     * manual (6+ bars ≈ 5 L, 3 bars ≈ 3.2 L, last bar blinks at ≈ 1.2 L).
+     */
+    fun estimatedLitres(fuelBars: Int): Double = when (fuelBars.coerceIn(0, 6)) {
+        0 -> 0.0
+        1 -> 1.2
+        2 -> 2.1
+        3 -> 3.2
+        4 -> 3.9
+        5 -> 4.5
+        else -> 5.0
+    }
+
+    /**
+     * Conservative range estimate: the worst of the rider's last few trip
+     * mileages (cluster-reported, so this agrees with the dash) times the
+     * fuel believed remaining. Falls back to the cluster average economy.
+     * 0 when no usable economy figure exists.
+     */
+    fun trustedRangeKm(
+        fuelBars: Int,
+        recentMileages: List<Int>,
+        clusterAvgKmpl: Int,
+    ): Int {
+        val kmpl = recentMileages.filter { it > 0 }.take(5).minOrNull()
+            ?: clusterAvgKmpl.takeIf { it > 0 }
+            ?: return 0
+        return (kmpl * estimatedLitres(fuelBars)).roundToInt()
+    }
+
+    /** Assumed idle burn for a 125 cc scooter (litres/hour at idle). */
+    private const val IDLE_LITRES_PER_HOUR = 0.4
+
+    /** Budget petrol price (₹/L) used only for the idle-waste estimate. */
+    private const val PETROL_PRICE_RUPEES = 105.0
+
+    /**
+     * Estimated rupees burned idling (engine on, stationary — ISS-off time
+     * burns nothing and is excluded) over the last 30 days of rides.
+     */
+    fun idleFuelCostRupees(rides: List<Ride>, nowMs: Long): Int {
+        val since = nowMs - 30L * 24 * 60 * 60 * 1000
+        val idleHours = rides.filter { it.startedAt >= since }
+            .sumOf { it.idleMs } / 3_600_000.0
+        return (idleHours * IDLE_LITRES_PER_HOUR * PETROL_PRICE_RUPEES).roundToInt()
+    }
+
     data class ServiceAdvice(
         val odometerIntervalKm: Int,
         val suggestedKm: Int,

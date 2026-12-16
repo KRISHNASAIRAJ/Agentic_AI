@@ -33,8 +33,14 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.History
@@ -42,11 +48,15 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.ui.res.painterResource
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -59,13 +69,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -80,9 +96,11 @@ import com.jupiterconnect.ui.HomeScreenV2
 import com.jupiterconnect.ui.AllRidesScreen
 import com.jupiterconnect.ui.AllServiceIssuesScreen
 import com.jupiterconnect.ui.LiveGraphScreen
+import com.jupiterconnect.ui.WeeklyStatsScreen
 import com.jupiterconnect.ui.PermissionStatus
 import com.jupiterconnect.ui.RideScreenV2
 import com.jupiterconnect.ui.RidesScreenV2
+import com.jupiterconnect.ui.rememberReducedMotion
 
 import com.jupiterconnect.ui.PremiumDevicesScreen
 import com.jupiterconnect.ui.PremiumFindScreen
@@ -366,16 +384,40 @@ fun JupiterApp() {
     }
 
     var selected by remember { mutableIntStateOf(0) }
-    val selectTab = { i: Int -> selected = i }
+    // Back walks the tab history instead of always landing on Home:
+    // Ride -> Find -> junction details -> back goes details -> Find, and
+    // only then back to Ride.
+    val tabHistory = remember { mutableStateListOf<Int>() }
+    val selectTab = { i: Int ->
+        if (i != selected) {
+            tabHistory.add(selected)
+            selected = i
+        }
+    }
     // The LIVE SPEED card opens a dedicated full-screen chart instead of
     // expanding inside the card.
     var showLiveGraph by remember { mutableStateOf(false) }
+    // The Home THIS WEEK card opens the dedicated weekly stats screen.
+    var showWeeklyStats by remember { mutableStateOf(false) }
     var showAllRides by remember { mutableStateOf(false) }
     // Widget tap: open Rides (and expand the latest ride when one exists).
     var expandRideId by remember { mutableLongStateOf(-1L) }
     var showAllIssues by remember { mutableStateOf(false) }
     var showAllDevices by remember { mutableStateOf(false) }
     var showLoginDialog by remember { mutableStateOf(false) }
+    // Bluetooth connect tapped with driving mode off: a 2-second popup,
+    // then control transfers to Home (tab 0) where the rider turns
+    // driving mode on with the bike icon on the Fuel card.
+    var showDrivingPopup by remember { mutableStateOf(false) }
+    LaunchedEffect(showDrivingPopup) {
+        if (showDrivingPopup) {
+            delay(2_000L)
+            showDrivingPopup = false
+            showAllDevices = false
+            tabHistory.clear()
+            selected = 0
+        }
+    }
     var cloudEmail by remember {
         mutableStateOf(com.jupiterconnect.sync.SupabaseClient.currentEmail())
     }
@@ -385,7 +427,10 @@ fun JupiterApp() {
     // its Bluetooth row can then be tapped to turn it on.
     fun findCluster(tab: Int) {
         bluetoothReady("find your cluster")
-        selected = tab
+        if (tab != selected) {
+            tabHistory.add(selected)
+            selected = tab
+        }
     }
 
     // A widget tap lands on MainActivity with an explicit target. Apply it
@@ -407,23 +452,26 @@ fun JupiterApp() {
     // activity, so the app closed from anywhere. Walk back through the full-
     // screen overlays first, then return to Home from any other tab. From Home
     // itself leave the default behaviour intact so Back still exits the app.
-    BackHandler(enabled = showLiveGraph || showAllRides || showAllIssues ||
+    BackHandler(enabled = showLiveGraph || showWeeklyStats || showAllRides || showAllIssues ||
         showAllDevices || selected != 0) {
         when {
             showLiveGraph -> showLiveGraph = false
+            showWeeklyStats -> showWeeklyStats = false
             showAllRides -> showAllRides = false
             showAllIssues -> showAllIssues = false
             showAllDevices -> showAllDevices = false
-            selected != 0 -> selected = 0
+            selected != 0 -> selected = tabHistory.removeLastOrNull() ?: 0
         }
     }
 
+    val reducedMotion = rememberReducedMotion()
     Box(Modifier.fillMaxSize()) {
         // Screen transitions: overlays rise over the tabs; tab switches
         // crossfade (the nav pill lives inside each screen's shell, so a
         // slide would show two pills sliding past each other).
         val overlayKey = when {
             showLiveGraph -> "graph"
+            showWeeklyStats -> "weekly"
             showAllRides -> "rides"
             showAllIssues -> "issues"
             showAllDevices -> "devices"
@@ -432,10 +480,14 @@ fun JupiterApp() {
         AnimatedContent(
             targetState = overlayKey,
             transitionSpec = {
-                (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
-                    slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 8 }) togetherWith
-                    (fadeOut(tween(220, easing = FastOutSlowInEasing)) +
-                        slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it / 8 })
+                if (reducedMotion) {
+                    fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                } else {
+                    (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                        slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 8 }) togetherWith
+                        (fadeOut(tween(220, easing = FastOutSlowInEasing)) +
+                            slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it / 8 })
+                }
             },
             label = "overlaySwitch",
         ) { overlay ->
@@ -444,28 +496,39 @@ fun JupiterApp() {
                     telemetry = telemetry,
                     onBack = { showLiveGraph = false },
                 )
+                "weekly" -> WeeklyStatsScreen(
+                    rides = rides,
+                    onBack = { showWeeklyStats = false },
+                )
                 "rides" -> AllRidesScreen(rides = rides, onBack = { showAllRides = false })
                 "issues" -> AllServiceIssuesScreen(onBack = { showAllIssues = false })
                 "devices" -> com.jupiterconnect.ui.AllDevicesScreen(
                     devices = devices,
-                    onConnect = { address -> connectAndRemember(address) },
+                    onConnect = { address ->
+                        if (drivingMode) connectAndRemember(address)
+                        else showDrivingPopup = true
+                    },
                     onBack = { showAllDevices = false },
                 )
                 else -> AnimatedContent(
                     targetState = selected,
                     transitionSpec = {
-                        // Directional: the new tab enters from the side it
-                        // lives on, so a switch reads as movement, not a
-                        // blink. Kept short (240-280 ms) to stay snappy.
-                        val dir = if (targetState > initialState) 1 else -1
-                        (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
-                            slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) {
-                                dir * it / 8
-                            }) togetherWith
-                            (fadeOut(tween(180, easing = FastOutSlowInEasing)) +
-                                slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) {
-                                    -dir * it / 10
-                                })
+                        if (reducedMotion) {
+                            fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                        } else {
+                            // Directional: the new tab enters from the side it
+                            // lives on, so a switch reads as movement, not a
+                            // blink. Kept short (240-280 ms) to stay snappy.
+                            val dir = if (targetState > initialState) 1 else -1
+                            (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                                slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) {
+                                    dir * it / 8
+                                }) togetherWith
+                                (fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+                                    slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) {
+                                        -dir * it / 10
+                                    })
+                        }
                     },
                     label = "tabSwitch",
                 ) { tab ->
@@ -476,9 +539,10 @@ fun JupiterApp() {
                 lastReading = lastReading,
                 onFindCluster = { findCluster(3) },
                 onOpenLiveGraph = { showLiveGraph = true },
+                onOpenWeeklyStats = { showWeeklyStats = true },
                 activeTab = 0,
                 onTab = selectTab,
-                onSettings = { selected = 4 },
+                onSettings = { selectTab(4) },
             )
             1 -> RideScreenV2(
                 telemetry = telemetry,
@@ -486,20 +550,20 @@ fun JupiterApp() {
                 instruction = navInstruction,
                 activeTab = 1,
                 onTab = selectTab,
-                onSettings = { selected = 4 },
+                onSettings = { selectTab(4) },
             )
             2 -> RidesScreenV2(
                 rides = rides,
                 activeTab = 2,
                 onTab = selectTab,
-                onSettings = { selected = 4 },
+                onSettings = { selectTab(4) },
                 onViewAll = { showAllRides = true },
                 initialExpandedRideId = expandRideId.takeIf { it > 0L },
             )
             3 -> FindScreenV2(
                 activeTab = 3,
                 onTab = selectTab,
-                onSettings = { selected = 4 },
+                onSettings = { selectTab(4) },
                 onRequestLocationPermission = { launcher.launch(permissions) },
             )
             4 -> MoreScreenV2(
@@ -543,6 +607,7 @@ fun JupiterApp() {
                 onSync = { ClusterRepository.requestSyncNow() },
                 onTab = selectTab,
                 onRequestPermissions = { launcher.launch(permissions) },
+                onDrivingModeNeeded = { showDrivingPopup = true },
             )
                     }
             }
@@ -553,9 +618,11 @@ fun JupiterApp() {
     // Sign-out brings back the same simple sign-in screen used at startup.
     AnimatedVisibility(
         visible = showLoginDialog,
-        enter = fadeIn(tween(240, easing = FastOutSlowInEasing)) +
-            scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.96f),
-        exit = fadeOut(tween(180)) + scaleOut(tween(200), targetScale = 0.98f),
+        enter = if (reducedMotion) fadeIn(tween(150))
+            else fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.96f),
+        exit = if (reducedMotion) fadeOut(tween(120))
+            else fadeOut(tween(180)) + scaleOut(tween(200), targetScale = 0.98f),
     ) {
         com.jupiterconnect.ui.LoginScreen(
             onSuccess = {
@@ -566,6 +633,57 @@ fun JupiterApp() {
                 ClusterRepository.requestSyncNow()
             },
         )
+    }
+    // Driving-mode popup: shown for 2 seconds, then the effect above
+    // transfers control to the Home tab.
+    if (showDrivingPopup) DrivingModePopup()
+}
+
+/**
+ * Short non-dismissible popup when Bluetooth connect is tapped with
+ * driving mode off. It explains and counts down; the caller navigates
+ * to Home after ~2 s, where the bike icon on the Fuel card turns
+ * driving mode on.
+ */
+@Composable
+private fun DrivingModePopup() {
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = JupiterColors.SurfaceBright),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(painterResource(R.drawable.ic_scooter), "Driving mode",
+                    Modifier.size(34.dp), JupiterColors.Accent)
+                Spacer(Modifier.height(10.dp))
+                Text("Turn on Driving mode",
+                    color = JupiterColors.OnSurface,
+                    style = MaterialTheme.typography.titleMedium,
+                    textAlign = TextAlign.Center)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Bluetooth needs Driving mode. Taking you to Home - " +
+                        "tap the bike icon on the Fuel card to turn it on.",
+                    color = JupiterColors.OnSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center)
+                Spacer(Modifier.height(14.dp))
+                LinearProgressIndicator(
+                    Modifier.fillMaxWidth(),
+                    color = JupiterColors.Accent,
+                    trackColor = JupiterColors.Outline)
+            }
+        }
     }
 }
 

@@ -9,10 +9,11 @@
 
     WHY THIS EXISTS
     The app on your phone is signed with your unique project key. The
-    "app-debug.apk" produced by GitHub Actions is signed with the shared
-    Android Debug key instead, so tapping it shows "package conflicts" and
-    forces an uninstall. ALWAYS use the JupiterConnect.apk this script places
-    in Downloads — never the CI app-debug.apk.
+    "app-release.apk" produced by GitHub Actions is signed with the shared
+    Android Debug key instead (CI has no project keystore and falls back to
+    it), so tapping it shows "package conflicts" and forces an uninstall.
+    ALWAYS use the JupiterConnect.apk this script places in Downloads —
+    never the CI app-release.apk.
 
     In-place updates (same signature) keep your permissions and the
     "Allow restricted settings" grant, so you never re-grant them again.
@@ -33,14 +34,14 @@ if (-not $SkipBuild) {
     Write-Host "Building Jupiter Connect..."
     Push-Location $root
     try {
-        & .\gradlew.bat :app:assembleDebug --no-daemon
+        & .\gradlew.bat :app:assembleRelease --no-daemon
     } finally {
         Pop-Location
     }
     if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 }
 
-$apk = Join-Path $root "app\build\outputs\apk\debug\app-debug.apk"
+$apk = Join-Path $root "app\build\outputs\apk\release\app-release.apk"
 if (-not (Test-Path $apk)) { throw "APK not found: $apk" }
 
 # Refuse to hand over a wrongly-signed APK — that is what causes the conflict.
@@ -55,4 +56,4 @@ Write-Host "Signature verified:" ($certs | Select-String 'DN:' | Select-Object -
 $target = "C:\Users\krish\Downloads\JupiterConnect.apk"
 Copy-Item $apk $target -Force
 Write-Host "Ready: $target"
-Write-Host "Copy this file to your phone and tap it to update in place. Do NOT use the CI app-debug.apk."
+Write-Host "Copy this file to your phone and tap it to update in place. Do NOT use the CI app-release.apk."

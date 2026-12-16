@@ -9,6 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
 import java.util.Locale
+import com.jupiterconnect.transport.ClusterRepository
 
 /** One signalised junction the rider crosses. */
 data class Junction(
@@ -18,8 +19,6 @@ data class Junction(
     val lng: Double,
     val seeded: Boolean = false,
     val createdAtMs: Long,
-    /** Left turns from here are uncontrolled; short blocked stops are queue, not red. */
-    val freeLeft: Boolean = false,
     /**
      * Approach direction of travel that does not exist here (3-way junction):
      * no samples or model are ever recorded for it. Null for 4-way junctions.
@@ -77,11 +76,14 @@ object SignalRepository {
     private const val KEY_WIPRO_SEED = "wipro_seeded_v1"
     private const val KEY_IRDAI_SEED = "irdai_seeded_v1"
     private const val KEY_AUTO_LEARNING = "auto_learning"
+    private const val KEY_CLEARED_KEYS = "cleared_sample_keys_v1"
 
     /** Junction match radius for a stop, in metres. */
     const val MATCH_RADIUS_M = 80.0
     private const val MAX_SAMPLES = 1500
     private const val MAX_CANDIDATES = 200
+    /** Real samples needed before a time-bucket/day-type pool stands alone. */
+    private const val MIN_BUCKET_SAMPLES = 10
 
     private var prefs: SharedPreferences? = null
     private val _junctions = MutableStateFlow<List<Junction>>(emptyList())
@@ -93,6 +95,12 @@ object SignalRepository {
     private val _lastDeleted = MutableStateFlow<Junction?>(null)
     val lastDeleted: StateFlow<Junction?> = _lastDeleted.asStateFlow()
     private val modelCache = HashMap<String, PhaseModel?>()
+    /**
+     * Keys of samples the rider explicitly cleared (or deleted), kept as
+     * tombstones so the cloud backup drops them too and a later cloud
+     * restore can never resurrect them. Guarded by synchronizing on the set.
+     */
+    private val clearedSampleKeys = mutableSetOf<String>()
 
     /** Bumped on every junction/sample change: the cloud upload skips unchanged data. */
     @Volatile var version = 0L
@@ -117,6 +125,25 @@ object SignalRepository {
         prefs?.edit()?.putBoolean(KEY_AUTO_LEARNING, on)?.apply()
     }
 
+    /** Ask the service to back the signal store up to the cloud promptly. */
+    private fun requestCloudBackup() {
+        runCatching { ClusterRepository.requestSignalBackup() }
+    }
+
+    private fun clearedKeysSnapshot(): Set<String> =
+        synchronized(clearedSampleKeys) { clearedSampleKeys.toSet() }
+
+    private fun persistClearedKeys() {
+        val text = clearedKeysSnapshot().joinToString(";")
+        prefs?.edit()?.putString(KEY_CLEARED_KEYS, text)?.apply()
+    }
+
+    /** Tombstone one real (non-seeded) sample so cloud restores skip it. */
+    private fun tombstone(sample: SignalSample): Boolean {
+        if (sample.source == SampleSource.SEEDED) return false
+        return synchronized(clearedSampleKeys) { clearedSampleKeys.add(signalSampleKey(sample)) }
+    }
+
     /** The two junctions the rider sent coordinates for; imported once. */
     private data class JunctionSeed(
         val name: String,
@@ -133,8 +160,10 @@ object SignalRepository {
         // ISB Road x Gopanpally-Wipro Road junction centre (user records
         // it on foot; no seeded timings - learned from manual recordings).
         JunctionSeed("Wipro Circle", 17.425600, 78.340500),
-        // On Gopanpally-Wipro Road between TNGOS and Wipro Circle.
-        JunctionSeed("IRDAI Junction", 17.426817, 78.335719),
+        // On Gopanpally-Wipro Road between TNGOS and Wipro Circle;
+        // 3-way junction: arms run west, east and south - no north arm,
+        // so nobody ever approaches heading south (Side.SOUTH).
+        JunctionSeed("IRDAI Junction", 17.426817, 78.335719, missingSide = Side.SOUTH),
     )
 
     fun init(context: Context) {
@@ -145,6 +174,10 @@ object SignalRepository {
         _samples.value = parseSamples(p.getString(KEY_SAMPLES, "").orEmpty())
         _candidates.value = parseCandidates(p.getString(KEY_CANDIDATES, "").orEmpty())
         _lastDeleted.value = parseJunctions(p.getString(KEY_DELETED, "").orEmpty()).firstOrNull()
+        synchronized(clearedSampleKeys) {
+            clearedSampleKeys.addAll(
+                p.getString(KEY_CLEARED_KEYS, "").orEmpty().split(';').filter { it.isNotBlank() })
+        }
         autoLearning.value = p.getBoolean(KEY_AUTO_LEARNING, false)
         if (!p.getBoolean(KEY_SEEDED, false)) {
             seeds.forEach { addJunction(it.name, it.lat, it.lng, seeded = true,
@@ -180,8 +213,23 @@ object SignalRepository {
         // IRDAI Junction added later (rider records it manually too): seed
         // it once on existing installs, without resurrecting after a delete.
         if (!p.getBoolean(KEY_IRDAI_SEED, false)) {
-            addJunction("IRDAI Junction", 17.426817, 78.335719, seeded = true)
+            addJunction("IRDAI Junction", 17.426817, 78.335719, seeded = true,
+                missingSide = Side.SOUTH)
             p.edit().putBoolean(KEY_IRDAI_SEED, true).apply()
+        }
+        // IRDAI was seeded before its 3-way shape was mapped: arms run
+        // west/east/south (no north arm), so mark the missing southbound
+        // approach and drop any bogus heading-south samples matched to it.
+        val irdaiId = junctionId(17.426817, 78.335719)
+        if (_junctions.value.any { it.id == irdaiId && it.missingSide == null }) {
+            _junctions.value = _junctions.value.map {
+                if (it.id == irdaiId) it.copy(missingSide = Side.SOUTH) else it
+            }
+            _samples.value = _samples.value.filterNot {
+                it.junctionId == irdaiId && it.side == Side.SOUTH
+            }
+            persistJunctions()
+            persistSamples()
         }
         if (!p.getBoolean(KEY_SEEDED_SAMPLES, false)) {
             seedGtReddyTimings()
@@ -208,14 +256,6 @@ object SignalRepository {
     @Synchronized
     fun rename(id: String, name: String) {
         _junctions.value = _junctions.value.map { if (it.id == id) it.copy(name = name) else it }
-        persistJunctions()
-    }
-
-    /** Mark a junction where the left turn is free (but often blocked). */
-    @Synchronized
-    fun setFreeLeft(id: String, on: Boolean) {
-        _junctions.value = _junctions.value.map { if (it.id == id) it.copy(freeLeft = on) else it }
-        modelCache.clear()
         persistJunctions()
     }
 
@@ -256,12 +296,21 @@ object SignalRepository {
         return true
     }
 
-    /** Drop every learned sample of a junction but keep the junction. */
+    /**
+     * Drop every learned sample of a junction but keep the junction. The
+     * removed real samples are tombstoned first, so the next cloud backup
+     * deletes them there too and a cloud restore can never bring them back.
+     */
     @Synchronized
     fun clearSamples(id: String) {
+        var tombstoned = false
+        _samples.value.filter { it.junctionId == id }
+            .forEach { if (tombstone(it)) tombstoned = true }
         _samples.value = _samples.value.filterNot { it.junctionId == id }
         modelCache.clear()
+        if (tombstoned) persistClearedKeys()
         persistSamples(commit = true)
+        requestCloudBackup()
     }
 
     /**
@@ -275,7 +324,10 @@ object SignalRepository {
         if (next.size == _samples.value.size) return false
         _samples.value = next
         modelCache.clear()
+        // Deletion is synced too (undo via addSample lifts the tombstone).
+        if (tombstone(sample)) persistClearedKeys()
         persistSamples(commit = true)
+        requestCloudBackup()
         return true
     }
 
@@ -326,6 +378,14 @@ object SignalRepository {
         val list = (_samples.value + sample)
         _samples.value = if (list.size > MAX_SAMPLES) list.takeLast(MAX_SAMPLES) else list
         persistSamples()
+        // Undoing a delete re-adds the exact sample: lift its tombstone.
+        val lifted = synchronized(clearedSampleKeys) {
+            clearedSampleKeys.remove(signalSampleKey(sample))
+        }
+        if (lifted) persistClearedKeys()
+        // Every newly found sample (tapped segment, auto stop) is backed
+        // up to the cloud promptly, not at the next five-minute sync.
+        requestCloudBackup()
     }
 
     /** Rider entered a colour and how long it lasts. */
@@ -369,6 +429,7 @@ object SignalRepository {
                 _samples.value = _samples.value.dropLast(1) +
                     last.copy(waitMs = last.waitMs + stop.waitMs)
                 persistSamples()
+                requestCloudBackup()
                 return
             }
             addSample(SignalSample(
@@ -395,24 +456,28 @@ object SignalRepository {
         _junctions.value.minByOrNull { distanceM(lat, lng, it.lat, it.lng) }
             ?.takeIf { distanceM(lat, lng, it.lat, it.lng) <= maxM }
 
+    /** Every junction within [maxM] of a point, nearest first. */
+    fun junctionsWithin(lat: Double, lng: Double, maxM: Double): List<Junction> =
+        _junctions.value
+            .filter { distanceM(lat, lng, it.lat, it.lng) <= maxM }
+            .sortedBy { distanceM(lat, lng, it.lat, it.lng) }
+
     fun samplesFor(junctionId: String): List<SignalSample> =
         _samples.value.filter { it.junctionId == junctionId }
 
     /**
      * The learned model for one approach, using the current time-of-day
-     * bucket when it has enough samples, else the whole day. Null when the
+     * bucket when it has enough samples, else the whole day. Within a
+     * bucket, weekday and weekend samples are kept apart once the matching
+     * day-type has enough real samples of its own (some junctions - Wipro
+     * Circle, the rider suspects - run different weekend timings; the
+     * split is learned from recordings, never assumed). Null when the
      * data is too thin or too scattered to be trusted.
      */
     fun modelFor(junctionId: String, side: Side, atMs: Long): PhaseModel? {
         val junction = _junctions.value.firstOrNull { it.id == junctionId }
         if (junction != null && side == junction.missingSide) return null
-        // On a free-left junction a short stop is usually a blocked queue,
-        // not red - it would drag the red estimate down.
-        val all = samplesFor(junctionId).filter { s ->
-            s.side == side && !(junction?.freeLeft == true &&
-                s.source == SampleSource.AUTO_STOP && s.color == SignalColor.RED &&
-                s.waitMs < 30_000L)
-        }
+        val all = samplesFor(junctionId).filter { it.side == side }
         // Dictated seed timings only stand in until the rider's own tapped
         // samples take over (2 manual samples on this side - one recorded
         // green segment plus its red segment is a full pass): after that
@@ -427,24 +492,70 @@ object SignalRepository {
         val pool = if (realManual >= 2) real else all
         if (pool.isEmpty()) return null
         val bucket = timeBucket(atMs)
+        val weekend = weekendAt(atMs)
         val bucketed = pool.filter { timeBucket(it.atMs) == bucket }
+        val dayBucketed = bucketed.filter { weekendAt(it.atMs) == weekend }
         // Seeded rows are dictated stand-ins, not evidence for this time of
         // day: a fresh re-seed must not trigger a bucket-only fit on its own.
+        val realInDayBucket = dayBucketed.count { it.source != SampleSource.SEEDED }
         val realInBucket = bucketed.count { it.source != SampleSource.SEEDED }
-        val useBucket = realInBucket >= 10
-        val chosen = if (useBucket) bucketed else pool
-        val key = "$junctionId|$side|${if (useBucket) bucket else -1}|${chosen.size}"
+        val useDayBucket = realInDayBucket >= MIN_BUCKET_SAMPLES
+        val useBucket = !useDayBucket && realInBucket >= MIN_BUCKET_SAMPLES
+        val chosen = when {
+            useDayBucket -> dayBucketed
+            useBucket -> bucketed
+            else -> pool
+        }
+        val poolKey = when {
+            useDayBucket -> "day$bucket-${if (weekend) "we" else "wd"}"
+            useBucket -> "bucket$bucket"
+            else -> "-1"
+        }
+        val key = "$junctionId|$side|$poolKey|${chosen.size}"
+        // When the rider's own recordings replaced the seeds (pool = real)
+        // but do not fit yet - a green-only pass, say - fall back to the
+        // seeded pool rather than showing nothing at all: dictated timings
+        // stand in until real samples actually learn, not merely exist.
+        val seedFallback = if (pool === all) null else when {
+            useDayBucket -> all.filter {
+                timeBucket(it.atMs) == bucket && weekendAt(it.atMs) == weekend }
+            useBucket -> all.filter { timeBucket(it.atMs) == bucket }
+            else -> all
+        }
         return synchronized(modelCache) {
             if (modelCache.containsKey(key)) modelCache[key]
-            else PhaseEstimator.estimate(chosen.mapNotNull { it.toTiming() })
+            else estimateWithSeedFallback(
+                chosen.mapNotNull { it.toTiming() },
+                seedFallback?.mapNotNull { it.toTiming() })
                 .also { modelCache[key] = it }
         }
+    }
+
+    /**
+     * Every approach's model for one junction, reconciled into a single
+     * coherent cycle ([reconciledModels]) so sibling greens can never
+     * overlap in what the UI/cluster show. Pair with [predictForSide]
+     * for the phase of one side.
+     */
+    fun modelsFor(junctionId: String, atMs: Long): Map<Side, PhaseModel> {
+        val junction = _junctions.value.firstOrNull { it.id == junctionId }
+            ?: return emptyMap()
+        val raw = junction.sides.mapNotNull { s ->
+            modelFor(junctionId, s, atMs)?.let { s to it }
+        }.toMap()
+        return reconciledModels(raw, junction.sides)
     }
 
     /** 6-hour buckets: night / morning / afternoon / evening. */
     private fun timeBucket(atMs: Long): Int {
         val c = Calendar.getInstance().apply { timeInMillis = atMs }
         return c.get(Calendar.HOUR_OF_DAY) / 6
+    }
+
+    /** True when [atMs] falls on a local Saturday/Sunday (weekend plan). */
+    private fun weekendAt(atMs: Long): Boolean {
+        val c = Calendar.getInstance().apply { timeInMillis = atMs }
+        return isWeekendDay(c.get(Calendar.DAY_OF_WEEK))
     }
 
     fun exportJunctions(): String = _junctions.value.joinToString("\n") {
@@ -481,7 +592,6 @@ object SignalRepository {
                 .put("id", it.id).put("name", it.name)
                 .put("lat", it.lat).put("lng", it.lng)
                 .put("seeded", it.seeded).put("created", it.createdAtMs)
-                .put("freeLeft", it.freeLeft)
                 .put("missingSide", it.missingSide?.name ?: ""))
         }
         put("junctions", junctionArray)
@@ -497,15 +607,43 @@ object SignalRepository {
                 .put("w", it.waitMs).put("d", it.durationMs))
         }
         put("samples", sampleArray)
+        // Tombstones of explicitly cleared/deleted samples: restores must
+        // skip these keys so cleared samples stay cleared in the cloud too.
+        val clearedArray = JSONArray()
+        clearedKeysSnapshot().forEach { clearedArray.put(it) }
+        put("clearedSamples", clearedArray)
     }
 
     /**
-     * Merge a cloud document into the local store: union only, never deletes,
-     * so a stale cloud copy cannot wipe newer local learning. Returns new rows.
+     * Merge a cloud document into the local store: union of samples, except
+     * keys the rider explicitly cleared ([clearSamples]) - those tombstones
+     * travel in the document and stay deleted everywhere, so a stale cloud
+     * copy can never resurrect cleared samples or wipe newer local learning.
+     * Returns new rows added.
      */
     @Synchronized
     fun mergeDocument(o: JSONObject): Int {
         var added = 0
+        // Cleared-sample tombstones from the cloud join the local set, then
+        // every tombstoned sample is dropped locally - including any a
+        // restore-before-upload race pulled in after the rider cleared.
+        val incomingCleared = mutableSetOf<String>()
+        o.optJSONArray("clearedSamples")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                arr.optString(i).takeIf { it.isNotBlank() }?.let { incomingCleared.add(it) }
+            }
+        }
+        val clearedChanged = synchronized(clearedSampleKeys) {
+            clearedSampleKeys.addAll(incomingCleared)
+        }
+        val cleared = clearedKeysSnapshot()
+        val keptSamples = withoutClearedSamples(_samples.value, cleared)
+        var droppedCleared = 0
+        if (keptSamples.size != _samples.value.size) {
+            droppedCleared = _samples.value.size - keptSamples.size
+            _samples.value = keptSamples
+            modelCache.clear()
+        }
         val known = _junctions.value.map { it.id }.toMutableSet()
         val junctionArray = o.optJSONArray("junctions") ?: JSONArray()
         val newJunctions = mutableListOf<Junction>()
@@ -515,7 +653,6 @@ object SignalRepository {
             if (id.isBlank() || !known.add(id)) continue
             newJunctions += Junction(id, r.optString("name"), r.optDouble("lat"),
                 r.optDouble("lng"), r.optBoolean("seeded"), r.optLong("created"),
-                r.optBoolean("freeLeft"),
                 missingSide = r.optString("missingSide").takeIf { it.isNotBlank() }
                     ?.let { runCatching { Side.valueOf(it) }.getOrNull() })
         }
@@ -523,7 +660,7 @@ object SignalRepository {
             _junctions.value = _junctions.value + newJunctions
             added += newJunctions.size
         }
-        val seen = _samples.value.map { sampleKey(it) }.toHashSet()
+        val seen = _samples.value.map { signalSampleKey(it) }.toHashSet()
         val sampleArray = o.optJSONArray("samples") ?: JSONArray()
         val newSamples = mutableListOf<SignalSample>()
         for (i in 0 until sampleArray.length()) {
@@ -546,21 +683,22 @@ object SignalRepository {
             // Seeded rows from an older cloud backup must not come back:
             // seedGtReddyTimings regenerates the current set locally.
             if (s.source == SampleSource.SEEDED) continue
-            if (seen.add(sampleKey(s))) newSamples += s
+            // Explicitly cleared samples stay cleared, in every restore.
+            val key = signalSampleKey(s)
+            if (key in cleared) continue
+            if (seen.add(key)) newSamples += s
         }
         if (newSamples.isNotEmpty()) {
             _samples.value = (_samples.value + newSamples).takeLast(MAX_SAMPLES)
             added += newSamples.size
         }
-        if (added > 0) {
+        if (clearedChanged) persistClearedKeys()
+        if (added > 0 || droppedCleared > 0) {
             persistJunctions()
             persistSamples()
         }
         return added
     }
-
-    private fun sampleKey(s: SignalSample): String =
-        "${s.junctionId}|${s.atMs}|${s.side}|${s.color}|${s.source}"
 
     private fun junctionId(lat: Double, lng: Double): String =
         "%.4f,%.4f".format(Locale.US, lat, lng)
@@ -570,7 +708,7 @@ object SignalRepository {
     private fun encodeJunctions(list: List<Junction>): String = list.joinToString(";") {
         listOf(it.id, it.name, it.lat.toString(), it.lng.toString(),
             if (it.seeded) "1" else "0", it.createdAtMs.toString(),
-            if (it.freeLeft) "1" else "0", it.missingSide?.name ?: "").joinToString("|")
+            it.missingSide?.name ?: "").joinToString("|")
     }
 
     private fun encodeSamples(list: List<SignalSample>): String = list.joinToString(";") {
@@ -605,9 +743,12 @@ object SignalRepository {
             if (p.size < 6) return@mapNotNull null
             val lat = p[2].toDoubleOrNull() ?: return@mapNotNull null
             val lng = p[3].toDoubleOrNull() ?: return@mapNotNull null
+            // Older builds stored an extra flag at index 6 with missingSide
+            // at 7; current rows carry missingSide at 6. Both parse (a "0"/"1"
+            // at 6 is not a Side name, so it simply yields no missing side).
+            val missingRaw = if (p.size >= 8) p.getOrNull(7) else p.getOrNull(6)
             Junction(p[0], p[1], lat, lng, p[4] == "1", p[5].toLongOrNull() ?: 0L,
-                freeLeft = p.getOrNull(6) == "1",
-                missingSide = p.getOrNull(7)?.takeIf { it.isNotBlank() }
+                missingSide = missingRaw?.takeIf { it.isNotBlank() }
                     ?.let { runCatching { Side.valueOf(it) }.getOrNull() })
         }
 
@@ -640,6 +781,22 @@ object SignalRepository {
         }
 }
 
+/** Stable identity of one sample row across local/cloud copies. */
+internal fun signalSampleKey(s: SignalSample): String =
+    "${s.junctionId}|${s.atMs}|${s.side}|${s.color}|${s.source}"
+
+/** [samples] minus every row the rider explicitly cleared (tombstoned). */
+internal fun withoutClearedSamples(
+    samples: List<SignalSample>,
+    clearedKeys: Set<String>,
+): List<SignalSample> =
+    if (clearedKeys.isEmpty()) samples
+    else samples.filterNot { signalSampleKey(it) in clearedKeys }
+
+/** Weekend day-type for a [Calendar] DAY_OF_WEEK value (Sat/Sun plan). */
+internal fun isWeekendDay(dayOfWeek: Int): Boolean =
+    dayOfWeek == Calendar.SATURDAY || dayOfWeek == Calendar.SUNDAY
+
 /** [list] without the first row equal to [sample]; unchanged when absent. */
 internal fun removeFirstSample(
     list: List<SignalSample>,
@@ -670,17 +827,20 @@ internal const val IRDAI_JUNCTION_ID = "17.4268,78.3357"
  * Kokapet, the cross road east runs to Medicover Hospital, and west along
  * Prism Road.
  *
- * TNGOS: the westbound approach comes FROM Wipro Circle towards My Home
- * Vihanga Road (not from My Home Vihanga Road); eastbound heads back
- * towards Wipro Circle. Southbound keeps the generic wording.
+ * TNGOS (arms west/east/north): heading west the rider came from Wipro
+ * Circle and continues towards Tellapur on Wipro Circle Road (the road
+ * west past TNGOS); heading east, back towards Wipro Circle. The north
+ * arm is My Home Vihanga Road, so heading south the rider comes FROM
+ * My Home Vihanga Road (TNGOS Colony is the locality, not a road there).
  *
  * Wipro Circle: ISB Road follows the GT Reddy axis (NE towards
- * Gachibowli, SW towards Kokapet); the Gopanpally-Wipro Road arm runs
- * west towards My Home Vihanga Road (via TNGOS) and east onto ISB Road.
+ * Gachibowli, SW towards Kokapet); west is Wipro Circle Road towards
+ * Tellapur, and the east arm runs onto Paayilis Road.
  *
- * IRDAI Junction: east towards Wipro Circle, west from Wipro Circle
- * towards My Home Vihanga Road (via TNGOS), south towards Nanakramguda
- * (Road No 2). Northbound keeps the generic wording.
+ * IRDAI Junction (arms west/east/south): west towards Tellapur (via
+ * TNGOS), east towards Wipro Circle; heading north the rider comes
+ * FROM the south arm (Road No 2 / Nanakramguda side). There is no
+ * north arm, so no southbound approach exists.
  * Null for every other junction / unlabelled side.
  */
 internal fun towardsPlaceLabel(junctionId: String, side: Side): String? =
@@ -692,20 +852,21 @@ internal fun towardsPlaceLabel(junctionId: String, side: Side): String? =
             Side.WEST -> "Towards Prism Road"
         }
         TNGOS_JUNCTION_ID -> when (side) {
-            Side.WEST -> "From Wipro Circle towards My Home Vihanga Road"
+            Side.WEST -> "Towards Tellapur"
             Side.EAST -> "Towards Wipro Circle"
+            Side.SOUTH -> "From My Home Vihanga Road"
             else -> null
         }
         WIPRO_JUNCTION_ID -> when (side) {
             Side.NORTH -> "Towards Gachibowli"
             Side.SOUTH -> "Towards Kokapet"
-            Side.EAST -> "Towards ISB Road"
-            Side.WEST -> "Towards My Home Vihanga Road"
+            Side.EAST -> "Towards Paayilis Road"
+            Side.WEST -> "Towards Tellapur"
         }
         IRDAI_JUNCTION_ID -> when (side) {
-            Side.WEST -> "From Wipro Circle towards My Home Vihanga Road"
+            Side.WEST -> "Towards Tellapur"
             Side.EAST -> "Towards Wipro Circle"
-            Side.SOUTH -> "Towards Nanakramguda"
+            Side.NORTH -> "From Nanakramguda"
             else -> null
         }
         else -> null
@@ -725,20 +886,21 @@ internal fun shortPlaceLabel(junctionId: String, side: Side): String? =
             Side.WEST -> "Prism Road"
         }
         TNGOS_JUNCTION_ID -> when (side) {
-            Side.WEST -> "My Home Vihanga Rd"
+            Side.WEST -> "Tellapur"
             Side.EAST -> "Wipro Circle"
+            Side.SOUTH -> "My Home Vihanga Rd"
             else -> null
         }
         WIPRO_JUNCTION_ID -> when (side) {
             Side.NORTH -> "Gachibowli"
             Side.SOUTH -> "Kokapet"
-            Side.EAST -> "ISB Road"
-            Side.WEST -> "My Home Vihanga Rd"
+            Side.EAST -> "Paayilis Road"
+            Side.WEST -> "Tellapur"
         }
         IRDAI_JUNCTION_ID -> when (side) {
-            Side.WEST -> "My Home Vihanga Rd"
+            Side.WEST -> "Tellapur"
             Side.EAST -> "Wipro Circle"
-            Side.SOUTH -> "Nanakramguda"
+            Side.NORTH -> "Nanakramguda"
             else -> null
         }
         else -> null
@@ -808,6 +970,19 @@ internal fun recorderTap(
     next[side] = SideRecording(color, atMs)
     return RecorderTapResult(next, closed)
 }
+
+/**
+ * Estimate from the rider's own timings, falling back to the seeded pool
+ * only when the real recordings do not fit yet. A working real fit always
+ * wins, so re-timed controllers are learned from recordings, not dragged
+ * by the dictated stand-ins.
+ */
+internal fun estimateWithSeedFallback(
+    primary: List<TimingSample>,
+    fallback: List<TimingSample>?,
+): PhaseModel? =
+    PhaseEstimator.estimate(primary)
+        ?: fallback?.let { PhaseEstimator.estimate(it) }
 
 /** Amber (orange) change-over before a green: 1 s orange + 2 s shifting to red. */
 internal const val AMBER_BEFORE_GREEN_MS = 3_000L

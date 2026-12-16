@@ -161,7 +161,10 @@ fun SectionHeading(title: String, trailing: String? = null) {
         Caption(title)
         Spacer(Modifier.weight(1f))
         if (trailing != null) {
-            Text(trailing, style = MaterialTheme.typography.labelSmall, color = JupiterColors.Accent)
+            // Bold, so the red-on-dark label meets the 3:1 large/bold floor
+            // (4.06:1 measured; small regular red text would need 4.5:1).
+            Text(trailing, style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold, color = JupiterColors.Accent)
         }
     }
 }
@@ -178,9 +181,10 @@ fun FuelRing(
     modifier: Modifier = Modifier,
 ) {
     val fraction = bars.coerceIn(0, maxBars) / maxBars.toFloat()
+    val reduced = rememberReducedMotion()
     val animated by animateFloatAsState(
         targetValue = fraction,
-        animationSpec = tween(900, easing = FastOutSlowInEasing),
+        animationSpec = tween(if (reduced) 1 else 900, easing = FastOutSlowInEasing),
         label = "fuel-ring",
     )
     val pct = (fraction * 100).toInt()

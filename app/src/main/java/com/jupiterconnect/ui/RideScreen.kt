@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -108,12 +109,6 @@ private fun RideScreenBody(
     instruction: NavInstruction?,
 ) {
     val live = telemetry.connected && telemetry.ignitionOn
-    val lastSeenMs by RideStore.lastSeenMs.collectAsState()
-    val staleCaption = if (!telemetry.connected && lastSeenMs > 0) {
-        "last seen " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply {
-            timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
-        }.format(java.util.Date(lastSeenMs))
-    } else null
 
     val fuelBars = if (telemetry.connected) telemetry.fuelBars else lastReading.fuelBars
     val rangeKm = if (telemetry.connected && telemetry.distanceToEmptyKm > 0)
@@ -130,6 +125,8 @@ private fun RideScreenBody(
     val odoKm = maxOf(telemetry.odometerKm, lastReading.odometerKm, cloudOdo)
     val tripKm by RideStore.liveTripKm.collectAsState()
     val topSpeed by RideStore.liveTopSpeed.collectAsState()
+    val lowFuel by RideStore.lowFuel.collectAsState()
+    val tripFKm by RideStore.tripFKm.collectAsState()
 
     // Low-fuel pulse runs only while the warning is actually showing.
     val pulseTransition = rememberInfiniteTransition(label = "lowFuelPulse")
@@ -179,7 +176,7 @@ private fun RideScreenBody(
                         icon = Icons.Rounded.LocalGasStation, label = "FUEL",
                         value = "$fuelBars", unit = "/ 6",
                         warning = false, live = telemetry.connected,
-                        caption = staleCaption, modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f),
                     ) {
                         FuelSegments(
                             bars = fuelBars,
@@ -192,7 +189,7 @@ private fun RideScreenBody(
                         value = if (rangeKm > 0) "$rangeKm" else "--",
                         unit = if (rangeKm > 0) "km" else null,
                         warning = false, live = telemetry.connected,
-                        caption = staleCaption, modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f),
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -201,15 +198,31 @@ private fun RideScreenBody(
                         value = if (econ > 0) "$econ" else "--",
                         unit = if (econ > 0) "km/L" else null,
                         warning = false, live = telemetry.connected,
-                        caption = staleCaption, modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f),
                     )
                     MetricTile(
                         icon = Icons.Rounded.DeviceThermostat, label = "ENGINE TEMP",
                         value = if (tempC != 0) "$tempC" else "--",
                         unit = if (tempC != 0) "°C" else null,
                         warning = tempWarning, live = telemetry.connected,
-                        caption = staleCaption, modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f),
                     )
+                }
+                if (lowFuel) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.LocalGasStation, "Reserve",
+                            Modifier.size(16.dp), RideRed,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Reserve · Trip F %.1f km".format(tripFKm),
+                            fontSize = 13.sp, fontWeight = FontWeight.Medium, color = RideRed,
+                        )
+                    }
                 }
             }
         }
@@ -422,7 +435,7 @@ private fun RouteCard(instruction: NavInstruction?) {
     }
 }
 
-/** 42dp pill that launches a navigation app (filled red, or red outline). */
+/** 48dp pill that launches a navigation app (filled red, or red outline). */
 @Composable
 private fun NavAppButton(
     label: String,
@@ -434,7 +447,7 @@ private fun NavAppButton(
     val fg = if (filled) Color.White else RideRed
     Row(
         modifier
-            .height(42.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(50.dp))
             .background(if (filled) RideRed else Color.Transparent)
             .then(if (!filled) Modifier.border(1.dp, RideRed, RoundedCornerShape(50.dp)) else Modifier)
@@ -509,7 +522,6 @@ fun MetricTile(
     unit: String?,
     warning: Boolean,
     live: Boolean,
-    caption: String?,
     modifier: Modifier = Modifier,
     below: (@Composable () -> Unit)? = null,
 ) {
@@ -550,10 +562,6 @@ fun MetricTile(
         if (below != null) {
             Spacer(Modifier.height(8.dp))
             below()
-        }
-        if (caption != null) {
-            Spacer(Modifier.height(6.dp))
-            Text(caption, fontSize = 11.sp, color = RideGrey)
         }
     }
 }

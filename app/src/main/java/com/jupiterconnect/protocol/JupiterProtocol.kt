@@ -309,8 +309,17 @@ fun isPlusCodeText(text: String): Boolean {
     }
 }
 
+/**
+ * Coordinate-like text: four or more digits means raw coordinates (or a
+ * plot/house number string) that the dash would render as digit soup.
+ * Callers must reject such names up front and fall back to a real place or
+ * the fallback city - [buildLocationFrame] blanks them as a last resort, so
+ * a caller that lets one through shows an empty weather place row.
+ */
+fun isCoordinateLikeText(text: String): Boolean = text.count(Char::isDigit) >= 4
+
 fun buildLocationFrame(name: String): ByteArray {
-    val safe = if (name.count(Char::isDigit) >= 4 || isPlusCodeText(name)) "" else name
+    val safe = if (isCoordinateLikeText(name) || isPlusCodeText(name)) "" else name
     return buildNavText(safe, 0x5C)
 }
 

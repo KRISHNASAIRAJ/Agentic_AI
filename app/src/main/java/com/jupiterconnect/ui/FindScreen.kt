@@ -15,6 +15,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Looper
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -82,6 +83,7 @@ import com.jupiterconnect.session.ParkingRepository
 import com.jupiterconnect.session.ParkingSpot
 import com.jupiterconnect.session.Side
 import com.jupiterconnect.session.SignalRepository
+import com.jupiterconnect.session.predictForSide
 import com.jupiterconnect.session.distanceM
 import com.jupiterconnect.transport.ClusterRepository
 import com.jupiterconnect.ui.theme.JupiterColors
@@ -432,7 +434,7 @@ private fun CompassArrow(bearing: Float, heading: Float, available: Boolean) {
             )
         }
         Text(if (available) "Live compass" else "Compass unavailable",
-            fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
+            fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
     }
 }
 
@@ -568,6 +570,21 @@ fun FindScreenV2(
     var signalsView by remember { mutableStateOf(SignalsView.CARD) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var detailSide by remember { mutableStateOf(Side.NORTH) }
+    // Details can be opened from the card or from the junction list; back
+    // (system button and the in-app Back alike) returns to whichever one
+    // opened it. List/List-inner screens step back one level at a time
+    // instead of jumping straight Home.
+    var detailsReturnView by remember { mutableStateOf(SignalsView.CARD) }
+    fun signalsGoBack() {
+        signalsView = when (signalsView) {
+            SignalsView.DETAILS -> detailsReturnView
+            SignalsView.LIST -> SignalsView.CARD
+            SignalsView.CARD -> SignalsView.CARD
+        }
+    }
+    BackHandler(enabled = activeTab == 3 && signalsView != SignalsView.CARD) {
+        signalsGoBack()
+    }
     // Keeps each Signals sub-view's scroll while another one is shown.
     val signalStates = rememberSaveableStateHolder()
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -595,9 +612,12 @@ fun FindScreenV2(
         val fix = current
         if (fix != null && fix.hasBearing()) Side.of(fix.bearing) else Side.of(heading)
     }
-    val model = remember(nearest, liveSide, nowMs / 30_000L, allSamples.size) {
-        nearest?.let { SignalRepository.modelFor(it.id, liveSide, nowMs) }
+    // All sides reconciled together: the card's countdown must never
+    // show this approach green while a sibling approach is green too.
+    val cardModels = remember(nearest, nowMs / 30_000L, allSamples.size) {
+        nearest?.let { SignalRepository.modelsFor(it.id, nowMs) } ?: emptyMap()
     }
+    val model = cardModels[liveSide]
     val sampleCounts = remember(junctions, allSamples) {
         allSamples.groupingBy { it.junctionId }.eachCount()
     }
@@ -606,7 +626,7 @@ fun FindScreenV2(
         distanceM = nearestDistanceM,
         side = liveSide,
         model = model,
-        prediction = model?.predict(nowMs),
+        prediction = predictForSide(cardModels, liveSide, nowMs),
         samples = nearest?.let { sampleCounts[it.id] ?: 0 } ?: 0,
         junctionCount = junctions.size,
         sideCounts = Side.values().map { side ->
@@ -691,6 +711,7 @@ fun FindScreenV2(
                 detailSide = nearest?.let { j ->
                     if (liveSide == j.missingSide) j.sides.first() else liveSide
                 } ?: liveSide
+                detailsReturnView = SignalsView.CARD
                 signalsView = SignalsView.DETAILS
             },
             onOpenSignalList = { signalsView = SignalsView.LIST },
@@ -708,9 +729,10 @@ fun FindScreenV2(
                 onOpen = {
                     selectedId = it.id
                     detailSide = if (liveSide == it.missingSide) it.sides.first() else liveSide
+                    detailsReturnView = SignalsView.LIST
                     signalsView = SignalsView.DETAILS
                 },
-                onBack = { signalsView = SignalsView.CARD },
+                onBack = { signalsGoBack() },
                 onImport = { SignalRepository.importJunctions(it) },
             )
         }
@@ -722,22 +744,18 @@ fun FindScreenV2(
                     Text("This junction no longer exists.", fontSize = 14.sp,
                         color = JupiterColors.OnSurfaceVariant)
                     Spacer(Modifier.height(10.dp))
-                    SecondaryButton("Back", { signalsView = SignalsView.LIST })
+                    SecondaryButton("Back", { signalsGoBack() })
                 }
             } else {
                 val junctionSamples = allSamples.filter { it.junctionId == junction.id }
-                val detailModel = remember(junction.id, detailSide, nowMs / 30_000L,
-                    junctionSamples.size) {
-                    SignalRepository.modelFor(junction.id, detailSide, nowMs)
-                }
-                // Every side's model: together they carry the learned cycle
-                // order (which way the greens fire around the junction).
+                // Every side's model, reconciled into one cycle: they carry
+                // the learned cycle order, and arbitrating among them keeps
+                // two sides from ever showing green at the same moment.
                 val sideModels = remember(junction.id, nowMs / 30_000L,
                     junctionSamples.size) {
-                    junction.sides.mapNotNull { s ->
-                        SignalRepository.modelFor(junction.id, s, nowMs)?.let { s to it }
-                    }.toMap()
+                    SignalRepository.modelsFor(junction.id, nowMs)
                 }
+                val detailModel = sideModels[detailSide]
                 JupiterShell("Signals", "JUNCTION", activeTab, onTab, onSettings) {
                     SignalDetailsContent(
                         junction = junction,
@@ -745,10 +763,9 @@ fun FindScreenV2(
                         side = detailSide,
                         onSide = { detailSide = it },
                         model = detailModel,
-                        prediction = detailModel?.predict(nowMs),
+                        prediction = predictForSide(sideModels, detailSide, nowMs),
                         sideModels = sideModels,
-                        nowMs = nowMs,
-                        onBack = { signalsView = SignalsView.CARD },
+                        onBack = { signalsGoBack() },
                         onRename = { SignalRepository.rename(junction.id, it) },
                         onDelete = {
                             SignalRepository.remove(junction.id)
@@ -757,9 +774,6 @@ fun FindScreenV2(
                         onRecorded = { side, s ->
                             SignalRepository.addRecordedSegment(junction.id, side,
                                 s.color, s.startMs, s.durationMs)
-                        },
-                        onFreeLeft = {
-                            SignalRepository.setFreeLeft(junction.id, it)
                         },
                         autoLearningOn = autoLearningOn,
                         onAutoLearning = { SignalRepository.setAutoLearning(it) },

@@ -2,6 +2,7 @@ package com.jupiterconnect
 
 import com.jupiterconnect.nav.NavInstruction
 import com.jupiterconnect.nav.NavParsing
+import com.jupiterconnect.nav.RoundaboutAlternator
 import com.jupiterconnect.profile.ClusterImageTransfer
 import com.jupiterconnect.session.ColdStartTracker
 import com.jupiterconnect.session.FuelFill
@@ -91,6 +92,10 @@ class ProtocolTest {
         assertEquals("Hyderabad", ClusterPlace.label("17.43159, 78.48670", "Hyderabad"))
         // A geocoder feature name that is a Maps plus code falls back too.
         assertEquals("Hyderabad", ClusterPlace.label("Q8CJP8+X6", "Hyderabad"))
+        // Digit-heavy names (plot/house numbers) must fall back here too:
+        // buildLocationFrame blanks them, so accepting one left the
+        // weather place row empty ("sometimes no location name").
+        assertEquals("Hyderabad", ClusterPlace.label("Plot 1234 Enclave", "Hyderabad"))
         assertEquals("", ClusterPlace.label(null, null))
     }
 
@@ -377,6 +382,30 @@ class ProtocolTest {
         val plain = NavParsing.parse("At the roundabout", "", "", "")
         assertEquals(NavInstruction.ROUNDABOUT, plain.pictogram)
         assertEquals("At the roundabout", plain.maneuver)
+    }
+
+    @Test
+    fun roundabout_exit_line_alternates_with_the_word_until_crossed() {
+        val alt = RoundaboutAlternator()
+        val exit = "EXIT 2 - MG Road"
+        // Starts on the exit line, flips to the word after ~2 s, back to
+        // the exit line after another ~2 s, and keeps alternating.
+        assertEquals(exit, alt.shownLine(exit, 0L))
+        assertEquals(exit, alt.shownLine(exit, 1_500L))
+        assertEquals("ROUNDABOUT", alt.shownLine(exit, 2_000L))
+        assertEquals("ROUNDABOUT", alt.shownLine(exit, 3_500L))
+        assertEquals(exit, alt.shownLine(exit, 4_000L))
+        // Crossing the exit changes the instruction: alternation stops
+        // and the new line shows as-is.
+        assertEquals("Turn left onto Ring Rd", alt.shownLine("Turn left onto Ring Rd", 4_500L))
+        // A later roundabout starts again from its exit line.
+        assertEquals("EXIT 3", alt.shownLine("EXIT 3", 10_000L))
+        assertEquals("ROUNDABOUT", alt.shownLine("EXIT 3", 12_500L))
+        // A different exit line mid-alternation restarts on that exit.
+        assertEquals("EXIT 1", alt.shownLine("EXIT 1", 13_000L))
+        assertTrue(RoundaboutAlternator.isExitLine("EXIT 12"))
+        assertTrue(!RoundaboutAlternator.isExitLine("EXIT"))
+        assertTrue(!RoundaboutAlternator.isExitLine("Take exit 2"))
     }
 
     @Test
@@ -750,6 +779,13 @@ class ProtocolTest {
         assertEquals(WarmupPhase.WARMING, tracker.update(base.copy(engineTempC = 32)).phase)
 
         now += 70_000L
+        // First frame at/above target only opens the confirm window: one
+        // hot frame (glitch/stale merged reading) must not latch 100%.
+        val confirming = tracker.update(base.copy(engineTempC = 60))
+        assertNotEquals(WarmupPhase.READY, confirming.phase)
+        assertEquals(99, confirming.progress)
+
+        now += 16_000L
         val ready = tracker.update(base.copy(engineTempC = 60))
         assertEquals(WarmupPhase.READY, ready.phase)
         assertEquals(57, ready.targetC) // fixed warm-up target
@@ -821,9 +857,103 @@ class ProtocolTest {
         assertTrue(warming.engineTempC < warming.targetC)
 
         now += 90_000L
+        // At target for the first frame: still confirming, not yet READY.
+        assertNotEquals(WarmupPhase.READY, tracker.update(base.copy(engineTempC = 57)).phase)
+        now += 16_000L
         val ready = tracker.update(base.copy(engineTempC = 57))
         assertEquals(WarmupPhase.READY, ready.phase)
         assertEquals(57, ready.targetC)
+    }
+
+    @Test
+    fun restart_mid_warmup_does_not_show_100_percent_below_target() {
+        // Rider installs an update (service restarts) while warming: the
+        // new tracker seeds lastRunMs only minutes old. It used to keep its
+        // initial READY phase, never start a session, and show 100% with
+        // target 0 at a cold 41°C.
+        var now = 1_000_000L
+        val tracker = ColdStartTracker { now }
+        tracker.setLastRunMs(now - 120_000L)
+        val state = tracker.update(
+            com.jupiterconnect.protocol.Telemetry(
+                rpm = 1200, speedKmh = 0, intakeTempC = 25, engineTempC = 41,
+            ))
+        assertNotEquals(WarmupPhase.READY, state.phase)
+        assertEquals(57, state.targetC)
+        assertEquals(41, state.startTemp)
+        assertEquals(0, state.progress)
+        assertTrue(state.engineTempC < state.targetC)
+    }
+
+    @Test
+    fun stale_hot_first_frame_does_not_latch_ready_on_a_cold_engine() {
+        // Just after connect, merged telemetry still carries yesterday's hot
+        // engineTemp until the first real ENGINE frame lands. That used to
+        // latch a session READY (and complete today); when the true cold
+        // reading arrived the card stayed at 100% below target.
+        var now = 1_000_000L
+        val tracker = ColdStartTracker { now }
+        val base = com.jupiterconnect.protocol.Telemetry(
+            rpm = 1200, speedKmh = 0, intakeTempC = 24, engineTempC = 75,
+        )
+        assertEquals(WarmupPhase.READY, tracker.update(base).phase) // stale hot
+
+        now += 2_000L
+        val live = tracker.update(base.copy(engineTempC = 27))
+        assertNotEquals(WarmupPhase.READY, live.phase)
+        assertEquals(27, live.startTemp) // re-anchored at the true cold temp
+        assertEquals(0, live.progress)
+        assertTrue(live.completedDay.isBlank())
+
+        now += 60_000L
+        val warming = tracker.update(base.copy(engineTempC = 42))
+        assertNotEquals(WarmupPhase.READY, warming.phase)
+        assertEquals(50, warming.progress) // (42-27)*100/(57-27)
+    }
+
+    @Test
+    fun cooled_after_ready_drops_below_100_and_recovers_at_target() {
+        var now = 1_000_000L
+        val tracker = ColdStartTracker { now }
+        val base = com.jupiterconnect.protocol.Telemetry(
+            rpm = 1200, speedKmh = 0, intakeTempC = 22, engineTempC = 26,
+        )
+        tracker.update(base)
+        now += 120_000L
+        tracker.update(base.copy(engineTempC = 57)) // opens confirm window
+        now += 16_000L
+        assertEquals(WarmupPhase.READY, tracker.update(base.copy(engineTempC = 57)).phase)
+
+        // Same session, temperature falls back below target: READY must
+        // un-latch and progress must reflect the original 26->57 anchor.
+        now += 30_000L
+        val cooled = tracker.update(base.copy(engineTempC = 50))
+        assertNotEquals(WarmupPhase.READY, cooled.phase)
+        assertEquals(77, cooled.progress) // (50-26)*100/(57-26)
+
+        now += 60_000L
+        tracker.update(base.copy(engineTempC = 57))
+        now += 16_000L
+        assertEquals(WarmupPhase.READY, tracker.update(base.copy(engineTempC = 57)).phase)
+    }
+
+    @Test
+    fun single_spiked_hot_frame_does_not_latch_ready() {
+        var now = 1_000_000L
+        val tracker = ColdStartTracker { now }
+        val base = com.jupiterconnect.protocol.Telemetry(
+            rpm = 1200, speedKmh = 0, intakeTempC = 22, engineTempC = 26,
+        )
+        tracker.update(base)
+        now += 60_000L
+        tracker.update(base.copy(engineTempC = 40))
+        now += 1_000L
+        val spike = tracker.update(base.copy(engineTempC = 85))
+        assertNotEquals(WarmupPhase.READY, spike.phase)
+        now += 1_000L
+        val after = tracker.update(base.copy(engineTempC = 41))
+        assertNotEquals(WarmupPhase.READY, after.phase)
+        assertTrue(after.progress < 100)
     }
 
     @Test
@@ -835,6 +965,8 @@ class ProtocolTest {
         )
         first.update(base)
         now += 120_000L
+        first.update(base.copy(engineTempC = 57)) // opens confirm window
+        now += 16_000L
         val done = first.update(base.copy(engineTempC = 57))
         assertEquals(WarmupPhase.READY, done.phase)
         assertTrue(done.completedDay.isNotBlank())
@@ -871,6 +1003,8 @@ class ProtocolTest {
         )
         first.update(base)
         now += 120_000L
+        first.update(base.copy(engineTempC = 57)) // opens confirm window
+        now += 16_000L
         val doneDay = first.update(base.copy(engineTempC = 57)).completedDay
         assertTrue(doneDay.isNotBlank())
 

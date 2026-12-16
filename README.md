@@ -46,9 +46,7 @@ BLE (API 26+).
 ```powershell
 # local.properties (gitignored) must contain: sdk.dir=<Android SDK path>
 # and supabase.anon.key=<Supabase publishable anon key> — never hardcoded.
-.\gradlew.bat :app:assembleDebug
-
-# or build a release APK signed with your own local keystore
+# Shipping builds are release-only, signed with your own local keystore
 .\gradlew.bat :app:assembleRelease
 adb install -r app\build\outputs\apk\release\app-release.apk
 ```
@@ -144,7 +142,7 @@ disconnect, keepalive every 2 s, and 5/10/20/40/60 s reconnect backoff.
 
 1. **validate-env** — JDK 21, Gradle wrapper, project files
 2. **unit-tests** — JVM tests
-3. **build** — assembles the debug APK and uploads it as an artifact
+3. **build** — assembles the release APK and uploads it as an artifact
 
 ---
 
