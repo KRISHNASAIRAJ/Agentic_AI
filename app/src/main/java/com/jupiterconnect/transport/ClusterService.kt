@@ -2122,6 +2122,16 @@ class ClusterService : Service() {
             RideStore.warmupCompletedDay = state.completedDay
             FrameLog.note("WARMUP completed ${state.completedDay} - backing up to cloud")
             scheduleAppStateBackup()
+        } else if (state.completedDay.isBlank() && state.hasEngineData &&
+            state.message != "Engine off" &&
+            RideStore.warmupCompletedDay == istDay()
+        ) {
+            // The tracker invalidated today's completion (engine cooled
+            // below target again, or an earlier READY came from a stale/
+            // spiked hot frame). Clear the persisted day too, or the next
+            // restart re-reads it and the false 100% comes back.
+            RideStore.warmupCompletedDay = ""
+            FrameLog.note("WARMUP completion invalidated - cleared persisted day")
         }
         // Fire as soon as the Home card shows a completed warm-up. Waiting for
         // a STARTING->READY edge lost the notice when the app connected after
@@ -2163,8 +2173,13 @@ class ClusterService : Service() {
      * it forever. [scheduleWarmupNotice] retries until the dash is free.
      */
     private fun notifyWarmupReady() {
-        if (warmupReadyPending || warmupNoticePrefs().getString("last_day", null) == istDay()) return
+        if (warmupNoticePrefs().getString("last_day", null) == istDay()) return
+        // Stay pending until the dash shows it. Log/schedule once per job:
+        // while the notice job is active this is called on every frame.
+        // If a temperature dip stopped the job before it wrote, re-arm here.
+        val alreadyArmed = warmupReadyPending && warmupNoticeJob?.isActive == true
         warmupReadyPending = true
+        if (alreadyArmed) return
         val s = ClusterRepository.warmup.value
         FrameLog.note(
             "WARMUP ready target=${s.targetC}C start=${s.startTemp}C " +

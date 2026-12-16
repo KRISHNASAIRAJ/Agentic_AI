@@ -382,7 +382,10 @@ private fun ColdStartCardV2() {
     }
     val engineOff = state.message == "Engine off"
     val noData = !state.hasEngineData
-    val ready = state.phase == WarmupPhase.READY && !noData && !engineOff
+    // Belt and braces (same guard as the service's dash notice): never show
+    // READY TO GO while the live temperature is below the target.
+    val ready = state.phase == WarmupPhase.READY && !noData && !engineOff &&
+        state.targetC > 0 && state.engineTempC >= state.targetC
     var expanded by remember { mutableStateOf(false) }
 
     val targetProgress = if (engineOff || noData) 0f

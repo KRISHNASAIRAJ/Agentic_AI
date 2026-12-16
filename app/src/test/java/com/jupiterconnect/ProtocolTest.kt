@@ -779,6 +779,13 @@ class ProtocolTest {
         assertEquals(WarmupPhase.WARMING, tracker.update(base.copy(engineTempC = 32)).phase)
 
         now += 70_000L
+        // First frame at/above target only opens the confirm window: one
+        // hot frame (glitch/stale merged reading) must not latch 100%.
+        val confirming = tracker.update(base.copy(engineTempC = 60))
+        assertNotEquals(WarmupPhase.READY, confirming.phase)
+        assertEquals(99, confirming.progress)
+
+        now += 16_000L
         val ready = tracker.update(base.copy(engineTempC = 60))
         assertEquals(WarmupPhase.READY, ready.phase)
         assertEquals(57, ready.targetC) // fixed warm-up target
@@ -850,9 +857,103 @@ class ProtocolTest {
         assertTrue(warming.engineTempC < warming.targetC)
 
         now += 90_000L
+        // At target for the first frame: still confirming, not yet READY.
+        assertNotEquals(WarmupPhase.READY, tracker.update(base.copy(engineTempC = 57)).phase)
+        now += 16_000L
         val ready = tracker.update(base.copy(engineTempC = 57))
         assertEquals(WarmupPhase.READY, ready.phase)
         assertEquals(57, ready.targetC)
+    }
+
+    @Test
+    fun restart_mid_warmup_does_not_show_100_percent_below_target() {
+        // Rider installs an update (service restarts) while warming: the
+        // new tracker seeds lastRunMs only minutes old. It used to keep its
+        // initial READY phase, never start a session, and show 100% with
+        // target 0 at a cold 41°C.
+        var now = 1_000_000L
+        val tracker = ColdStartTracker { now }
+        tracker.setLastRunMs(now - 120_000L)
+        val state = tracker.update(
+            com.jupiterconnect.protocol.Telemetry(
+                rpm = 1200, speedKmh = 0, intakeTempC = 25, engineTempC = 41,
+            ))
+        assertNotEquals(WarmupPhase.READY, state.phase)
+        assertEquals(57, state.targetC)
+        assertEquals(41, state.startTemp)
+        assertEquals(0, state.progress)
+        assertTrue(state.engineTempC < state.targetC)
+    }
+
+    @Test
+    fun stale_hot_first_frame_does_not_latch_ready_on_a_cold_engine() {
+        // Just after connect, merged telemetry still carries yesterday's hot
+        // engineTemp until the first real ENGINE frame lands. That used to
+        // latch a session READY (and complete today); when the true cold
+        // reading arrived the card stayed at 100% below target.
+        var now = 1_000_000L
+        val tracker = ColdStartTracker { now }
+        val base = com.jupiterconnect.protocol.Telemetry(
+            rpm = 1200, speedKmh = 0, intakeTempC = 24, engineTempC = 75,
+        )
+        assertEquals(WarmupPhase.READY, tracker.update(base).phase) // stale hot
+
+        now += 2_000L
+        val live = tracker.update(base.copy(engineTempC = 27))
+        assertNotEquals(WarmupPhase.READY, live.phase)
+        assertEquals(27, live.startTemp) // re-anchored at the true cold temp
+        assertEquals(0, live.progress)
+        assertTrue(live.completedDay.isBlank())
+
+        now += 60_000L
+        val warming = tracker.update(base.copy(engineTempC = 42))
+        assertNotEquals(WarmupPhase.READY, warming.phase)
+        assertEquals(50, warming.progress) // (42-27)*100/(57-27)
+    }
+
+    @Test
+    fun cooled_after_ready_drops_below_100_and_recovers_at_target() {
+        var now = 1_000_000L
+        val tracker = ColdStartTracker { now }
+        val base = com.jupiterconnect.protocol.Telemetry(
+            rpm = 1200, speedKmh = 0, intakeTempC = 22, engineTempC = 26,
+        )
+        tracker.update(base)
+        now += 120_000L
+        tracker.update(base.copy(engineTempC = 57)) // opens confirm window
+        now += 16_000L
+        assertEquals(WarmupPhase.READY, tracker.update(base.copy(engineTempC = 57)).phase)
+
+        // Same session, temperature falls back below target: READY must
+        // un-latch and progress must reflect the original 26->57 anchor.
+        now += 30_000L
+        val cooled = tracker.update(base.copy(engineTempC = 50))
+        assertNotEquals(WarmupPhase.READY, cooled.phase)
+        assertEquals(77, cooled.progress) // (50-26)*100/(57-26)
+
+        now += 60_000L
+        tracker.update(base.copy(engineTempC = 57))
+        now += 16_000L
+        assertEquals(WarmupPhase.READY, tracker.update(base.copy(engineTempC = 57)).phase)
+    }
+
+    @Test
+    fun single_spiked_hot_frame_does_not_latch_ready() {
+        var now = 1_000_000L
+        val tracker = ColdStartTracker { now }
+        val base = com.jupiterconnect.protocol.Telemetry(
+            rpm = 1200, speedKmh = 0, intakeTempC = 22, engineTempC = 26,
+        )
+        tracker.update(base)
+        now += 60_000L
+        tracker.update(base.copy(engineTempC = 40))
+        now += 1_000L
+        val spike = tracker.update(base.copy(engineTempC = 85))
+        assertNotEquals(WarmupPhase.READY, spike.phase)
+        now += 1_000L
+        val after = tracker.update(base.copy(engineTempC = 41))
+        assertNotEquals(WarmupPhase.READY, after.phase)
+        assertTrue(after.progress < 100)
     }
 
     @Test
@@ -864,6 +965,8 @@ class ProtocolTest {
         )
         first.update(base)
         now += 120_000L
+        first.update(base.copy(engineTempC = 57)) // opens confirm window
+        now += 16_000L
         val done = first.update(base.copy(engineTempC = 57))
         assertEquals(WarmupPhase.READY, done.phase)
         assertTrue(done.completedDay.isNotBlank())
@@ -900,6 +1003,8 @@ class ProtocolTest {
         )
         first.update(base)
         now += 120_000L
+        first.update(base.copy(engineTempC = 57)) // opens confirm window
+        now += 16_000L
         val doneDay = first.update(base.copy(engineTempC = 57)).completedDay
         assertTrue(doneDay.isNotBlank())
 
