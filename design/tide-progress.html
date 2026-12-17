@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Tide-style fuel gauge demo for the Jupiter Connect home screen.">
+<title>Jupiter Connect · Tide fuel gauge</title>
+<!--
+  Tide Progress control adapted for the Jupiter Connect fuel card.
+  Original design and implementation by UI Moments:
+  https://guanmo-ai.github.io/ui-moments/ · MIT License
+  Copyright (c) 2026 guanmo-ai
+  Adapted here under the same MIT License; see the repository LICENSE.
+-->
+<style>
+  :root {
+    color-scheme: dark;
+    --page: #000;
+    --surface: #141416;
+    --raised: #232327;
+    --line: #232327;
+    --ink: #f2f2f4;
+    --muted: #9a9aa2;
+    --accent: #eb0028;
+    --on-accent: #fff;
+    --accent-soft: rgb(235 0 40 / .24);
+    --shadow: 0 1px 2px rgb(0 0 0 / .5), 0 8px 24px rgb(0 0 0 / .35);
+    --spring: cubic-bezier(.3, 1.45, .5, 1);
+    --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    display: grid;
+    place-items: center;
+    padding: 16px;
+    background: var(--page);
+    color: var(--ink);
+    font: 400 14px/1.5 var(--font);
+    -webkit-font-smoothing: antialiased;
+  }
+  .card {
+    width: min(340px, 100%);
+    padding: 18px;
+    border: 1px solid var(--line);
+    border-radius: 22px;
+    background: var(--surface);
+  }
+  .head { display: flex; align-items: center; gap: 12px; }
+  .kicker {
+    margin: 0;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    color: var(--muted);
+  }
+  .badge {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    margin-left: auto;
+    border-radius: 50%;
+    background: #2a1015;
+    color: var(--accent);
+  }
+  .badge svg { width: 17px; height: 17px; }
+  .stage { display: grid; place-items: center; padding: 22px 0 14px; }
+  .tide {
+    position: relative;
+    width: 160px;
+    height: 160px;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--raised);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+    touch-action: manipulation;
+    transition: scale .35s var(--spring);
+  }
+  .tide:active { scale: .96; transition-duration: .12s; }
+  .tide:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+  .tide canvas { display: block; width: 100%; height: 100%; }
+  .meta {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 2px;
+  }
+  .meta strong { font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .meta span { font-size: 12px; color: var(--muted); }
+  .hint { margin: 10px 2px 0; font-size: 12px; color: var(--muted); }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 0s !important; }
+  }
+</style>
+</head>
+<body>
+<main class="card" aria-labelledby="fuel-title">
+  <div class="head">
+    <h1 class="kicker" id="fuel-title">FUEL</h1>
+    <span class="badge" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 21V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v16M4 21h10M5 11h8M17 8l2 2v8a2 2 0 0 1-4 0v-5"/>
+      </svg>
+    </span>
+  </div>
+  <div class="stage">
+    <button class="tide" type="button" aria-label="Fuel level 4 of 6 bars">
+      <canvas aria-hidden="true"></canvas>
+    </button>
+  </div>
+  <div class="meta">
+    <strong id="fuel-bars">4/6</strong>
+    <span id="fuel-litres">3.4 L of 5.1 L</span>
+  </div>
+  <p class="hint">Tap the gauge to change the fuel level.</p>
+</main>
+
+<script>
+  (() => {
+    const root = document.documentElement;
+    const button = document.querySelector('.tide');
+    const canvas = button.querySelector('canvas');
+    const context = canvas.getContext('2d');
+    const barsLabel = document.getElementById('fuel-bars');
+    const litresLabel = document.getElementById('fuel-litres');
+    const MAX_BARS = 6;
+    const TANK_LITRES = 5.1;
+
+    let bars = 4;
+    let target = bars / MAX_BARS;
+    let level = target;
+    let velocity = 0;
+    let slosh = 0.02;
+    let phase = 0;
+    let colors;
+    let frame = 0;
+    let last = 0;
+    let size = 0;
+    let ratio = 1;
+    let onScreen = true;
+
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    const motionEnabled = () => !reduced.matches;
+
+    function readColors() {
+      const style = getComputedStyle(root);
+      colors = Object.fromEntries(
+        ['accent', 'on-accent', 'ink', 'accent-soft']
+          .map(name => [name, style.getPropertyValue('--' + name).trim()]),
+      );
+    }
+
+    function resize() {
+      ratio = Math.min(devicePixelRatio || 1, 2);
+      size = button.clientWidth;
+      canvas.width = Math.round(size * ratio);
+      canvas.height = Math.round(size * ratio);
+      draw();
+    }
+
+    function surface(offset, amplitude, tilt) {
+      const base = size * (1 - level);
+      context.beginPath();
+      context.moveTo(0, size);
+      for (let x = 0; x <= size; x += 2) {
+        const t = x / size;
+        context.lineTo(
+          x,
+          base + Math.sin(t * Math.PI * 2.2 + phase + offset) * amplitude * size + (t - .5) * tilt * size,
+        );
+      }
+      context.lineTo(size, size);
+      context.closePath();
+    }
+
+    function label(color) {
+      context.fillStyle = color;
+      context.font = `650 ${Math.round(size * .2)}px ${getComputedStyle(root).getPropertyValue('--font')}`;
+      context.textAlign = 'center';
+      context.textBaseline = 'middle';
+      context.fillText(Math.round(level * 100) + '%', size / 2, size / 2 + 1);
+    }
+
+    function draw() {
+      if (!size || !colors) return;
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      context.clearRect(0, 0, size, size);
+      const amplitude = level <= .002 || level >= .998 ? 0 : slosh;
+      const tilt = Math.min(.25, Math.max(-.25, velocity * .5));
+      surface(1.6, amplitude * .8, -tilt * .6);
+      context.fillStyle = colors['accent-soft'];
+      context.fill();
+      label(colors.ink);
+      context.save();
+      surface(0, amplitude, tilt);
+      context.fillStyle = colors.accent;
+      context.fill();
+      context.clip();
+      label(colors['on-accent']);
+      context.restore();
+    }
+
+    function step(now) {
+      frame = 0;
+      const dt = Math.min(.034, (now - last) / 1000 || .016);
+      last = now;
+      const acceleration = 46 * (target - level) - 10.5 * velocity;
+      velocity += acceleration * dt;
+      level = Math.min(1, Math.max(0, level + velocity * dt));
+      slosh += (.016 + Math.min(.09, Math.abs(velocity) * .22) - slosh) * Math.min(1, dt * 3.2);
+      phase += dt * (2.2 + Math.abs(velocity) * 6);
+      draw();
+      if (Math.abs(target - level) > .0004 || Math.abs(velocity) > .002) {
+        frame = requestAnimationFrame(step);
+      } else {
+        level = target;
+        velocity = 0;
+        slosh = .016;
+        draw();
+      }
+    }
+
+    function start() {
+      if (frame) cancelAnimationFrame(frame);
+      last = performance.now();
+      frame = requestAnimationFrame(step);
+    }
+
+    function sync() {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      if (!motionEnabled()) {
+        level = target;
+        velocity = 0;
+        slosh = .016;
+        draw();
+        return;
+      }
+      if (onScreen && !document.hidden) start();
+    }
+
+    function updateLabels() {
+      barsLabel.textContent = bars + '/' + MAX_BARS;
+      litresLabel.textContent = (bars / MAX_BARS * TANK_LITRES).toFixed(1) + ' L of ' +
+        TANK_LITRES.toFixed(1) + ' L';
+      button.setAttribute('aria-label', 'Fuel level ' + bars + ' of ' + MAX_BARS + ' bars');
+    }
+
+    button.addEventListener('click', () => {
+      bars = bars >= MAX_BARS ? 0 : bars + 1;
+      target = bars / MAX_BARS;
+      slosh = Math.min(.1, slosh + .03);
+      updateLabels();
+      if (motionEnabled()) {
+        if (onScreen) start();
+      } else {
+        level = target;
+        velocity = 0;
+        draw();
+      }
+    });
+
+    new ResizeObserver(resize).observe(button);
+    new IntersectionObserver(entries => {
+      onScreen = entries[0].isIntersecting;
+      sync();
+    }).observe(button);
+    document.addEventListener('visibilitychange', sync);
+    reduced.addEventListener('change', sync);
+
+    // Read-only hooks used to verify the demo's state changes.
+    window.tideDemo = {
+      get bars() { return bars; },
+      get target() { return target; },
+      get level() { return level; },
+      get running() { return frame !== 0; },
+      get paused() { return !onScreen || document.hidden; },
+    };
+
+    readColors();
+    updateLabels();
+    resize();
+    sync();
+  })();
+</script>
+</body>
+</html>

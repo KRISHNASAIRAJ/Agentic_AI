@@ -111,13 +111,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -702,11 +700,11 @@ fun HomeScreenV2(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    val fuel = if (telemetry.connected) telemetry.fuelBars else lastReading.fuelBars
-                    val pct = (fuel.coerceIn(0, 6) * 100 / 6)
-                    // Disconnected: the last known fuel shows grey with the
-                    // time it was seen, instead of a fresh-looking red 0%.
-                    val ringColor = if (telemetry.connected) JupiterColors.Red
+                    val fuel = (if (telemetry.connected) telemetry.fuelBars
+                        else lastReading.fuelBars).coerceIn(0, 6)
+                    // Disconnected: the last known fuel shows grey, instead of
+                    // a fresh-looking red empty tank.
+                    val fuelColor = if (telemetry.connected) JupiterColors.Red
                         else JupiterColors.OnSurfaceVariant
                     val lastSeenMs by RideStore.lastSeenMs.collectAsState()
                     val lastSeenLabel = remember(lastSeenMs) {
@@ -716,30 +714,13 @@ fun HomeScreenV2(
                             }.format(java.util.Date(lastSeenMs))
                         } else null
                     }
-                    Box(Modifier.size(120.dp).align(Alignment.CenterHorizontally),
-                        contentAlignment = Alignment.Center) {
-                        Canvas(Modifier.size(120.dp)) {
-                            val stroke = 9.dp.toPx()
-                            val inset = stroke / 2 + 3.dp.toPx()
-                            val arc = Size(size.width - inset * 2, size.height - inset * 2)
-                            val top = Offset(inset, inset)
-                            drawArc(JupiterColors.High, 135f, 270f, false, top, arc,
-                                style = Stroke(stroke, cap = StrokeCap.Round))
-                            drawArc(ringColor, 135f, 270f * pct / 100f, false, top, arc,
-                                style = Stroke(stroke, cap = StrokeCap.Round))
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("${fuel.coerceIn(0, 6)}/6", fontSize = 26.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = JupiterColors.OnSurface,
-                                maxLines = 1, softWrap = false)
-                            if (!telemetry.connected && lastSeenLabel != null) {
-                                Spacer(Modifier.height(4.dp))
-                                Text("last seen $lastSeenLabel", fontSize = 11.sp,
-                                    color = JupiterColors.OnSurfaceVariant, maxLines = 1)
-                            }
-                        }
-                    }
+                    TideProgress(
+                        level = fuel / 6f,
+                        modifier = Modifier.size(120.dp).align(Alignment.CenterHorizontally),
+                        label = "$fuel/6",
+                        accent = fuelColor,
+                        contentDescription = "Fuel level",
+                    )
                     // Driving-mode toggle, icon only: tap the scooter to switch
                     // BLE driving mode. Red while connected, grey when not.
                     val driving by ClusterRepository.drivingMode.collectAsState()
@@ -765,9 +746,13 @@ fun HomeScreenV2(
                         )
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text("Capacity 5.1 L", Modifier.align(Alignment.CenterHorizontally),
+                    Text(
+                        if (!telemetry.connected && lastSeenLabel != null)
+                            "seen $lastSeenLabel · 5.1 L" else "Capacity 5.1 L",
+                        Modifier.align(Alignment.CenterHorizontally),
                         fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant,
-                        maxLines = 1)
+                        maxLines = 1,
+                    )
                     Spacer(Modifier.height(14.dp))
                     val engineTempV = if (telemetry.engineTempC != 0) "${telemetry.engineTempC}°" else "--"
                     val batteryV = if (telemetry.batteryVoltage > 0)
