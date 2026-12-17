@@ -1144,6 +1144,42 @@ class ProtocolTest {
     }
 
     @Test
+    fun effective_range_counts_down_from_last_shown_when_cluster_blanks() {
+        // Cluster live value always wins.
+        assertEquals(91, RideAnalytics.effectiveRangeKm(91, 84, 1000.0, 1005.0))
+        // Cluster `--` (0): last shown 84 minus 7 km ridden = 77.
+        assertEquals(77, RideAnalytics.effectiveRangeKm(0, 84, 1000.0, 1007.0))
+        // No kilometres ridden yet: the base itself.
+        assertEquals(84, RideAnalytics.effectiveRangeKm(0, 84, 1000.0, 1000.0))
+        // Overshot the base: clamps at 0, never negative.
+        assertEquals(0, RideAnalytics.effectiveRangeKm(0, 12, 1000.0, 1030.0))
+        // No base anchored yet: nothing to show.
+        assertEquals(0, RideAnalytics.effectiveRangeKm(0, 0, 1000.0, 1007.0))
+        // Odometer behind the anchor (adopted/reset oddities): keep the base.
+        assertEquals(84, RideAnalytics.effectiveRangeKm(0, 84, 1000.0, 990.0))
+    }
+
+    @Test
+    fun full_tank_range_uses_recent_fill_averages() {
+        fun fill(no: Int, date: String, km: Double, litres: Double) = FuelFill(
+            no, date, 0.0, km, litres, 10_000L,
+            if (litres > 0) km / litres else 0.0, "")
+        val fills = listOf(
+            fill(1, "2026-09-01", 240.0, 5.0),   // 48 km/L, outside last 5 usable? included below
+            fill(2, "2026-10-01", 250.0, 5.0),   // 50
+            fill(3, "2026-11-01", 0.0, 0.0),     // unusable, skipped
+            fill(4, "2026-11-15", 270.0, 5.0),   // 54
+            fill(5, "2026-12-01", 260.0, 5.0),   // 52
+        )
+        // Weighted over the usable fills: (240+250+270+260) / 20 L = 51 km/L.
+        assertEquals(51.0, RideAnalytics.recentFillAvgKmpl(fills), 0.001)
+        // Full 5.1 L tank at that average.
+        assertEquals(260, RideAnalytics.fullTankRangeKm(51.0))
+        assertEquals(0, RideAnalytics.fullTankRangeKm(0.0))
+        assertEquals(0.0, RideAnalytics.recentFillAvgKmpl(emptyList()), 0.001)
+    }
+
+    @Test
     fun nav_eta_samples_string_round_trips_for_cloud_backup() {
         val samples = listOf(25 to 30, 10 to 12, 40 to 38)
         assertEquals(

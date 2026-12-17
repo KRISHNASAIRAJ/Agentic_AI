@@ -94,6 +94,7 @@ import com.jupiterconnect.ui.FindScreenV2
 import com.jupiterconnect.ui.MoreScreenV2
 import com.jupiterconnect.ui.HomeScreenV2
 import com.jupiterconnect.ui.AllRidesScreen
+import com.jupiterconnect.ui.RideHistoryScreen
 import com.jupiterconnect.ui.AllServiceIssuesScreen
 import com.jupiterconnect.ui.LiveGraphScreen
 import com.jupiterconnect.ui.WeeklyStatsScreen
@@ -400,6 +401,8 @@ fun JupiterApp() {
     // The Home THIS WEEK card opens the dedicated weekly stats screen.
     var showWeeklyStats by remember { mutableStateOf(false) }
     var showAllRides by remember { mutableStateOf(false) }
+    // The Rides HISTORY bars card icon opens the full month-by-month history.
+    var showRideHistory by remember { mutableStateOf(false) }
     // Widget tap: open Rides (and expand the latest ride when one exists).
     var expandRideId by remember { mutableLongStateOf(-1L) }
     var showAllIssues by remember { mutableStateOf(false) }
@@ -452,12 +455,13 @@ fun JupiterApp() {
     // activity, so the app closed from anywhere. Walk back through the full-
     // screen overlays first, then return to Home from any other tab. From Home
     // itself leave the default behaviour intact so Back still exits the app.
-    BackHandler(enabled = showLiveGraph || showWeeklyStats || showAllRides || showAllIssues ||
-        showAllDevices || selected != 0) {
+    BackHandler(enabled = showLiveGraph || showWeeklyStats || showAllRides || showRideHistory ||
+        showAllIssues || showAllDevices || selected != 0) {
         when {
             showLiveGraph -> showLiveGraph = false
             showWeeklyStats -> showWeeklyStats = false
             showAllRides -> showAllRides = false
+            showRideHistory -> showRideHistory = false
             showAllIssues -> showAllIssues = false
             showAllDevices -> showAllDevices = false
             selected != 0 -> selected = tabHistory.removeLastOrNull() ?: 0
@@ -473,6 +477,7 @@ fun JupiterApp() {
             showLiveGraph -> "graph"
             showWeeklyStats -> "weekly"
             showAllRides -> "rides"
+            showRideHistory -> "ridehistory"
             showAllIssues -> "issues"
             showAllDevices -> "devices"
             else -> "tabs"
@@ -501,6 +506,7 @@ fun JupiterApp() {
                     onBack = { showWeeklyStats = false },
                 )
                 "rides" -> AllRidesScreen(rides = rides, onBack = { showAllRides = false })
+                "ridehistory" -> RideHistoryScreen(rides = rides, onBack = { showRideHistory = false })
                 "issues" -> AllServiceIssuesScreen(onBack = { showAllIssues = false })
                 "devices" -> com.jupiterconnect.ui.AllDevicesScreen(
                     devices = devices,
@@ -558,6 +564,7 @@ fun JupiterApp() {
                 onTab = selectTab,
                 onSettings = { selectTab(4) },
                 onViewAll = { showAllRides = true },
+                onOpenHistory = { showRideHistory = true },
                 initialExpandedRideId = expandRideId.takeIf { it > 0L },
             )
             3 -> FindScreenV2(

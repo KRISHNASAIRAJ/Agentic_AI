@@ -229,6 +229,10 @@ object RideStore {
     private const val KEY_LAST_RIDE_ODO = "last_ride_odo"
     private const val KEY_LAST_FUEL = "last_fuel"
     private const val KEY_LAST_DTE = "last_dte"
+    /** Range countdown base: last cluster-shown (or full-tank estimated) range. */
+    private const val KEY_DTE_BASE = "dte_base_km"
+    /** Odometer at which [KEY_DTE_BASE] was anchored; display counts down from there. */
+    private const val KEY_DTE_ANCHOR_ODO = "dte_anchor_odo"
     private const val KEY_LAST_ECON = "last_econ"
     private const val KEY_LAST_SEEN = "last_seen_ms"
     private const val KEY_LAST_BATTERY = "last_battery"
@@ -625,6 +629,9 @@ object RideStore {
     private var lastSpeedAtMs = 0L
     private var lowFuelStartOdo: Double? = null
     private var lastIssDuration = -1L
+    /** Range countdown base + odometer anchor (see RideAnalytics.effectiveRangeKm). */
+    private var dteBaseKm: Int = 0
+    private var dteAnchorOdoKm: Double = 0.0
 
     fun init(context: Context) {
         if (prefs != null) return
@@ -636,10 +643,21 @@ object RideStore {
         // Cached cloud fuel fills power the Rides monthly history offline.
         FuelLogStore.init(context.applicationContext)
         val p = prefs ?: return
+        val storedOdo = p.getFloat(KEY_LAST_ODO, 0f).toDouble()
+        val storedDte = p.getInt(KEY_LAST_DTE, 0)
+        dteBaseKm = p.getInt(KEY_DTE_BASE, 0)
+        dteAnchorOdoKm = p.getFloat(KEY_DTE_ANCHOR_ODO, 0f).toDouble()
+        if (dteBaseKm <= 0 && storedDte > 0) {
+            // Pre-countdown installs: the stored range was anchored at the
+            // stored odometer, so the countdown continues seamlessly.
+            dteBaseKm = storedDte
+            dteAnchorOdoKm = storedOdo
+        }
         _lastReading.value = LastReading(
-            odometerKm = p.getFloat(KEY_LAST_ODO, 0f).toDouble(),
+            odometerKm = storedOdo,
             fuelBars = p.getInt(KEY_LAST_FUEL, 0),
-            distanceToEmptyKm = p.getInt(KEY_LAST_DTE, 0),
+            distanceToEmptyKm = RideAnalytics.effectiveRangeKm(
+                0, dteBaseKm, dteAnchorOdoKm, storedOdo),
             averageFuelEconomy = p.getInt(KEY_LAST_ECON, 0),
             batteryVoltage = java.lang.Double.longBitsToDouble(p.getLong(KEY_LAST_BATTERY, 0L)),
             engineTempC = p.getInt(KEY_LAST_TEMP, 0),
@@ -702,6 +720,29 @@ object RideStore {
         }
     }
 
+    /** Re-anchor the range countdown base to a fresh value at [odoKm]. */
+    private fun anchorRangeBase(baseKm: Int, odoKm: Double) {
+        if (baseKm <= 0 || odoKm <= 0.0) return
+        dteBaseKm = baseKm
+        dteAnchorOdoKm = odoKm
+    }
+
+    /**
+     * Full-tank range from recent fuel averages: last few fills' weighted
+     * km/L over a full 5.1 L tank, falling back to the all-fills average and
+     * then the cluster's own average economy. 0 when nothing is known.
+     */
+    private fun fullTankRangeEstimateKm(prev: LastReading): Int {
+        val fromFills = RideAnalytics.recentFillAvgKmpl(FuelLogStore.fills.value)
+        val avg = when {
+            fromFills > 0 -> fromFills
+            FuelLogStore.averageMileage > 0 -> FuelLogStore.averageMileage
+            prev.averageFuelEconomy > 0 -> prev.averageFuelEconomy.toDouble()
+            else -> 0.0
+        }
+        return RideAnalytics.fullTankRangeKm(avg)
+    }
+
     /**
      * Adopt a cloud odometer reading when it is ahead of the local last
      * reading. Odometers only grow, so a higher cloud value is always safe
@@ -727,11 +768,13 @@ object RideStore {
         if (t.frameCount <= 0L) return
         val p = prefs ?: return
         val prev = _lastReading.value
+        val readingOdo = if (t.odometerKm > 0) t.odometerKm else prev.odometerKm
+        if (t.distanceToEmptyKm > 0) anchorRangeBase(t.distanceToEmptyKm, readingOdo)
         val reading = prev.copy(
-            odometerKm = if (t.odometerKm > 0) t.odometerKm else prev.odometerKm,
+            odometerKm = readingOdo,
             fuelBars = t.fuelBars,
-            distanceToEmptyKm = if (t.distanceToEmptyKm > 0) t.distanceToEmptyKm
-                else prev.distanceToEmptyKm,
+            distanceToEmptyKm = RideAnalytics.effectiveRangeKm(
+                0, dteBaseKm, dteAnchorOdoKm, readingOdo),
             averageFuelEconomy = if (t.averageFuelEconomy > 0) t.averageFuelEconomy
                 else prev.averageFuelEconomy,
             batteryVoltage = if (t.batteryVoltage > 0) t.batteryVoltage
@@ -746,6 +789,8 @@ object RideStore {
             .putFloat(KEY_LAST_ODO, reading.odometerKm.toFloat())
             .putInt(KEY_LAST_FUEL, reading.fuelBars)
             .putInt(KEY_LAST_DTE, reading.distanceToEmptyKm)
+            .putInt(KEY_DTE_BASE, dteBaseKm)
+            .putFloat(KEY_DTE_ANCHOR_ODO, dteAnchorOdoKm.toFloat())
             .putInt(KEY_LAST_ECON, reading.averageFuelEconomy)
             .putLong(KEY_LAST_BATTERY, java.lang.Double.doubleToRawLongBits(reading.batteryVoltage))
             .putInt(KEY_LAST_TEMP, reading.engineTempC)
@@ -774,9 +819,16 @@ object RideStore {
                 fuelBars > 0,
         )
         if (reading == prev) return
+        // Anchor an adopted cloud range at the current odometer so its
+        // countdown continues from here instead of resetting every update.
+        if (prev.distanceToEmptyKm <= 0 && distanceToEmptyKm > 0) {
+            anchorRangeBase(distanceToEmptyKm.coerceAtLeast(0), prev.odometerKm)
+        }
         _lastReading.value = reading
         prefs?.edit()
             ?.putInt(KEY_LAST_DTE, reading.distanceToEmptyKm)
+            ?.putInt(KEY_DTE_BASE, dteBaseKm)
+            ?.putFloat(KEY_DTE_ANCHOR_ODO, dteAnchorOdoKm.toFloat())
             ?.putInt(KEY_LAST_ECON, reading.averageFuelEconomy)
             ?.putInt(KEY_LAST_FUEL, reading.fuelBars)
             ?.putBoolean(KEY_LAST_HAS, reading.hasData)
@@ -863,20 +915,30 @@ object RideStore {
     fun onFrame(t: Telemetry, primary: Boolean = true, overspeedLimitKmh: Int = 0) {
         val p = prefs ?: return
         if (t.odometerKm > 0) {
-            val reading = _lastReading.value.copy(
+            val prevReading = _lastReading.value
+            // Range base management. The cluster DTE reads 0 both near-empty
+            // and right after a fill, so: a live cluster value re-anchors the
+            // base; bars rising to full (6) while DTE reads 0 re-anchor to
+            // the recent-average full-tank estimate; otherwise the displayed
+            // range counts down from the base by kilometres ridden since.
+            if (t.distanceToEmptyKm > 0) {
+                anchorRangeBase(t.distanceToEmptyKm, t.odometerKm)
+            } else if (t.fuelBars >= 6 &&
+                (prevReading.fuelBars < 6 || dteBaseKm <= 0)) {
+                val estimate = fullTankRangeEstimateKm(prevReading)
+                if (estimate > 0) anchorRangeBase(estimate, t.odometerKm)
+            }
+            val reading = prevReading.copy(
                 odometerKm = t.odometerKm,
                 fuelBars = t.fuelBars,
-                // Preserve-if-zero like economy/battery below: right after a
-                // connect the 0x10 frames arrive before the first 0x19, and
-                // overwriting with 0 erased the remembered range ("-- km").
-                distanceToEmptyKm = if (t.distanceToEmptyKm > 0) t.distanceToEmptyKm
-                    else _lastReading.value.distanceToEmptyKm,
+                distanceToEmptyKm = RideAnalytics.effectiveRangeKm(
+                    t.distanceToEmptyKm, dteBaseKm, dteAnchorOdoKm, t.odometerKm),
                 averageFuelEconomy = if (t.averageFuelEconomy > 0) t.averageFuelEconomy
-                    else _lastReading.value.averageFuelEconomy,
+                    else prevReading.averageFuelEconomy,
                 batteryVoltage = if (t.batteryVoltage > 0) t.batteryVoltage
-                    else _lastReading.value.batteryVoltage,
+                    else prevReading.batteryVoltage,
                 engineTempC = if (t.engineTempC != 0) t.engineTempC
-                    else _lastReading.value.engineTempC,
+                    else prevReading.engineTempC,
                 hasData = true,
             )
             _lastReading.value = reading
@@ -884,6 +946,8 @@ object RideStore {
                 .putFloat(KEY_LAST_ODO, reading.odometerKm.toFloat())
                 .putInt(KEY_LAST_FUEL, reading.fuelBars)
                 .putInt(KEY_LAST_DTE, reading.distanceToEmptyKm)
+                .putInt(KEY_DTE_BASE, dteBaseKm)
+                .putFloat(KEY_DTE_ANCHOR_ODO, dteAnchorOdoKm.toFloat())
                 .putInt(KEY_LAST_ECON, reading.averageFuelEconomy)
                 .putLong(KEY_LAST_BATTERY, java.lang.Double.doubleToRawLongBits(reading.batteryVoltage))
                 .putInt(KEY_LAST_TEMP, reading.engineTempC)

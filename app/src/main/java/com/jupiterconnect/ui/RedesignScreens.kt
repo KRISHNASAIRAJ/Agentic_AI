@@ -151,6 +151,8 @@ import com.jupiterconnect.session.ServiceIssue
 import com.jupiterconnect.sync.SupabaseClient
 import com.jupiterconnect.session.WarmupPhase
 import com.jupiterconnect.session.lastMonthKeys
+import com.jupiterconnect.session.monthCountInclusive
+import com.jupiterconnect.session.monthKeyFor
 import com.jupiterconnect.session.monthlyDistanceKm
 import com.jupiterconnect.traffic.Cities
 import com.jupiterconnect.transport.ClusterRepository
@@ -889,8 +891,11 @@ fun HomeScreenV2(
         // connected reading, headed by when that was seen.
         RedCard {
             // The cluster's distance-to-empty uses the bike's real fuel level
-            // and economy, so the app matches the dash. Fall back to the last
-            // known reading; never fabricate a tank-size estimate.
+            // and economy, so the app matches the dash. When the cluster
+            // reads 0 (near-empty or just filled), lastReading carries the
+            // countdown from the last shown range by kilometres ridden since
+            // (RideStore.effectiveRangeKm), with a full-tank estimate from
+            // recent fill averages right after a fill.
             val dte = if (telemetry.connected && telemetry.distanceToEmptyKm > 0)
                 telemetry.distanceToEmptyKm
             else if (lastReading.distanceToEmptyKm > 0) lastReading.distanceToEmptyKm
@@ -1051,6 +1056,7 @@ fun RidesScreenV2(
     onTab: (Int) -> Unit,
     onSettings: () -> Unit,
     onViewAll: () -> Unit,
+    onOpenHistory: () -> Unit = {},
     initialExpandedRideId: Long? = null,
 ) {
     val total = rides.sumOf { it.distanceKm }
@@ -1117,8 +1123,14 @@ fun RidesScreenV2(
             RedCard { Text("No rides saved yet.", color = JupiterColors.OnSurfaceVariant, fontSize = 13.sp) }
         }
         Spacer(Modifier.height(18.dp))
-        Label("HISTORY · LAST 6 MONTHS")
-        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { Label("HISTORY · LAST 6 MONTHS") }
+            IconButton(onClick = onOpenHistory, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.History, "All history",
+                    tint = JupiterColors.OnSurfaceVariant, modifier = Modifier.size(20.dp))
+            }
+        }
+        Spacer(Modifier.height(6.dp))
         val months = remember(rides, fuelMonths, lastOdo.odometerKm, RideStore.lastRideOdoKm) {
             val fmt = java.text.DateFormatSymbols().shortMonths
             val now = System.currentTimeMillis()
@@ -1440,6 +1452,133 @@ fun AllRidesScreen(rides: List<Ride>, onBack: () -> Unit) {
                     ) {
                         expandedId = if (expandedId == r.startedAt) null else r.startedAt
                     }
+                    }
+                }
+                Spacer(Modifier.height(110.dp))
+            }
+        }
+    }
+}
+
+/**
+ * Full month-by-month history, opened from the history-bars card icon on
+ * the Rides tab (which shows only the last 6 months). Every month from the
+ * earliest ride/fill to now, newest first; a month with rides expands to
+ * its ride cards.
+ */
+@Composable
+fun RideHistoryScreen(rides: List<Ride>, onBack: () -> Unit) {
+    var expandedId by remember { mutableStateOf<Long?>(null) }
+    var expandedMonth by remember { mutableStateOf<Int?>(null) }
+    val coachOn by ClusterRepository.coachComments.collectAsState()
+    val overLimit by ClusterRepository.highSpeedAlertSpeed.collectAsState()
+    val fills by FuelLogStore.fills.collectAsState()
+    val latestFuelPrice = remember(fills) {
+        fills.filter { it.liters > 0 }
+            .maxWithOrNull(compareBy<com.jupiterconnect.session.FuelFill> { it.dateIst }.thenBy { it.no })
+            ?.let { (it.amountPaise / 100.0) / it.liters }
+    }
+    val lastOdo by RideStore.lastReading.collectAsState()
+    val nowMs = remember { System.currentTimeMillis() }
+    val fuelMonths = remember(fills) { FuelLogStore.monthly() }
+    val monthKeys = remember(rides, fuelMonths, nowMs) {
+        val current = monthKeyFor(nowMs)
+        val earliest = listOfNotNull(
+            rides.minByOrNull { it.startedAt }?.let { monthKeyFor(it.startedAt) },
+            fuelMonths.minByOrNull { it.key }?.key,
+        ).minOrNull()
+        val count = if (earliest != null) monthCountInclusive(earliest, current) else 6
+        lastMonthKeys(count, nowMs).reversed()
+    }
+    val kmByKey = remember(rides, fuelMonths, monthKeys, lastOdo.odometerKm) {
+        monthlyDistanceKm(
+            rides = rides,
+            fuelMonths = fuelMonths,
+            currentOdometerKm = lastOdo.odometerKm,
+            nowMs = nowMs,
+            monthCount = monthKeys.size,
+            lastRideOdoKm = RideStore.lastRideOdoKm,
+        )
+    }
+    val ridesByKey = remember(rides) { rides.groupBy { monthKeyFor(it.startedAt) } }
+    val fillsByKey = remember(fuelMonths) { fuelMonths.associateBy { it.key } }
+    val shortMonths = remember { java.text.DateFormatSymbols().shortMonths }
+    Box(Modifier.fillMaxSize().background(JupiterColors.Surface)) {
+        // Fresh scroll state (not persistent): a restored offset pushed the
+        // Weekly Stats header under the status bar on reopen.
+        Column(Modifier.fillMaxSize().verticalScroll(remember { ScrollState(0) })) {
+            Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = JupiterMetrics.Screen,
+                    vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back",
+                        tint = JupiterColors.OnSurface)
+                }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Label("ALL MONTHS")
+                    Text("Ride history", fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
+                        color = JupiterColors.OnSurface)
+                }
+                Spacer(Modifier.size(48.dp))
+            }
+            Column(Modifier.padding(horizontal = JupiterMetrics.Screen)) {
+                Text("${rides.size} rides · ${"%.1f".format(rides.sumOf { it.distanceKm })} km",
+                    fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+                if (rides.isEmpty() && fuelMonths.isEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    RedCard {
+                        Text("No rides saved yet.", color = JupiterColors.OnSurfaceVariant,
+                            fontSize = 13.sp)
+                    }
+                }
+                monthKeys.forEachIndexed { monthIndex, key ->
+                    val monthRides = (ridesByKey[key] ?: emptyList())
+                        .sortedByDescending { it.startedAt }
+                    val expanded = expandedMonth == key
+                    Spacer(Modifier.height(10.dp))
+                    EnterFade(index = minOf(monthIndex, 8), modifier = Modifier.fillMaxWidth()) {
+                        RedCard(modifier = if (monthRides.isEmpty()) Modifier else Modifier.clickable {
+                            expandedMonth = if (expanded) null else key
+                        }) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("${shortMonths[key % 100]} ${key / 100}",
+                                        fontSize = 15.sp, color = JupiterColors.OnSurface)
+                                    val sub = when {
+                                        monthRides.isNotEmpty() ->
+                                            "${monthRides.size} ${if (monthRides.size == 1) "ride" else "rides"}"
+                                        fillsByKey[key] != null ->
+                                            "${fillsByKey[key]?.fills} fills"
+                                        else -> ""
+                                    }
+                                    if (sub.isNotEmpty()) {
+                                        Text(sub, fontSize = 12.sp,
+                                            color = JupiterColors.OnSurfaceVariant)
+                                    }
+                                }
+                                Text("%.0f km".format(kmByKey[key] ?: 0.0),
+                                    fontSize = 18.sp, fontWeight = FontWeight.Medium,
+                                    color = JupiterColors.Accent)
+                            }
+                            if (expanded) {
+                                monthRides.forEach { r ->
+                                    Spacer(Modifier.height(10.dp))
+                                    RideCard(
+                                        r, expandedId == r.startedAt,
+                                        historyDesc = rides,
+                                        overspeedLimitKmh = overLimit,
+                                        coachOn = coachOn,
+                                        fuelPricePerLitreRupees = latestFuelPrice,
+                                    ) {
+                                        expandedId =
+                                            if (expandedId == r.startedAt) null else r.startedAt
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(110.dp))

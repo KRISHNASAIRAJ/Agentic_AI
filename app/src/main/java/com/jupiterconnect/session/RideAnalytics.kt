@@ -247,6 +247,48 @@ object RideAnalytics {
         return (kmpl * estimatedLitres(fuelBars)).roundToInt()
     }
 
+    /** Jupiter 125 tank capacity (litres), as shown on the Fuel card. */
+    const val TANK_CAPACITY_LITRES = 5.1
+
+    /**
+     * Recent fuel economy from the last few fills (newest 5 with a usable
+     * mileage figure), weighted by each fill's litres: total km over total
+     * litres. 0 when no fill carries a mileage.
+     */
+    fun recentFillAvgKmpl(fills: List<FuelFill>): Double {
+        val recent = fills
+            .filter { it.mileageKmpl > 0 && it.liters > 0 && it.distanceKm > 0 }
+            .sortedWith(compareBy<FuelFill> { it.dateIst }.thenBy { it.no })
+            .takeLast(5)
+        val litres = recent.sumOf { it.liters }
+        if (recent.isEmpty() || litres <= 0.0) return 0.0
+        return recent.sumOf { it.distanceKm } / litres
+    }
+
+    /** Full-tank range estimate: recent average economy over a full tank. */
+    fun fullTankRangeKm(avgKmpl: Double): Int =
+        if (avgKmpl > 0) (avgKmpl * TANK_CAPACITY_LITRES).roundToInt() else 0
+
+    /**
+     * Range to display. The cluster shows 0/`--` both when the fuel is low
+     * and right after a fill, so the app counts down from the last base
+     * range (cluster-shown or full-tank estimate) by the kilometres ridden
+     * since that base was anchored to the odometer: last shown 84, ride 7 km,
+     * app shows 77. A live cluster value always wins and re-anchors the base.
+     */
+    fun effectiveRangeKm(
+        clusterDteKm: Int,
+        baseKm: Int,
+        anchorOdometerKm: Double,
+        currentOdometerKm: Double,
+    ): Int {
+        if (clusterDteKm > 0) return clusterDteKm
+        if (baseKm <= 0) return 0
+        if (anchorOdometerKm <= 0.0 || currentOdometerKm <= anchorOdometerKm) return baseKm
+        return (baseKm - (currentOdometerKm - anchorOdometerKm))
+            .roundToInt().coerceAtLeast(0)
+    }
+
     /** Assumed idle burn for a 125 cc scooter (litres/hour at idle). */
     private const val IDLE_LITRES_PER_HOUR = 0.4
 

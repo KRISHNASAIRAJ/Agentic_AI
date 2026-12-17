@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -75,8 +76,11 @@ fun WeeklyStatsScreen(
     var compare by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize().background(JupiterColors.Surface)) {
+        // Plain (non-persistent) scroll state: restoring a previous offset
+        // pushed the header under the status bar on reopen ("This week"
+        // overlapping the carrier icons, kicker scrolled off entirely).
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState())) {
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -236,22 +240,33 @@ private fun WeekDetailDayColumn(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // Fixed-height value area (two lines when comparing) so every bar
-        // shares the same baseline row below it.
+        // shares the same baseline row below it. Each value gets its own
+        // 16dp slot and a 4dp gap separates the zone from the bars: the old
+        // bottom-aligned stack put the grey value exactly at the tallest
+        // bar's top edge, so the bar painted over the text.
         Column(
-            Modifier.height(if (comparing) 32.dp else 18.dp),
+            Modifier.height(if (comparing) 32.dp else 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Bottom,
         ) {
-            if (!isFuture && thisKm > 0f) {
-                Text("%.1f".format(thisKm), fontSize = 11.sp, maxLines = 1,
-                    color = if (isToday) JupiterColors.Accent else JupiterColors.OnSurface,
-                    fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Normal)
+            Box(Modifier.fillMaxWidth().height(16.dp),
+                contentAlignment = Alignment.BottomCenter) {
+                if (!isFuture && thisKm > 0f) {
+                    Text("%.1f".format(thisKm), fontSize = 11.sp, maxLines = 1,
+                        color = if (isToday) JupiterColors.Accent else JupiterColors.OnSurface,
+                        fontWeight = if (isToday) FontWeight.SemiBold else FontWeight.Normal)
+                }
             }
-            if (comparing && (lastKm ?: 0f) > 0f) {
-                Text("%.1f".format(lastKm), fontSize = 11.sp, maxLines = 1,
-                    color = JupiterColors.OnSurfaceVariant)
+            if (comparing) {
+                Box(Modifier.fillMaxWidth().height(16.dp),
+                    contentAlignment = Alignment.BottomCenter) {
+                    if ((lastKm ?: 0f) > 0f) {
+                        Text("%.1f".format(lastKm), fontSize = 11.sp, maxLines = 1,
+                            color = JupiterColors.OnSurfaceVariant)
+                    }
+                }
             }
         }
+        if (comparing) Spacer(Modifier.height(4.dp))
         Row(
             Modifier.height(chartHeight.dp),
             horizontalArrangement = Arrangement.Center,
@@ -330,7 +345,9 @@ private fun bestDayText(stats: WeeklyStats): String {
     val bestIndex = stats.dailyKm.indices.maxByOrNull { stats.dailyKm[it] } ?: return ""
     val bestKm = stats.dailyKm.getOrElse(bestIndex) { 0f }
     if (bestKm <= 0f) return ""
-    return " · Best: ${WeekDetailDayFull[bestIndex]} %.1f km".format(bestKm)
+    // Non-breaking space before "km" so the unit never orphans onto its own
+    // wrapped line (screenshot showed "64.5" ending a line, "km" alone next).
+    return " · Best: ${WeekDetailDayFull[bestIndex]} %.1f\u00A0km".format(bestKm)
 }
 
 private fun weekDeltaText(thisKm: Float, lastKm: Float): String {
