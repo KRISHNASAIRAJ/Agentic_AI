@@ -2730,6 +2730,18 @@ class ClusterService : Service() {
             averageFuelEconomy = state.optInt("economy_kmpl", 0),
             fuelBars = state.optInt("fuel_bars", 0),
         )
+        // Personal ETA samples: uploaded with every app-state sync. Restore
+        // here (newer cloud wins) or an update/reinstall silently resets the
+        // calibration to 0 of 5 and the next upload erases the cloud copy.
+        if (state.has("nav_eta_samples")) {
+            val adopted = RideStore.adoptNavEtaSamplesFromCloud(
+                state.optString("nav_eta_samples", ""),
+                state.optLong("nav_eta_samples_updated_at", 0L))
+            if (adopted) {
+                FrameLog.note(
+                    "ETA samples restored from cloud (${RideStore.navEtaSamples().size})")
+            }
+        }
     }
 
     /** Cloud pull result: total rows in `jc_rides`, and rows newly restored. */
@@ -4156,6 +4168,11 @@ class ClusterService : Service() {
         // makes the values auditable and available before rides are restored.
         o.put("personal_eta_factor", RideAnalytics.personalEtaFactor(
             RideStore.navEtaSamples(), RideStore.rides.value))
+        // The raw samples travel too: only the derived factor was uploaded
+        // before, so a reinstall reset Personal ETA to 0 of 5 for good.
+        o.put("nav_eta_samples",
+            RideStore.serializeNavEtaSamples(RideStore.navEtaSamples()))
+        o.put("nav_eta_samples_updated_at", RideStore.navEtaSamplesUpdatedAtMs)
         RideAnalytics.mileageTrend(FuelLogStore.fills.value)?.let { t ->
             o.put("mileage_ewma", t.ewma)
             o.put("mileage_mean", t.mean)
@@ -4268,6 +4285,11 @@ class ClusterService : Service() {
                     // opened moments earlier without nav must not linger.
                     if (!phoneActive && !alertActive) stopSignalCard()
                     navStep.let { step ->
+                        // Navigation often starts after the BLE link, when
+                        // the ride's Maps ETA was already frozen at -1: capture
+                        // the first ETA seen live so the ride still counts
+                        // toward the personal-ETA calibration.
+                        RideStore.captureMapsEtaForActiveRide(step.etaMinutes)
                         val distance = step.distanceMeters.coerceAtLeast(0)
                         val remaining = step.remainingMeters.coerceAtLeast(0)
                         val eta = if (step.etaMinutes > 0)

@@ -7,6 +7,7 @@ import com.jupiterconnect.profile.ClusterImageTransfer
 import com.jupiterconnect.session.ColdStartTracker
 import com.jupiterconnect.session.FuelFill
 import com.jupiterconnect.session.RideAnalytics
+import com.jupiterconnect.session.RideStore
 import com.jupiterconnect.session.SpeedFusion
 import com.jupiterconnect.session.Ride
 import com.jupiterconnect.session.WarmupPhase
@@ -1112,6 +1113,47 @@ class ProtocolTest {
                 durationMin = 30, mapsEtaMinutes = 30)
         }
         assertEquals(1.0, RideAnalytics.personalEtaFactor(emptyList(), rides), 0.001)
+    }
+
+    @Test
+    fun eta_calibration_count_matches_the_factor_source() {
+        fun ride(eta: Int, minutes: Long) = Ride(
+            startedAt = 0L, endedAt = minutes * 60_000L, distanceKm = 5.0,
+            avgSpeedKmh = 20.0, topSpeedKmh = 50, durationMin = minutes,
+            mapsEtaMinutes = eta,
+        )
+        // No sessions yet: the card must count the cloud-backed ride samples,
+        // not sit at "0 of 5" while rides are already calibrating.
+        val rides = listOf(ride(10, 12), ride(20, 25), ride(-1, 30), ride(15, 0))
+        assertEquals(2, RideAnalytics.etaCalibrationCount(emptyList(), rides))
+        // Once sessions reach the minimum they are the count (and the source).
+        val sessions = List(6) { 25 to 30 }
+        assertEquals(6, RideAnalytics.etaCalibrationCount(sessions, rides))
+    }
+
+    @Test
+    fun nav_session_sample_rejects_previews_and_stale_sessions() {
+        val start = 1_000_000L
+        assertEquals(25 to 30, RideAnalytics.navSessionSample(25, start, start + 30 * 60_000L))
+        // Route preview cancelled after a minute: not a sample.
+        assertEquals(null, RideAnalytics.navSessionSample(25, start, start + 60_000L))
+        // Session persisted across days (stale mirror): not a sample.
+        assertEquals(null, RideAnalytics.navSessionSample(25, start, start + 26 * 3_600_000L))
+        assertEquals(null, RideAnalytics.navSessionSample(0, start, start + 30 * 60_000L))
+        assertEquals(null, RideAnalytics.navSessionSample(25, 0L, start + 30 * 60_000L))
+    }
+
+    @Test
+    fun nav_eta_samples_string_round_trips_for_cloud_backup() {
+        val samples = listOf(25 to 30, 10 to 12, 40 to 38)
+        assertEquals(
+            samples,
+            RideStore.parseNavEtaSamples(RideStore.serializeNavEtaSamples(samples)))
+        assertTrue(RideStore.parseNavEtaSamples("").isEmpty())
+        // Junk segments (old corrupt writes) are dropped, valid ones survive.
+        assertEquals(
+            listOf(25 to 30),
+            RideStore.parseNavEtaSamples("junk,25:30,0:5,7:0,9"))
     }
 
     @Test

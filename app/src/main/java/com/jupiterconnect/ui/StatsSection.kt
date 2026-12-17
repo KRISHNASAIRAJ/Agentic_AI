@@ -85,8 +85,9 @@ private val StatAmber = Color(0xFFF2A600)
  */
 @Composable
 fun StatsSection(rides: List<Ride>, fills: List<FuelFill>) {
-    val etaSessions = RideStore.navEtaSamples().size
-    val factor = RideAnalytics.personalEtaFactor(RideStore.navEtaSamples(), rides)
+    val navSamples = RideStore.navEtaSamples()
+    val etaSessions = RideAnalytics.etaCalibrationCount(navSamples, rides)
+    val factor = RideAnalytics.personalEtaFactor(navSamples, rides)
     val trend = remember(fills) { RideAnalytics.mileageTrend(fills) }
     val mileageMonths = remember(fills) {
         val dates = fills.mapNotNull { f ->
@@ -678,7 +679,7 @@ fun EtaCard(factor: Double, sessions: Int, modifier: Modifier = Modifier) {
             }
             Spacer(Modifier.weight(1f))
             if (sessions >= 5) {
-                Text("Personalised from $sessions sessions", fontSize = 12.sp, color = StatGrey)
+                Text("Personalised from $sessions", fontSize = 12.sp, color = StatGrey)
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     repeat(5) { i ->
@@ -700,7 +701,7 @@ fun EtaCard(factor: Double, sessions: Int, modifier: Modifier = Modifier) {
         }
         if (sessions < 5) {
             Spacer(Modifier.height(10.dp))
-            Text("Calibrating · $sessions of 5 sessions", fontSize = 12.sp, color = StatGrey)
+            Text("Calibrating · $sessions of 5", fontSize = 12.sp, color = StatGrey)
         }
     }
 }

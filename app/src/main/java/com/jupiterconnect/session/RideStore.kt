@@ -250,6 +250,12 @@ object RideStore {
     private const val KEY_ALL_TIME_TOP = "all_time_top"
     /** Navigation sessions: "eta:actual,..." for the personal ETA factor. */
     private const val KEY_NAV_ETA_SAMPLES = "nav_eta_samples"
+    /** Wall-clock of the last nav-ETA sample write; cloud restore is newer-wins. */
+    private const val KEY_NAV_ETA_UPDATED_AT = "nav_eta_samples_updated_at"
+    /** In-flight navigation session, mirrored to prefs so an app update or
+     *  listener rebind mid-route cannot lose the sample (start ms + Maps ETA). */
+    private const val KEY_NAV_SESSION_START = "nav_session_start_ms"
+    private const val KEY_NAV_SESSION_ETA = "nav_session_eta_min"
     /** Per-trip-meter cluster values: distance (km, float) + average economy. */
     private const val KEY_TRIP_A_KM = "trip_a_km"
     private const val KEY_TRIP_A_EC = "trip_a_ec"
@@ -453,9 +459,8 @@ object RideStore {
      * paired with the minutes it actually took. Kept separate from rides so a
      * route that starts mid-ride still counts.
      */
-    fun navEtaSamples(): List<Pair<Int, Int>> =
-        (prefs?.getString(KEY_NAV_ETA_SAMPLES, "").orEmpty())
-            .split(',')
+    fun parseNavEtaSamples(raw: String): List<Pair<Int, Int>> =
+        raw.split(',')
             .mapNotNull { part ->
                 val bits = part.split(':')
                 if (bits.size == 2) {
@@ -465,13 +470,83 @@ object RideStore {
                 } else null
             }
 
+    fun serializeNavEtaSamples(samples: List<Pair<Int, Int>>): String =
+        samples.joinToString(",") { "${it.first}:${it.second}" }
+
+    fun navEtaSamples(): List<Pair<Int, Int>> =
+        parseNavEtaSamples(prefs?.getString(KEY_NAV_ETA_SAMPLES, "").orEmpty())
+
+    /** When the samples were last written locally; 0 = never (fresh install). */
+    val navEtaSamplesUpdatedAtMs: Long
+        get() = prefs?.getLong(KEY_NAV_ETA_UPDATED_AT, 0L) ?: 0L
+
     /** Store one completed navigation session, keeping the most recent 30. */
     fun addNavEtaSample(etaMinutes: Int, actualMinutes: Int) {
+        if (etaMinutes <= 0 || actualMinutes <= 0) return
         val updated = (navEtaSamples() + (etaMinutes to actualMinutes)).takeLast(30)
         prefs?.edit()
-            ?.putString(KEY_NAV_ETA_SAMPLES,
-                updated.joinToString(",") { "${it.first}:${it.second}" })
+            ?.putString(KEY_NAV_ETA_SAMPLES, serializeNavEtaSamples(updated))
+            ?.putLong(KEY_NAV_ETA_UPDATED_AT, System.currentTimeMillis())
             ?.apply()
+    }
+
+    /**
+     * Adopt the cloud copy of the samples when it is newer than the local
+     * list. The samples used to live only in local prefs, so every
+     * reinstall/update-with-clear reset Personal ETA to 0 of 5 and the next
+     * app-state upload overwrote the cloud copy with the empty list.
+     */
+    fun adoptNavEtaSamplesFromCloud(serialized: String, updatedAtMs: Long): Boolean {
+        val cloud = parseNavEtaSamples(serialized)
+        if (cloud.isEmpty() || updatedAtMs <= navEtaSamplesUpdatedAtMs) return false
+        prefs?.edit()
+            ?.putString(KEY_NAV_ETA_SAMPLES, serializeNavEtaSamples(cloud.takeLast(30)))
+            ?.putLong(KEY_NAV_ETA_UPDATED_AT, updatedAtMs)
+            ?.apply()
+        return true
+    }
+
+    /** Mirror a starting navigation session to prefs (survives rebinds). */
+    fun beginNavEtaSession(startMs: Long, etaMinutes: Int) {
+        if (startMs <= 0L || etaMinutes <= 0) return
+        prefs?.edit()
+            ?.putLong(KEY_NAV_SESSION_START, startMs)
+            ?.putInt(KEY_NAV_SESSION_ETA, etaMinutes)
+            ?.apply()
+    }
+
+    /** The persisted in-flight session as (startMs, Maps ETA), or null. */
+    fun pendingNavEtaSession(): Pair<Long, Int>? {
+        val start = prefs?.getLong(KEY_NAV_SESSION_START, 0L) ?: 0L
+        val eta = prefs?.getInt(KEY_NAV_SESSION_ETA, 0) ?: 0
+        return if (start > 0L && eta > 0) start to eta else null
+    }
+
+    /**
+     * Close the persisted session: record its sample when the route span is
+     * believable (2 min to 12 h) and always clear the mirror. Returns true
+     * when a sample was stored.
+     */
+    fun finishNavEtaSession(nowMs: Long): Boolean {
+        val (start, eta) = pendingNavEtaSession() ?: return false
+        prefs?.edit()
+            ?.putLong(KEY_NAV_SESSION_START, 0L)
+            ?.putInt(KEY_NAV_SESSION_ETA, 0)
+            ?.apply()
+        val sample = RideAnalytics.navSessionSample(eta, start, nowMs) ?: return false
+        addNavEtaSample(sample.first, sample.second)
+        return true
+    }
+
+    /**
+     * First Maps ETA seen while a ride is live. Navigation usually starts
+     * after the BLE link (pendingMapsEtaMinutes is only read at connect), so
+     * without this those rides carried no ETA sample at all.
+     */
+    fun captureMapsEtaForActiveRide(etaMinutes: Int) {
+        if (active && rideMapsEtaMinutes <= 0 && etaMinutes > 0) {
+            rideMapsEtaMinutes = etaMinutes
+        }
     }
 
     // Idle burn ~0.5 L/h for a 125cc, petrol CO2 ~2.31 kg/L.

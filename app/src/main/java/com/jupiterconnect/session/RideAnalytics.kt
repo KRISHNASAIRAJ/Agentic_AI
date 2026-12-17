@@ -55,6 +55,28 @@ object RideAnalytics {
         return etaFactor(rides)
     }
 
+    /**
+     * Samples actually driving the factor: navigation sessions once they
+     * reach the minimum, otherwise the ride-based fallback count. The ETA
+     * card shows this so its "n of 5" cannot sit at 0 while rides (which are
+     * cloud-backed with their Maps ETA) are already calibrating the factor.
+     */
+    fun etaCalibrationCount(sessions: List<Pair<Int, Int>>, rides: List<Ride>): Int =
+        if (sessions.size >= MIN_ETA_RIDES) sessions.size
+        else rides.count { it.mapsEtaMinutes > 0 && it.durationMin > 0 }
+
+    /**
+     * One finished navigation session as (Maps ETA, actual minutes). Spans
+     * under 2 minutes are route previews/cancels and spans over 12 hours are
+     * a stale persisted session, so both yield no sample.
+     */
+    fun navSessionSample(etaMinutes: Int, startMs: Long, nowMs: Long): Pair<Int, Int>? {
+        if (etaMinutes <= 0 || startMs <= 0L || nowMs <= startMs) return null
+        val actualMin = ((nowMs - startMs) / 60_000L).toInt()
+        if (actualMin < 2 || actualMin > 12 * 60) return null
+        return etaMinutes to actualMin
+    }
+
     data class MileageTrend(
         val ewma: Double,
         val mean: Double,
