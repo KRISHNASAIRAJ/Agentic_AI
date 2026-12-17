@@ -102,6 +102,9 @@ fun StatsSection(rides: List<Ride>, fills: List<FuelFill>) {
     val idleCost = remember(rides) {
         RideAnalytics.idleFuelCostRupees(rides, System.currentTimeMillis())
     }
+    val issStats = remember(rides) {
+        RideAnalytics.issStats(rides, System.currentTimeMillis())
+    }
     val lastReading by RideStore.lastReading.collectAsState()
     val advice = remember(rides, lastReading.odometerKm) {
         RideAnalytics.serviceAdvice(rides, lastReading.odometerKm)
@@ -140,7 +143,7 @@ fun StatsSection(rides: List<Ride>, fills: List<FuelFill>) {
             }
         }
         StatEnter(2) {
-            EcoScoreCard(eco = eco, idleCostRupees = idleCost)
+            EcoScoreCard(eco = eco, idleCostRupees = idleCost, issStats = issStats)
         }
         StatEnter(3) {
             HealthCard(health = health)
@@ -383,6 +386,7 @@ fun EcoScoreCard(
     eco: RideAnalytics.EcoScore?,
     modifier: Modifier = Modifier,
     idleCostRupees: Int = 0,
+    issStats: RideAnalytics.IssStats? = null,
 ) {
     StatCard(modifier) {
         StatHeader(Icons.Rounded.Eco, "ECO SCORE") {
@@ -410,6 +414,18 @@ fun EcoScoreCard(
                 "Idle fuel, last 30 days ≈ ₹$idleCostRupees",
                 fontSize = 11.sp,
                 color = if (idleCostRupees >= 200) StatAmber else StatGrey,
+            )
+        }
+        if (issStats != null) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (issStats.avgStopSeconds > 0) {
+                    "ISS stops, last 30 days ${issStats.stops} · avg ${issStats.avgStopSeconds}s"
+                } else {
+                    "ISS stops, last 30 days ${issStats.stops}"
+                },
+                fontSize = 11.sp,
+                color = StatGrey,
             )
         }
     }

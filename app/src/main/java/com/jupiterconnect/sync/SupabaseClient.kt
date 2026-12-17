@@ -268,6 +268,16 @@ object SupabaseClient {
                     cruiseRpmPerKmh = o.optDouble("cruise_rpm_per_kmh", 0.0),
                     zeroToSixtyRaw = o.optInt("zero_to_sixty_raw", 0),
                     maxEngineTempC = o.optInt("max_engine_temp_c", 0),
+                    // No cloud columns yet (same pattern as above): read 0
+                    // until they exist; a future column just works.
+                    issStops = o.optInt("iss_stops", 0),
+                    clusterAvgSpeedKmh = o.optInt("cluster_avg_speed_kmh", 0),
+                    injVolDelta = o.optInt("inj_vol_delta", 0),
+                    engineRunDelta = o.optInt("engine_run_delta", 0),
+                    distTravDelta = o.optInt("dist_trav_delta", 0),
+                    injTimeMax = o.optInt("inj_time_max", 0),
+                    isgBlinkMax = o.optInt("isg_blink_max", 0),
+                    otaMax = o.optInt("ota_max", 0),
                 )
             }.getOrNull()
         }

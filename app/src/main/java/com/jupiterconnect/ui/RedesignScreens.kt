@@ -144,6 +144,7 @@ import com.jupiterconnect.session.FuelLogStore
 import com.jupiterconnect.session.Ride
 import com.jupiterconnect.session.RideAnalytics
 import com.jupiterconnect.session.RideCommentaryEngine
+import com.jupiterconnect.session.UnusedMetrics
 import com.jupiterconnect.session.nextServiceFromRecords
 import com.jupiterconnect.session.RideStore
 import com.jupiterconnect.session.ServiceIssue
@@ -1225,6 +1226,19 @@ fun RidesScreenV2(
                     Spacer(Modifier.height(12.dp))
                     Text("Idle ${r.idleMin} min · Max ${r.topSpeedKmh} km/h",
                         fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+                    if (r.clusterAvgSpeedKmh > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("Cluster avg ${r.clusterAvgSpeedKmh} km/h",
+                            fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+                    }
+                    if (r.issStops > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        val avgStop = UnusedMetrics.issStopSeconds(r.issMs / 1000L, r.issStops)
+                        Text(
+                            if (avgStop > 0) "ISS stops ${r.issStops} · avg ${avgStop}s"
+                            else "ISS stops ${r.issStops}",
+                            fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+                    }
                     if (coach != null) {
                         Spacer(Modifier.height(12.dp))
                         RideCoachBlock(coach)
@@ -1350,6 +1364,19 @@ private fun RideCard(
             val eco = RideAnalytics.ecoScore(r)
             Text("Idle ${r.idleMin} min · Eco ${eco.score}/100",
                 fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+            if (r.clusterAvgSpeedKmh > 0) {
+                Spacer(Modifier.height(4.dp))
+                Text("Cluster avg ${r.clusterAvgSpeedKmh} km/h",
+                    fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+            }
+            if (r.issStops > 0) {
+                Spacer(Modifier.height(4.dp))
+                val avgStop = UnusedMetrics.issStopSeconds(r.issMs / 1000L, r.issStops)
+                Text(
+                    if (avgStop > 0) "ISS stops ${r.issStops} · avg ${avgStop}s"
+                    else "ISS stops ${r.issStops}",
+                    fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+            }
             if (coach != null) {
                 Spacer(Modifier.height(12.dp))
                 RideCoachBlock(coach)

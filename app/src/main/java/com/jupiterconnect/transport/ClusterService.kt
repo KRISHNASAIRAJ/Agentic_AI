@@ -925,6 +925,8 @@ class ClusterService : Service() {
     // Fault-card edge/timer state (see checkFaultCards).
     private var prevMilOn = false
     private var prevFuelSensorFault = false
+    private var prevIsgBlinkCode = 0
+    private var prevOtaStatus = 0
     private var chargingSinceMs = 0L
     private var chargingCardShown = false
     private var indicatorSinceMs = 0L
@@ -4916,7 +4918,7 @@ class ClusterService : Service() {
 
     /**
      * Edge-triggered fault/reminder cards on the message pair: check-engine
-     * (MIL) and fuel-sensor faults on their rising edge, sustained
+     * (MIL), fuel-sensor and ISG faults on their rising edge, sustained
      * charging-low while revving, and an indicator left on at riding speed.
      * Never steals the dash from a phone card, the signal card or the
      * overspeed burst; DND is honoured inside sendPhoneEvent.
@@ -4943,6 +4945,21 @@ class ClusterService : Service() {
             )
         }
         prevFuelSensorFault = t.fuelSensorFault
+        // ISG blink code: value-gated twin of the MIL card. A bike that never
+        // reports a non-zero code sees no behaviour change at all.
+        if (t.isgBlinkCode > 0 && prevIsgBlinkCode == 0 && clearToSend) {
+            sendPhoneEvent(
+                isCall = false, text = "ISG FAULT CODE ${t.isgBlinkCode}",
+                holdMs = 8_000L, senderName = "FAULT",
+            )
+        }
+        prevIsgBlinkCode = t.isgBlinkCode
+        // OTA status is log-only for now: the per-ride METRICS line records
+        // its max; an edge here just timestamps the change in the frame log.
+        if (t.otaStatus != prevOtaStatus) {
+            FrameLog.note("OTA status ${prevOtaStatus} -> ${t.otaStatus}")
+            prevOtaStatus = t.otaStatus
+        }
 
         val chargingLow = t.ignitionOn && t.rpm >= 2500 &&
             t.batteryVoltage > 0.0 && t.batteryVoltage < 12.9

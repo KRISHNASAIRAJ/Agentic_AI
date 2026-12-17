@@ -1061,6 +1061,29 @@ private fun DisplaySubScreen() {
     val status by ClusterRepository.settingsStatus.collectAsState()
     val tripA by RideStore.tripA.collectAsState()
     val tripB by RideStore.tripB.collectAsState()
+    val telemetry by ClusterRepository.telemetry.collectAsState()
+    // Raw cluster-reported values, shown only when the dash actually reports
+    // them (0 = never seen on this bike). Backlight is the raw high-nibble
+    // value, not the 1-5 slider above — its scale is calibrated from the
+    // per-ride METRICS frame-log line.
+    val clusterInfo = buildList {
+        if (telemetry.softwareVersion > 0 || telemetry.vehicleModel > 0 ||
+            telemetry.backlightMode > 0
+        ) {
+            if (telemetry.clusterTheme in 0..3) {
+                add("Theme" to "${telemetry.clusterTheme + 1} of 4")
+            }
+            if (telemetry.softwareVersion > 0) {
+                add("Software" to "${telemetry.softwareVersion}")
+            }
+            if (telemetry.vehicleModel > 0) {
+                add("Model" to "${telemetry.vehicleModel}")
+            }
+            if (telemetry.backlightMode > 0) {
+                add("Dash brightness" to "${telemetry.backlightMode}")
+            }
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         MoreCard(Modifier.fillMaxWidth()) {
             Text("BRIGHTNESS", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
@@ -1102,6 +1125,24 @@ private fun DisplaySubScreen() {
                 TripTile("Trip B", Modifier.weight(1f), tripB,
                     onShow = { ClusterRepository.sendTrip(1, false) },
                     onReset = { ClusterRepository.sendTrip(1, true) })
+            }
+        }
+        if (clusterInfo.isNotEmpty()) {
+            MoreCard(Modifier.fillMaxWidth()) {
+                Text("CLUSTER", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+                Spacer(Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    clusterInfo.forEach { (label, value) ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(label, Modifier.weight(1f), fontSize = 13.sp, color = MoreGrey)
+                            Text(value, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                                color = Color.White)
+                        }
+                    }
+                }
             }
         }
     }

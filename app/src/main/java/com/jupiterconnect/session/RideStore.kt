@@ -3,6 +3,7 @@ package com.jupiterconnect.session
 import android.content.Context
 import android.content.SharedPreferences
 import com.jupiterconnect.debug.CarbonLog
+import com.jupiterconnect.debug.FrameLog
 import com.jupiterconnect.protocol.Telemetry
 import com.jupiterconnect.widget.WidgetUpdater
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,6 +79,29 @@ data class Ride(
     /** Highest engine temperature seen this ride (°C). A rising peak trend
      *  points at cooling/airflow/oil issues before they become overheats. */
     val maxEngineTempC: Int = 0,
+    /**
+     * Previously-unused cluster fields captured per ride (fields 26+; older
+     * rows parse as 0, UI hides them). The `METRICS` frame-log line carries
+     * the full first/last/min/max set for calibration; only the unit-safe
+     * subset is persisted here: ISS stops (issCount delta), the cluster's
+     * trip average speed, and the raw `0x18` counter deltas / maxima whose
+     * scale is calibrated from that log before any figure is derived.
+     */
+    val issStops: Int = 0,
+    /** Latest non-zero cluster trip average speed this ride (0x10 byte 7). */
+    val clusterAvgSpeedKmh: Int = 0,
+    /** fuelInjectionVolume counter delta this ride (raw unit, uncalibrated). */
+    val injVolDelta: Int = 0,
+    /** engineRunTime counter delta this ride (raw unit, uncalibrated). */
+    val engineRunDelta: Int = 0,
+    /** distanceTravelledKm delta this ride (raw unit, uncalibrated). */
+    val distTravDelta: Int = 0,
+    /** Highest fuelInjectionTime seen this ride (raw unit, uncalibrated). */
+    val injTimeMax: Int = 0,
+    /** Highest ISG blink code seen this ride (0 = never reported). */
+    val isgBlinkMax: Int = 0,
+    /** Highest OTA status seen this ride (0 = never reported). */
+    val otaMax: Int = 0,
 ) {
     val dateLabel: String
         get() {
@@ -496,6 +520,8 @@ object RideStore {
     private val rideCruiseRatios = mutableListOf<Double>()
     private var rideZeroToSixtyRaw = 0
     private var rideMaxEngineTempC = 0
+    /** Previously-unused fields probe (see UnusedMetrics); reset per ride. */
+    private val rideUnusedMetrics = UnusedMetricsAccumulator()
     // Coach counters (see Ride fields). Harsh events need a previous primary
     // speed and a cooldown so one manoeuvre is counted once, not per frame.
     private var rideOverspeedMs = 0L
@@ -738,6 +764,7 @@ object RideStore {
         rideCruiseRatios.clear()
         rideZeroToSixtyRaw = 0
         rideMaxEngineTempC = 0
+        rideUnusedMetrics.reset()
         rideOverspeedMs = 0L
         rideOverspeedMaxKmh = 0
         rideHarshBrakeCount = 0
@@ -810,6 +837,10 @@ object RideStore {
             }
         }
         if (t.zeroToSixtyRaw > 0) rideZeroToSixtyRaw = t.zeroToSixtyRaw
+        // Previously-unused fields: passive probe only (see UnusedMetrics).
+        // Telemetry is a merged snapshot, so observing on any frame type is
+        // correct; gated on `active` so the resume grace keeps one ride total.
+        if (active) rideUnusedMetrics.observe(t)
         if (active && t.engineTempC > rideMaxEngineTempC) {
             rideMaxEngineTempC = t.engineTempC
         }
@@ -994,6 +1025,10 @@ object RideStore {
         // Checkpoint now: if the phone is killed during the outage, the saved
         // ride is still complete up to the last frame we received.
         persistRideSnapshot()
+        // One calibration line per disconnect for the previously-unused
+        // fields (see UnusedMetrics). A resumed ride logs again with its
+        // cumulative totals when it finally ends.
+        FrameLog.note(rideUnusedMetrics.logLine())
         pendingMapsEtaMinutes = -1
         // The ride is now saved locally: refresh the Last ride widget.
         appContext?.let { WidgetUpdater.refresh(it) }
@@ -1014,6 +1049,7 @@ object RideStore {
         rideCruiseRatios.clear()
         rideZeroToSixtyRaw = 0
         rideMaxEngineTempC = 0
+        rideUnusedMetrics.reset()
         rideOverspeedMs = 0L
         rideOverspeedMaxKmh = 0
         rideHarshBrakeCount = 0
@@ -1045,6 +1081,7 @@ object RideStore {
         val durationMs = (System.currentTimeMillis() - rideStartMs).coerceAtLeast(1000)
         val durationMin = durationMs / 60_000L
         val avg = distance / (durationMs / 3_600_000.0)
+        val unusedMetrics = rideUnusedMetrics.snapshot()
         val ride = Ride(
             startedAt = rideStartMs,
             endedAt = System.currentTimeMillis(),
@@ -1082,6 +1119,14 @@ object RideStore {
                 else rideCruiseRatios.sorted()[rideCruiseRatios.size / 2],
             zeroToSixtyRaw = rideZeroToSixtyRaw,
             maxEngineTempC = rideMaxEngineTempC,
+            issStops = unusedMetrics.issStops,
+            clusterAvgSpeedKmh = unusedMetrics.avgSpeedKmh,
+            injVolDelta = unusedMetrics.injVolDelta,
+            engineRunDelta = unusedMetrics.engineRunDelta,
+            distTravDelta = unusedMetrics.distTravDelta,
+            injTimeMax = unusedMetrics.injTimeMax,
+            isgBlinkMax = unusedMetrics.isgBlinkMax,
+            otaMax = unusedMetrics.otaMax,
         )
         // A ride finalised from saved/imported data can carry a higher top than
         // this session saw live; keep the all-time best in step with the Rides tab.
@@ -1274,6 +1319,11 @@ object RideStore {
             // Health-trend fields (22..24); older rows parse as 0.
             (r.startBatteryMinV * 100).toLong(), (r.cruiseRpmPerKmh * 10).toLong(),
             r.zeroToSixtyRaw.toLong(), r.maxEngineTempC.toLong(),
+            // Previously-unused probe fields (26..33); older rows parse as 0.
+            r.issStops.toLong(), r.clusterAvgSpeedKmh.toLong(),
+            r.injVolDelta.toLong(), r.engineRunDelta.toLong(),
+            r.distTravDelta.toLong(), r.injTimeMax.toLong(),
+            r.isgBlinkMax.toLong(), r.otaMax.toLong(),
         ).joinToString(",")
     }
 
@@ -1312,6 +1362,16 @@ object RideStore {
                         cruiseRpmPerKmh = (f.getOrNull(23)?.toLongOrNull() ?: 0L) / 10.0,
                         zeroToSixtyRaw = f.getOrNull(24)?.toIntOrNull() ?: 0,
                         maxEngineTempC = f.getOrNull(25)?.toIntOrNull() ?: 0,
+                        // Previously-unused probe fields (26..33), absent on
+                        // older rows.
+                        issStops = f.getOrNull(26)?.toIntOrNull() ?: 0,
+                        clusterAvgSpeedKmh = f.getOrNull(27)?.toIntOrNull() ?: 0,
+                        injVolDelta = f.getOrNull(28)?.toIntOrNull() ?: 0,
+                        engineRunDelta = f.getOrNull(29)?.toIntOrNull() ?: 0,
+                        distTravDelta = f.getOrNull(30)?.toIntOrNull() ?: 0,
+                        injTimeMax = f.getOrNull(31)?.toIntOrNull() ?: 0,
+                        isgBlinkMax = f.getOrNull(32)?.toIntOrNull() ?: 0,
+                        otaMax = f.getOrNull(33)?.toIntOrNull() ?: 0,
                     )
                     // Legacy 16-field format: 11=ISS, 12/13=fuel bars, 14=maxRpm, 15=ETA.
                     f.size >= 16 -> Ride(

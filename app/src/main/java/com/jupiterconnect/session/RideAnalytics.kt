@@ -242,6 +242,31 @@ object RideAnalytics {
         return (idleHours * IDLE_LITRES_PER_HOUR * PETROL_PRICE_RUPEES).roundToInt()
     }
 
+    data class IssStats(
+        /** ISS stops the cluster counted over the window (issCount deltas). */
+        val stops: Int,
+        /** Average engine-off seconds per stop; 0 when no usable pair. */
+        val avgStopSeconds: Int,
+    )
+
+    /**
+     * Idle-stop picture over the last 30 days from real cluster counters:
+     * stop count (0x19 issCount delta per ride) paired with engine-off time
+     * (the per-ride ISS duration delta already stored as issMs). Null when
+     * the cluster never reported a stop count, so older rides simply hide it.
+     */
+    fun issStats(rides: List<Ride>, nowMs: Long): IssStats? {
+        val since = nowMs - 30L * 24 * 60 * 60 * 1000
+        val window = rides.filter { it.startedAt >= since }
+        val stops = window.sumOf { it.issStops }
+        if (stops <= 0) return null
+        val issSeconds = window.sumOf { it.issMs } / 1000L
+        return IssStats(
+            stops = stops,
+            avgStopSeconds = UnusedMetrics.issStopSeconds(issSeconds, stops),
+        )
+    }
+
     data class ServiceAdvice(
         val odometerIntervalKm: Int,
         val suggestedKm: Int,
