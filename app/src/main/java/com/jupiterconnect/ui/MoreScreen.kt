@@ -533,6 +533,7 @@ private fun MoreMain(
             onEnableBluetooth, onScan, onConnect, onForget,
             onDrivingModeNeeded,
         )
+        ClusterMetricsCard()
         QuickToggles(phoneMirroring, onPhoneMirroring, mirroring, onMirroring)
         SettingsListCard(
             bleReady, locationGranted, notificationsGranted,
@@ -798,6 +799,57 @@ private fun ClusterCard(
             }
             }
         }
+    }
+}
+
+/**
+ * Probe metrics in their own card on the More screen. "--" until the dash
+ * (live rows) or the last recorded ride reports a value; the Δ rows are raw
+ * counter deltas with no derived unit yet.
+ */
+@Composable
+private fun ClusterMetricsCard() {
+    val telemetry by ClusterRepository.telemetry.collectAsState()
+    val rides by RideStore.rides.collectAsState()
+    val last = rides.firstOrNull()
+    val serviceSeen = telemetry.softwareVersion > 0 || telemetry.vehicleModel > 0 ||
+        telemetry.backlightMode > 0
+    fun shown(value: Int, suffix: String = "") = if (value > 0) "$value$suffix" else "--"
+    MoreCard(Modifier.fillMaxWidth()) {
+        Text("CLUSTER METRICS", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+        Spacer(Modifier.height(10.dp))
+        Text("LIVE", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+        Spacer(Modifier.height(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetricRow("Cluster avg", shown(telemetry.averageSpeedKmh, " km/h"))
+            MetricRow("ISS count", shown(telemetry.issCount))
+            MetricRow("Software", shown(telemetry.softwareVersion))
+            MetricRow("Model", shown(telemetry.vehicleModel))
+            MetricRow("Theme", if (serviceSeen && telemetry.clusterTheme in 0..3)
+                "${telemetry.clusterTheme + 1} of 4" else "--")
+            MetricRow("Dash brightness", shown(telemetry.backlightMode))
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("LAST RIDE", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+        Spacer(Modifier.height(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            MetricRow("ISS stops", shown(last?.issStops ?: 0))
+            MetricRow("Cluster avg", shown(last?.clusterAvgSpeedKmh ?: 0, " km/h"))
+            MetricRow("Inj. volume Δ", shown(last?.injVolDelta ?: 0))
+            MetricRow("Engine run Δ", shown(last?.engineRunDelta ?: 0))
+            MetricRow("Distance Δ", shown(last?.distTravDelta ?: 0))
+            MetricRow("Inj. time max", shown(last?.injTimeMax ?: 0))
+            MetricRow("ISG blink max", shown(last?.isgBlinkMax ?: 0))
+            MetricRow("OTA max", shown(last?.otaMax ?: 0))
+        }
+    }
+}
+
+@Composable
+private fun MetricRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), fontSize = 13.sp, color = MoreGrey)
+        Text(value, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color.White)
     }
 }
 
