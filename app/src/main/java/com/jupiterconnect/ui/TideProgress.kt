@@ -69,14 +69,12 @@ fun TideProgress(
             return@LaunchedEffect
         }
         var last = withFrameNanos { it }
+        // Keep the surface rippling while the gauge is on screen, like the
+        // source control: the frame clock pauses by itself off screen.
         while (true) {
             withFrameNanos { now ->
                 spring.step(target, (now - last) / 1_000_000_000f)
                 last = now
-            }
-            if (spring.settledAt(target)) {
-                spring.snapTo(target)
-                break
             }
         }
     }

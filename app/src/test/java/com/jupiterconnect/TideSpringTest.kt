@@ -8,15 +8,10 @@ import org.junit.Test
 class TideSpringTest {
 
     @Test
-    fun stepsTowardTargetAndSettles() {
+    fun stepsTowardTargetAndConverges() {
         val spring = TideSpring(0f)
         val target = 5f / 6f
-        var frames = 0
-        while (!spring.settledAt(target) && frames < 600) {
-            spring.step(target, 1f / 60f)
-            frames++
-        }
-        assertTrue("spring settles within 10 s", frames < 600)
+        repeat(600) { spring.step(target, 1f / 60f) }
         assertEquals(target, spring.level, 0.001f)
     }
 

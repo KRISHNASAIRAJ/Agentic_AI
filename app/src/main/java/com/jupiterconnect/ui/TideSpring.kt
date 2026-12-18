@@ -45,10 +45,6 @@ internal class TideSpring(initial: Float = 0f) {
         phase += dt * (PHASE_BASE + abs(velocity) * PHASE_PER_SPEED)
     }
 
-    /** True when the level is close enough to stop the frame loop. */
-    fun settledAt(target: Float): Boolean =
-        abs(target.coerceIn(0f, 1f) - level) < SETTLE_LEVEL && abs(velocity) < SETTLE_SPEED
-
     private companion object {
         const val STIFFNESS = 46f
         const val DAMPING = 10.5f
@@ -58,7 +54,5 @@ internal class TideSpring(initial: Float = 0f) {
         const val SLOSH_EASE = 3.2f
         const val PHASE_BASE = 2.2f
         const val PHASE_PER_SPEED = 6f
-        const val SETTLE_LEVEL = 0.0004f
-        const val SETTLE_SPEED = 0.002f
     }
 }

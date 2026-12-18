@@ -206,7 +206,6 @@
     }
 
     function step(now) {
-      frame = 0;
       const dt = Math.min(.034, (now - last) / 1000 || .016);
       last = now;
       const acceleration = 46 * (target - level) - 10.5 * velocity;
@@ -215,14 +214,9 @@
       slosh += (.016 + Math.min(.09, Math.abs(velocity) * .22) - slosh) * Math.min(1, dt * 3.2);
       phase += dt * (2.2 + Math.abs(velocity) * 6);
       draw();
-      if (Math.abs(target - level) > .0004 || Math.abs(velocity) > .002) {
-        frame = requestAnimationFrame(step);
-      } else {
-        level = target;
-        velocity = 0;
-        slosh = .016;
-        draw();
-      }
+      // Keep rippling while visible; sync() cancels this when offscreen,
+      // hidden or when reduced motion is on.
+      frame = requestAnimationFrame(step);
     }
 
     function start() {
