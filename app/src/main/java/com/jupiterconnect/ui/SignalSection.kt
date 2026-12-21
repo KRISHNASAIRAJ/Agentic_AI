@@ -51,6 +51,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -183,9 +185,6 @@ internal fun SignalsCard(
             else -> {
                 Text("Learning\u2026 ${ui.samples} samples", fontSize = 13.sp,
                     color = JupiterColors.OnSurfaceVariant)
-                Spacer(Modifier.height(2.dp))
-                Text("Stop at the signal a few times and the cycle is worked out.",
-                    fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -231,48 +230,50 @@ private fun SideChips(counts: List<Int>, selected: Side?, missingSide: Side?,
     order: List<Side>, junctionId: String, onSelect: (Side) -> Unit) {
     val shown = Side.values().filter { it != missingSide }
     if (shown.isEmpty()) return
-    // Chips sit in fixed compass slots and slide to their learned cycle
-    // order whenever the green order changes - the rearrangement itself
-    // shows which side goes green after which.
-    val targetIndex = order.filter { it in shown }
-        .withIndex().associate { (index, side) -> side to index }
-    val spacing = 8.dp
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val slot = (maxWidth - spacing * (shown.size - 1).toFloat()) / shown.size.toFloat()
-        Row(horizontalArrangement = Arrangement.spacedBy(spacing)) {
-            shown.forEachIndexed { index, side ->
-                val target = targetIndex[side] ?: index
-                val offset by animateDpAsState(
-                    targetValue = (slot + spacing) * (target - index),
-                    animationSpec = tween(380, easing = FastOutSlowInEasing),
-                    label = "chipSlide",
-                )
-                val selectedNow = side == selected
-                Column(
-                    Modifier.weight(1f)
-                        .zIndex(if (target != index) 1f else 0f)
-                        .offset(x = offset)
-                        .clip(RoundedCornerShape(JupiterMetrics.Chip))
-                        .background(if (selectedNow) JupiterColors.ActiveTab else JupiterColors.High)
-                        .border(1.dp,
-                            if (selectedNow) JupiterColors.Accent else JupiterColors.Outline,
-                            RoundedCornerShape(JupiterMetrics.Chip))
-                        .clickable { onSelect(side) }
-                        .padding(vertical = 8.dp, horizontal = 2.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
+    // Chips stay in fixed compass slots. The learned cycle order is shown as a
+    // small rank inside each chip instead of sliding the chips over each
+    // other: the old offset animation pushed narrow chips out of the row and
+    // made their two-line place labels clip.
+    val rank = order.filter { it in shown }.withIndex()
+        .associate { (index, side) -> side to index + 1 }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        shown.forEach { side ->
+            val selectedNow = side == selected
+            Column(
+                Modifier.weight(1f)
+                    .clip(RoundedCornerShape(JupiterMetrics.Chip))
+                    .background(if (selectedNow) JupiterColors.ActiveTab else JupiterColors.High)
+                    .border(1.dp,
+                        if (selectedNow) JupiterColors.Accent else JupiterColors.Outline,
+                        RoundedCornerShape(JupiterMetrics.Chip))
+                    .clickable { onSelect(side) }
+                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(side.arrow, fontSize = 16.sp,
                         color = if (selectedNow) JupiterColors.Accent else JupiterColors.OnSurface)
-                    // Two reserved label lines keep every chip the same
-                    // height, so the counts share one baseline even when a
-                    // place name wraps ("Medicover Hosp.").
-                    Text(shortPlaceLabel(junctionId, side) ?: "", fontSize = 11.sp,
-                        minLines = 2, maxLines = 2,
-                        color = if (selectedNow) JupiterColors.Accent
-                        else JupiterColors.OnSurfaceVariant)
-                    Text("${counts.getOrElse(side.ordinal) { 0 }}", fontSize = 11.sp,
-                        color = JupiterColors.OnSurfaceVariant)
+                    val r = rank[side]
+                    if (r != null) {
+                        Spacer(Modifier.width(3.dp))
+                        Text("$r", fontSize = 9.sp,
+                            color = if (selectedNow) JupiterColors.Accent
+                            else JupiterColors.OnSurfaceVariant)
+                    }
                 }
+                // Two reserved label lines keep every chip the same height,
+                // so the counts share one baseline even when a place name
+                // wraps ("Medicover Hosp."), and the ellipsis stops it from
+                // drawing over the next chip.
+                Text(shortPlaceLabel(junctionId, side) ?: side.compass,
+                    fontSize = 10.sp,
+                    minLines = 2, maxLines = 2,
+                    textAlign = TextAlign.Center,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (selectedNow) JupiterColors.Accent
+                    else JupiterColors.OnSurfaceVariant)
+                Text("${counts.getOrElse(side.ordinal) { 0 }}", fontSize = 11.sp,
+                    color = JupiterColors.OnSurfaceVariant)
             }
         }
     }
@@ -858,12 +859,13 @@ internal fun SignalListContent(
                 .clickable { onOpen(j) },
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(j.name, fontSize = 15.sp, color = JupiterColors.OnSurface)
-                    Text(j.coordinates, fontSize = 11.sp,
+                    Text(j.name, fontSize = 15.sp, color = JupiterColors.OnSurface,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${j.coordinates} · ${sampleCounts[j.id] ?: 0} samples",
+                        fontSize = 11.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         color = JupiterColors.OnSurfaceVariant)
                 }
-                Text("${sampleCounts[j.id] ?: 0}", fontSize = 12.sp,
-                    color = JupiterColors.Accent)
                 Spacer(Modifier.width(8.dp))
                 Text("\u203A", fontSize = 18.sp, color = JupiterColors.OnSurfaceVariant)
             }
@@ -906,13 +908,15 @@ internal fun SignalListContent(
     if (showImport) {
         AlertDialog(
             onDismissRequest = { showImport = false },
-            title = { Text("Import junctions") },
+            title = { Text("Add or import junctions") },
             text = {
                 Column {
-                    Text("One per line: name, lat, lng", fontSize = 12.sp)
+                    Text("Paste Google Maps coordinates, a Maps link, or name, lat, lng - one per line.",
+                        fontSize = 12.sp)
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(value = importText, onValueChange = { importText = it },
-                        modifier = Modifier.fillMaxWidth(), minLines = 4)
+                        modifier = Modifier.fillMaxWidth(), minLines = 4,
+                        placeholder = { Text("17.4268, 78.3357", fontSize = 12.sp) })
                 }
             },
             confirmButton = {

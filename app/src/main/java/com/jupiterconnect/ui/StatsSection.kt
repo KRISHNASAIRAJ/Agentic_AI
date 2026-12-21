@@ -100,8 +100,8 @@ fun StatsSection(rides: List<Ride>, fills: List<FuelFill>) {
     val latest = rides.firstOrNull()
     val eco = remember(rides) { latest?.let { RideAnalytics.ecoScore(it) } }
     val health = remember(rides) { RideAnalytics.healthTrend(rides) }
-    val idleCost = remember(rides) {
-        RideAnalytics.idleFuelCostRupees(rides, System.currentTimeMillis())
+    val idleFuel = remember(rides) {
+        RideAnalytics.idleFuel(rides, System.currentTimeMillis())
     }
     val issStats = remember(rides) {
         RideAnalytics.issStats(rides, System.currentTimeMillis())
@@ -144,7 +144,10 @@ fun StatsSection(rides: List<Ride>, fills: List<FuelFill>) {
             }
         }
         StatEnter(2) {
-            EcoScoreCard(eco = eco, idleCostRupees = idleCost, issStats = issStats)
+            EcoScoreCard(eco = eco, issStats = issStats)
+        }
+        StatEnter(3) {
+            IdleFuelCard(idleFuel = idleFuel)
         }
         StatEnter(3) {
             HealthCard(health = health)
@@ -386,7 +389,6 @@ fun FillCoachCard(
 fun EcoScoreCard(
     eco: RideAnalytics.EcoScore?,
     modifier: Modifier = Modifier,
-    idleCostRupees: Int = 0,
     issStats: RideAnalytics.IssStats? = null,
 ) {
     StatCard(modifier) {
@@ -409,16 +411,8 @@ fun EcoScoreCard(
                     eco?.let { "%.0f%%".format(it.idleShare * 100) } ?: "--")
             }
         }
-        if (idleCostRupees > 0) {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "Idle fuel, last 30 days ≈ ₹$idleCostRupees",
-                fontSize = 11.sp,
-                color = if (idleCostRupees >= 200) StatAmber else StatGrey,
-            )
-        }
         if (issStats != null) {
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(10.dp))
             Text(
                 if (issStats.avgStopSeconds > 0) {
                     "ISS stops, last 30 days ${issStats.stops} · avg ${issStats.avgStopSeconds}s"
@@ -429,6 +423,38 @@ fun EcoScoreCard(
                 color = StatGrey,
             )
         }
+    }
+}
+
+/**
+ * The idle-fuel estimate as its own card, so the rupee figure is not a
+ * mystery line under the eco score: hours idling, litres burned and the
+ * assumed price are all visible.
+ */
+@Composable
+fun IdleFuelCard(
+    idleFuel: RideAnalytics.IdleFuel,
+    modifier: Modifier = Modifier,
+) {
+    StatCard(modifier) {
+        StatHeader(Icons.Rounded.LocalGasStation, "IDLE FUEL") {
+            Text("Last 30 days", fontSize = 11.sp, color = StatGrey)
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text("≈ ₹${idleFuel.rupees}", fontSize = 28.sp, fontWeight = FontWeight.Medium,
+                color = if (idleFuel.rupees >= 200) StatAmber else StatRed,
+                maxLines = 1, softWrap = false)
+            Spacer(Modifier.width(8.dp))
+            Text("wasted standing still", fontSize = 12.sp, color = StatGrey,
+                modifier = Modifier.padding(bottom = 3.dp), maxLines = 1)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "%.0f min idling · %.1f L · ₹105/L".format(
+                idleFuel.hours * 60, idleFuel.litres),
+            fontSize = 12.sp, color = StatGrey,
+        )
     }
 }
 

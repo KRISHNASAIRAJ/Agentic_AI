@@ -74,6 +74,7 @@ import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SentimentSatisfied
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Traffic
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WbSunny
@@ -533,7 +534,6 @@ private fun MoreMain(
             onEnableBluetooth, onScan, onConnect, onForget,
             onDrivingModeNeeded,
         )
-        ClusterMetricsCard()
         QuickToggles(phoneMirroring, onPhoneMirroring, mirroring, onMirroring)
         SettingsListCard(
             bleReady, locationGranted, notificationsGranted,
@@ -799,57 +799,6 @@ private fun ClusterCard(
             }
             }
         }
-    }
-}
-
-/**
- * Probe metrics in their own card on the More screen. "--" until the dash
- * (live rows) or the last recorded ride reports a value; the Δ rows are raw
- * counter deltas with no derived unit yet.
- */
-@Composable
-private fun ClusterMetricsCard() {
-    val telemetry by ClusterRepository.telemetry.collectAsState()
-    val rides by RideStore.rides.collectAsState()
-    val last = rides.firstOrNull()
-    val serviceSeen = telemetry.softwareVersion > 0 || telemetry.vehicleModel > 0 ||
-        telemetry.backlightMode > 0
-    fun shown(value: Int, suffix: String = "") = if (value > 0) "$value$suffix" else "--"
-    MoreCard(Modifier.fillMaxWidth()) {
-        Text("CLUSTER METRICS", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
-        Spacer(Modifier.height(10.dp))
-        Text("LIVE", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
-        Spacer(Modifier.height(8.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            MetricRow("Cluster avg", shown(telemetry.averageSpeedKmh, " km/h"))
-            MetricRow("ISS count", shown(telemetry.issCount))
-            MetricRow("Software", shown(telemetry.softwareVersion))
-            MetricRow("Model", shown(telemetry.vehicleModel))
-            MetricRow("Theme", if (serviceSeen && telemetry.clusterTheme in 0..3)
-                "${telemetry.clusterTheme + 1} of 4" else "--")
-            MetricRow("Dash brightness", shown(telemetry.backlightMode))
-        }
-        Spacer(Modifier.height(12.dp))
-        Text("LAST RIDE", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
-        Spacer(Modifier.height(8.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            MetricRow("ISS stops", shown(last?.issStops ?: 0))
-            MetricRow("Cluster avg", shown(last?.clusterAvgSpeedKmh ?: 0, " km/h"))
-            MetricRow("Inj. volume Δ", shown(last?.injVolDelta ?: 0))
-            MetricRow("Engine run Δ", shown(last?.engineRunDelta ?: 0))
-            MetricRow("Distance Δ", shown(last?.distTravDelta ?: 0))
-            MetricRow("Inj. time max", shown(last?.injTimeMax ?: 0))
-            MetricRow("ISG blink max", shown(last?.isgBlinkMax ?: 0))
-            MetricRow("OTA max", shown(last?.otaMax ?: 0))
-        }
-    }
-}
-
-@Composable
-private fun MetricRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), fontSize = 13.sp, color = MoreGrey)
-        Text(value, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color.White)
     }
 }
 
@@ -1316,14 +1265,17 @@ private fun NotificationsSubScreen(
 private fun SpeedAlertSubScreen() {
     val alert by ClusterRepository.highSpeedAlert.collectAsState()
     val limit by ClusterRepository.highSpeedAlertSpeed.collectAsState()
-    val link by ClusterRepository.telemetry.collectAsState()
+    val auto by ClusterRepository.highSpeedAlertAuto.collectAsState()
+    val road by ClusterRepository.roadSpeedLimitKmh.collectAsState()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         MoreCard(Modifier.fillMaxWidth()) {
+            val effective = if (auto && road > 0) road.coerceIn(20, 80) else limit
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("ALERT AT", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+                Text(if (auto) "ALERT AT · AUTO" else "ALERT AT",
+                    fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text("$limit", fontSize = 48.sp, fontWeight = FontWeight.Medium,
+                    Text("$effective", fontSize = 48.sp, fontWeight = FontWeight.Medium,
                         color = Color.White, maxLines = 1, softWrap = false,
                         style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"))
                     Spacer(Modifier.width(4.dp))
@@ -1331,7 +1283,13 @@ private fun SpeedAlertSubScreen() {
                         modifier = Modifier.padding(bottom = 8.dp))
                 }
                 Spacer(Modifier.height(4.dp))
-                Text("Shown on the cluster dash only", fontSize = 12.sp, color = MoreGrey)
+                Text(
+                    when {
+                        !auto -> "Shown on the cluster dash only"
+                        road > 0 -> "Road limit · shown on the dash"
+                        else -> "Auto · waiting for road data, using fallback"
+                    },
+                    fontSize = 12.sp, color = MoreGrey)
             }
             Spacer(Modifier.height(14.dp))
             Slider(
@@ -1359,34 +1317,18 @@ private fun SpeedAlertSubScreen() {
                 Text("60", fontSize = 11.sp, color = MoreGrey)
                 Text("80", fontSize = 11.sp, color = MoreGrey)
             }
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(40, 50, 60, 70, 80).forEach { v ->
-                    SegmentChip("$v", limit == v, Modifier.weight(1f)) {
-                        ClusterRepository.setHighSpeedAlertSpeed(v)
-                    }
-                }
-            }
         }
         MoreCard(Modifier.fillMaxWidth(), padding = 0.dp) {
             Box(Modifier.padding(horizontal = 14.dp)) {
-                SettingsSwitchRow(Icons.Rounded.Speed, "Enable speed alerts", null, alert) {
-                    ClusterRepository.setHighSpeedAlert(it)
+                Column {
+                    SettingsSwitchRow(Icons.Rounded.Map, "Auto from road", null, auto) {
+                        ClusterRepository.setHighSpeedAlertAuto(it)
+                    }
+                    SettingsDivider()
+                    SettingsSwitchRow(Icons.Rounded.Speed, "Enable speed alerts", null, alert) {
+                        ClusterRepository.setHighSpeedAlert(it)
+                    }
                 }
-            }
-        }
-        if (!link.connected) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MoreChipBg)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.Info, null, Modifier.size(16.dp), MoreGrey)
-                Spacer(Modifier.width(8.dp))
-                Text("Applies when the cluster connects", fontSize = 12.sp, color = MoreGrey)
             }
         }
     }

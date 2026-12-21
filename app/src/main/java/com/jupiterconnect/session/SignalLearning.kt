@@ -20,8 +20,11 @@ enum class Movement { LEFT, STRAIGHT, RIGHT, UNKNOWN }
  * One approach to a junction, as an arrow: the direction of travel when
  * entering. Up/right/down/left keep it readable without a compass.
  */
-enum class Side(val arrow: String) {
-    NORTH("\u2191"), EAST("\u2192"), SOUTH("\u2193"), WEST("\u2190");
+enum class Side(val arrow: String, val compass: String) {
+    NORTH("\u2191", "N"),
+    EAST("\u2192", "E"),
+    SOUTH("\u2193", "S"),
+    WEST("\u2190", "W");
 
     companion object {
         fun of(headingDeg: Float): Side {
@@ -88,7 +91,9 @@ class StopTracker(
             }
             return null
         }
-        if (fix.speedMps < moveSpeedMps) return null
+        if (fix.speedMps < moveSpeedMps) {
+            return null
+        }
         stopped = false
         if (!stopAfterMove) return null
         val wait = fix.atMs - stopStartMs

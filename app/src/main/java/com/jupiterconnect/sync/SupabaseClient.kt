@@ -390,10 +390,18 @@ object SupabaseClient {
             } else null
         }
 
-    /** Read this user's single app-state document (settings + counters). */
+    /**
+     * Read this user's single app-state document (settings + counters).
+     * Null means the download FAILED (offline, token expired, table missing).
+     * When the query works but the rider has no row yet, an empty document is
+     * returned so the first-ever backup can still upload - returning null
+     * there used to hold every upload forever and nothing ever reached the
+     * cloud.
+     */
     suspend fun downloadAppState(token: String): JSONObject? = withContext(Dispatchers.IO) {
-        val rows = getTable("jc_app_state", "select=*&limit=1", token) ?: return@withContext null
-        val row = rows.optJSONObject(0) ?: return@withContext null
+        val rows = getTable("jc_app_state", "select=*&limit=1", token)
+            ?: return@withContext null
+        val row = rows.optJSONObject(0) ?: return@withContext JSONObject()
         // Unwrap `details`; tolerate flat rows written before this fix.
         row.optJSONObject("details") ?: row
     }

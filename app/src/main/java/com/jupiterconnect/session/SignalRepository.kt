@@ -562,18 +562,20 @@ object SignalRepository {
         "${it.name}, ${"%.6f".format(Locale.US, it.lat)}, ${"%.6f".format(Locale.US, it.lng)}"
     }
 
-    /** Import "name, lat, lng" lines; returns how many were added. */
+    /**
+     * Import junction lines; returns how many were added. Each line may be
+     *  - "name, lat, lng" (the export format),
+     *  - a Google Maps coordinate pair ("17.4268, 78.3357"), or
+     *  - a pasted Google Maps link (@lat,lng, !3d..!4d.. or ?q=lat,lng).
+     */
     @Synchronized
     fun importJunctions(text: String): Int {
         var added = 0
         text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
             .forEach { line ->
-                val parts = line.split(',').map { it.trim() }
-                if (parts.size < 3) return@forEach
-                val lat = parts[1].toDoubleOrNull() ?: return@forEach
-                val lng = parts[2].toDoubleOrNull() ?: return@forEach
+                val parsed = parseJunctionLine(line) ?: return@forEach
                 val before = _junctions.value.size
-                addJunction(parts[0], lat, lng)
+                addJunction(parsed.first, parsed.second, parsed.third)
                 if (_junctions.value.size > before) added++
             }
         return added
@@ -805,6 +807,38 @@ internal fun removeFirstSample(
     val i = list.indexOf(sample)
     if (i < 0) return list
     return list.toMutableList().also { it.removeAt(i) }
+}
+
+/**
+ * One junction import line -> (name, lat, lng), or null when the line has no
+ * valid coordinate pair. Accepts the export format "name, lat, lng", the
+ * Google Maps copy format "17.4268, 78.3357", and a pasted Google Maps link.
+ * In a link the place pin (!3d..!4d..) wins over the map centre (@..), which
+ * is only the viewport and can point somewhere else.
+ */
+internal fun parseJunctionLine(line: String): Triple<String, Double, Double>? {
+    val text = line.trim()
+    if (text.isEmpty()) return null
+    val num = "(-?\\d{1,3}\\.\\d+)"
+    fun validPair(lat: Double, lng: Double) =
+        lat in -90.0..90.0 && lng in -180.0..180.0 && !(lat == 0.0 && lng == 0.0)
+    fun find(regex: Regex): Pair<Double, Double>? {
+        val m = regex.find(text) ?: return null
+        val lat = m.groupValues[1].toDoubleOrNull() ?: return null
+        val lng = m.groupValues[2].toDoubleOrNull() ?: return null
+        return if (validPair(lat, lng)) lat to lng else null
+    }
+    val coords = find(Regex("!3d$num!4d$num"))
+        ?: find(Regex("@$num,$num"))
+        ?: find(Regex("[?&](?:q|query|ll|center|destination)=$num,$num"))
+        ?: find(Regex("$num\\s*,\\s*$num"))
+        ?: return null
+    val parts = text.split(',').map { it.trim() }
+    val named = parts.size >= 3 && !text.contains("http", ignoreCase = true) &&
+        parts[0].toDoubleOrNull() == null
+    val name = if (named) parts[0]
+    else "Signal %.4f, %.4f".format(Locale.US, coords.first, coords.second)
+    return Triple(name, coords.first, coords.second)
 }
 
 /** Junction id of GT Reddy Circle (see [seedGtReddyTimings]). */

@@ -150,12 +150,14 @@ class VoiceCommandProcessor(private val context: Context) {
             ClusterRepository.dnd.value = false
             return "Do not disturb needs access"
         }
-        val currentlyOn =
-            nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        // An explicit direction is required. The old toggle-on-anything
+        // behaviour meant a misheard song lyric containing "do not disturb"
+        // switched the phone (and the dash card) to DND and spoke
+        // "Do not disturb enabled" on its own.
         val target = when {
             text.contains("disable") || text.contains("off") || text.contains("stop") -> false
             text.contains("enable") || text.contains(" on") || text.endsWith("on") -> true
-            else -> !currentlyOn
+            else -> return "Say do not disturb on or off"
         }
         runCatching {
             nm.setInterruptionFilter(

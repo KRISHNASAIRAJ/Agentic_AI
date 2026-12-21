@@ -295,16 +295,30 @@ object RideAnalytics {
     /** Budget petrol price (₹/L) used only for the idle-waste estimate. */
     private const val PETROL_PRICE_RUPEES = 105.0
 
+    /** Idle fuel burned over the last 30 days of saved rides. */
+    data class IdleFuel(
+        /** Hours the engine idled while stationary (ISS-off time excluded). */
+        val hours: Double,
+        val litres: Double,
+        val rupees: Int,
+    )
+
     /**
-     * Estimated rupees burned idling (engine on, stationary — ISS-off time
-     * burns nothing and is excluded) over the last 30 days of rides.
+     * Estimated fuel burned idling (engine on, stationary - ISS-off time
+     * burns nothing and is excluded) over the last 30 days of rides, at
+     * [IDLE_LITRES_PER_HOUR] and [PETROL_PRICE_RUPEES].
      */
-    fun idleFuelCostRupees(rides: List<Ride>, nowMs: Long): Int {
+    fun idleFuel(rides: List<Ride>, nowMs: Long): IdleFuel {
         val since = nowMs - 30L * 24 * 60 * 60 * 1000
-        val idleHours = rides.filter { it.startedAt >= since }
+        val hours = rides.filter { it.startedAt >= since }
             .sumOf { it.idleMs } / 3_600_000.0
-        return (idleHours * IDLE_LITRES_PER_HOUR * PETROL_PRICE_RUPEES).roundToInt()
+        val litres = hours * IDLE_LITRES_PER_HOUR
+        return IdleFuel(hours, litres, (litres * PETROL_PRICE_RUPEES).roundToInt())
     }
+
+    /** Estimated rupees burned idling over the last 30 days of rides. */
+    fun idleFuelCostRupees(rides: List<Ride>, nowMs: Long): Int =
+        idleFuel(rides, nowMs).rupees
 
     data class IssStats(
         /** ISS stops the cluster counted over the window (issCount deltas). */

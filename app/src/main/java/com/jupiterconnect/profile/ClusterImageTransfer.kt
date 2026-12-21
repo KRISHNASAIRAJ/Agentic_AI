@@ -49,16 +49,23 @@ object ClusterImageTransfer {
         return true
     }
 
-    /** Decode, resize to 80x80, JPEG-compress and cache the chunks. */
+    /** Decode, centre-crop to a square, resize to 80x80 and cache the chunks. */
     fun prepare(context: Context, uri: Uri): Boolean {
         val source = runCatching {
             context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
         }.getOrNull() ?: return false
+        // Centre-crop before scaling: a stretched 80x80 squashed faces and
+        // made the rider photo look wrong on the dash.
+        val side = minOf(source.width, source.height)
+        val left = (source.width - side) / 2
+        val top = (source.height - side) / 2
         val square = runCatching {
-            Bitmap.createScaledBitmap(source, IMAGE_SIZE, IMAGE_SIZE, true)
+            Bitmap.createScaledBitmap(
+                Bitmap.createBitmap(source, left, top, side, side),
+                IMAGE_SIZE, IMAGE_SIZE, true)
         }.getOrNull() ?: return false
         val bytes = ByteArrayOutputStream().use { out ->
-            square.compress(Bitmap.CompressFormat.JPEG, 50, out)
+            square.compress(Bitmap.CompressFormat.JPEG, 80, out)
             out.toByteArray()
         }
         // Persist so the photo survives a process restart.

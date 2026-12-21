@@ -1152,22 +1152,24 @@ fun RidesScreenV2(
             // every column is the same height, all bars share one baseline and
             // every month keeps its label — including the tall Jul/Aug bars,
             // which used to push their labels out of the fixed-height row.
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.Bottom) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                 months.forEachIndexed { i, (label, km) ->
                     val isSelected = selectedBar == i
                     val barHeight = (maxOf(2.0, km / maxKm * 80.0)).dp * barGrow.value
-                    // A fixed column width is essential: fillMaxWidth inside
-                    // an unbounded Row column made every month take the full
-                    // card width, so only the first bar was visible.
+                    // Equal weighted columns: a fixed 40dp column overflowed
+                    // its slot once a selected value was wider than the
+                    // column, so the month labels collided with the next
+                    // month's text.
                     Column(horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.width(40.dp).clickable {
+                        modifier = Modifier.weight(1f).clickable {
                             selectedBar = if (isSelected) null else i
                         }) {
                         Box(Modifier.fillMaxWidth().height(18.dp),
                             contentAlignment = Alignment.BottomCenter) {
-                            if (isSelected) Text("%.0f km".format(km), fontSize = 11.sp,
-                                color = JupiterColors.Accent, maxLines = 1, softWrap = false)
+                            if (isSelected) Text("%.0f".format(km), fontSize = 11.sp,
+                                color = JupiterColors.Accent, maxLines = 1,
+                                softWrap = false,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Clip)
                         }
                         // Bottom-centred inside a full-height slot: the bar
                         // grows upward from a common baseline.
@@ -1180,12 +1182,13 @@ fun RidesScreenV2(
                                     else if (km > 0) JupiterColors.Red else JupiterColors.High))
                         }
                         Spacer(Modifier.height(4.dp))
-                        Box(Modifier.fillMaxWidth().height(14.dp),
+                        Box(Modifier.fillMaxWidth().height(16.dp),
                             contentAlignment = Alignment.TopCenter) {
                             Text(label, fontSize = 11.sp,
                                 color = if (isSelected) JupiterColors.Accent
                                 else JupiterColors.OnSurfaceVariant,
-                                maxLines = 1, softWrap = false)
+                                maxLines = 1, softWrap = false,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
                     }
                 }

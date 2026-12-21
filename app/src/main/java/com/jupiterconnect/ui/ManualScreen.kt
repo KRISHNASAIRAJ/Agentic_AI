@@ -241,7 +241,7 @@ private val MANUAL_PARTS: List<ManualPart> = listOf(
             ),
             section(
                 "Overspeed alert and DND", "Dash-owned warnings",
-                kv("Overspeed alert", "Set 40-80 km/h in 1 km/h steps. The dash shows HIGH SPEED ALERT and repeats it while you stay above the limit; it re-arms a few km/h below. The alert lives on the cluster - no phone notification or vibration - and still works while navigating."),
+                kv("Overspeed alert", "Choose a 40-80 km/h limit in 1 km/h steps, or turn Auto from road on: the limit then follows the OpenStreetMap speed limit of the road under you, with the slider as fallback. The dash shows HIGH SPEED ALERT and repeats it while you stay above the limit; it re-arms a few km/h below. The alert lives on the cluster - no phone notification or vibration - and still works while navigating."),
                 kv("Do not disturb", "Hides cluster notification cards. When it is on, the other notification switches are inactive, and vice versa."),
                 note("The limit is stored on the dash, so it can keep working after the phone disconnects."),
             ),
@@ -341,7 +341,7 @@ private val MANUAL_PARTS: List<ManualPart> = listOf(
                 "Settings reference", "Every switch in More",
                 kv("Cluster display", "Brightness (2-5), ride mode (M6/M7/M10), Trip A/B show and reset."),
                 kv("Notifications", "Calls & messages, navigation mirroring, traffic screens, Do Not Disturb, WhatsApp, Instagram, clear counters, weather, sports, coach comments."),
-                kv("Overspeed alert", "Enable the dash alert and choose the 40-80 km/h limit."),
+                kv("Overspeed alert", "Enable the dash alert, follow the road limit automatically, and choose the fallback 40-80 km/h limit."),
                 kv("Rider greeting", "Name on connect on/off and the rider photo."),
                 kv("Service issues", "Open cloud issues; tap for details, mark resolved."),
                 kv("Permissions", "The six app permissions, battery/background health and the OxygenOS checklist."),

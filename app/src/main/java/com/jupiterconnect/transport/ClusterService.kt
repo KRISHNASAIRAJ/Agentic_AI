@@ -103,6 +103,7 @@ import com.jupiterconnect.protocol.decodeFrame
 import com.jupiterconnect.session.RideStore
 import com.jupiterconnect.traffic.Cities
 import com.jupiterconnect.traffic.LocationEvidence
+import com.jupiterconnect.traffic.RoadSpeedLimit
 import com.jupiterconnect.traffic.WeatherLocationPicker
 import com.jupiterconnect.traffic.ClusterPlace
 import com.jupiterconnect.traffic.TrafficClient
@@ -156,6 +157,7 @@ object ClusterRepository {
     private const val KEY_RIDE_MODE = "cluster_ride_mode"
     private const val KEY_SPEED_ALERT = "high_speed_alert"
     private const val KEY_SPEED_ALERT_LIMIT = "high_speed_alert_limit"
+    private const val KEY_SPEED_ALERT_AUTO = "high_speed_alert_auto"
     /** Last local change time (ms) for overspeed settings - cloud LWW guard. */
     private const val KEY_SPEED_ALERT_AT = "high_speed_alert_at"
     private const val KEY_DRIVING_MODE = "driving_mode"
@@ -203,6 +205,7 @@ object ClusterRepository {
         rideMode.value = applied.rideMode
         highSpeedAlert.value = prefs?.getBoolean(KEY_SPEED_ALERT, false) ?: false
         highSpeedAlertSpeed.value = (prefs?.getInt(KEY_SPEED_ALERT_LIMIT, 60) ?: 60).coerceIn(40, 80)
+        highSpeedAlertAuto.value = prefs?.getBoolean(KEY_SPEED_ALERT_AUTO, true) ?: true
         brightness.value = (prefs?.getInt(KEY_BRIGHTNESS, 3) ?: 3).coerceIn(2, 5)
         drivingMode.value = prefs?.getBoolean(KEY_DRIVING_MODE, false) ?: false
         ClusterImageTransfer.restore(context)
@@ -282,6 +285,10 @@ object ClusterRepository {
     val dnd = MutableStateFlow(false)
     val highSpeedAlert = MutableStateFlow(false)
     val highSpeedAlertSpeed = MutableStateFlow(60)
+    /** Follow the road's OSM maxspeed instead of the fixed slider limit. */
+    val highSpeedAlertAuto = MutableStateFlow(true)
+    /** Limit of the road under the rider, 0 while unknown (kept in memory). */
+    val roadSpeedLimitKmh = MutableStateFlow(0)
 
     /**
      * Persist the speed-alert switch and write the threshold to the cluster's
@@ -313,6 +320,16 @@ object ClusterRepository {
 
     /** Fire one alert now, for the "Test" button in Settings. */
     fun testSpeedAlert() = service?.testSpeedAlert()
+
+    /** Follow the road's own limit, or fall back to the slider limit. */
+    fun setHighSpeedAlertAuto(enabled: Boolean) {
+        highSpeedAlertAuto.value = enabled
+        prefs?.edit()?.putBoolean(KEY_SPEED_ALERT_AUTO, enabled)
+            ?.putLong(KEY_SPEED_ALERT_AT, System.currentTimeMillis())?.apply()
+        service?.refreshClusterSettings()
+        service?.rearmSpeedAlert()
+        service?.scheduleAppStateBackup()
+    }
 
     /** When overspeed settings were last changed on THIS device (0 = never). */
     fun speedAlertLocalAt(): Long = prefs?.getLong(KEY_SPEED_ALERT_AT, 0L) ?: 0L
@@ -696,11 +713,9 @@ class ClusterService : Service() {
     /** Serialises ride uploads from the sync loop and from a ride ending. */
     private val rideUploadLock = Mutex()
     private val main = Handler(Looper.getMainLooper())
-    // Last APPLIED settings are re-sent once when the ignition comes on. A
-    // chip tap never writes to the cluster; only the Apply button does. Reset
-    // on every ignition-off edge.
+    // Last ignition state seen on a real 0x10 frame; other frame types reuse
+    // the merged snapshot.
     @Volatile private var lastIgnitionOn = false
-    @Volatile private var settingsAppliedThisIgnition = false
     private var lastEcoFrameAtMs = 0L
     private var wasEcoMode = false
     // True once this link has written the saved settings. A reconnect then
@@ -860,6 +875,8 @@ class ClusterService : Service() {
     @Volatile private var navRowDirty = true
     // True only during the short over-speed alert burst that owns the dash.
     @Volatile private var speedAlertBurst = false
+    /** Last ~110 m cell looked up for the road limit (empty = none yet). */
+    @Volatile private var roadLimitKey = ""
     private var lastNotificationKey = ""
     /** True only after a successful startForeground(), so we never stop one we never started. */
     @Volatile private var foregroundActive = false
@@ -1713,6 +1730,39 @@ class ClusterService : Service() {
     }
 
     /**
+     * The limit the alert actually uses: the road's own maxspeed when Auto
+     * mode knows it, otherwise the rider's slider. The dash frame only carries
+     * 0..80, so a faster road clamps to 80; slower residential limits stay
+     * honest.
+     */
+    private fun effectiveSpeedLimit(): Int {
+        val manual = ClusterRepository.highSpeedAlertSpeed.value
+        if (!ClusterRepository.highSpeedAlertAuto.value) return manual
+        val road = ClusterRepository.roadSpeedLimitKmh.value
+        return if (road > 0) road.coerceIn(20, 80) else manual
+    }
+
+    /**
+     * Look up the road limit once per ~110 m cell while Auto mode is on. The
+     * network call runs off the frame path; a missing OSM tag keeps the
+     * manual limit and a failed request is retried on a later fix.
+     */
+    private fun refreshRoadLimit(lat: Double, lng: Double) {
+        if (!ClusterRepository.highSpeedAlertAuto.value) return
+        val key = RoadSpeedLimit.cellKey(lat, lng)
+        if (key == roadLimitKey) return
+        roadLimitKey = key
+        scope.launch {
+            val limit = withContext(Dispatchers.IO) { RoadSpeedLimit.limitNear(lat, lng) }
+            if (roadLimitKey != key) return@launch
+            ClusterRepository.roadSpeedLimitKmh.value = limit ?: 0
+            FrameLog.note("ROAD LIMIT ${limit ?: "unknown"} at $key")
+            rearmSpeedAlert()
+            refreshClusterSettings()
+        }
+    }
+
+    /**
      * Over-speed detection, mirroring TVS Connect: the phone watches the speed
      * reported by the cluster, fires once when it crosses the limit, and only
      * re-arms after the rider drops clearly below it. Genuine APK behaviour is
@@ -1723,7 +1773,7 @@ class ClusterService : Service() {
             if (speedAlertActive) clearSpeedAlert()
             return
         }
-        val limit = ClusterRepository.highSpeedAlertSpeed.value
+        val limit = effectiveSpeedLimit()
         if (speedAlertActive) {
             // One-shot: stay silent until the bike drops below the limit.
             if (t.speedKmh < limit - SPEED_ALERT_HYSTERESIS) speedAlertActive = false
@@ -1810,7 +1860,7 @@ class ClusterService : Service() {
 
     /** Settings "Test" button: fire the alert without waiting for a crossing. */
     fun testSpeedAlert() {
-        val limit = ClusterRepository.highSpeedAlertSpeed.value
+        val limit = effectiveSpeedLimit()
         speedAlertActive = true
         fireSpeedAlert(limit + 1, limit)
     }
@@ -1836,6 +1886,7 @@ class ClusterService : Service() {
         liveFixAtMs = System.currentTimeMillis()
         liveFixTimeMs = location.time
         if (location.hasAccuracy()) gpsAccuracyM = location.accuracy
+        refreshRoadLimit(location.latitude, location.longitude)
         updateBearing(prev, location.latitude, location.longitude,
             if (location.hasBearing()) location.bearing else -1f,
             if (location.hasSpeed()) location.speed else -1f)
@@ -1991,34 +2042,6 @@ class ClusterService : Service() {
         }
     }
 
-    /**
-     * Restore the last saved brightness/ride mode once per link. If a chip was
-     * already applied while this phone was connected, do not write again on a
-     * reconnect - that was what kept flipping the dash screen.
-     */
-    private fun applySavedSettingsOnIgnition() {
-        settingsAppliedThisIgnition = true
-        if (settingsSentThisSession) {
-            FrameLog.note("IGNITION APPLY skipped - already sent this link")
-            return
-        }
-        settingsSentThisSession = true
-        val a = ClusterRepository.appliedSettings.value
-        scope.launch {
-            // Brightness is NOT re-sent here: the cluster keeps the last value.
-            // Re-writing it on every link/app open made the dash flicker. Only
-            // an explicit slider change writes brightness.
-            if (a.rideMode != 0) {
-                val frame = ClusterControlFrames.buildRideModeFrame(
-                    a.rideMode, a.illumination, 0)
-                repeat(3) { write(frame); delay(150L) }
-            }
-        }
-        FrameLog.note("IGNITION APPLY mode ${a.rideMode}")
-        FeatureVerification.log(
-            "Ignition auto-apply", Status.APPLIED, "mode ${a.rideMode}")
-    }
-
     /** Fan out one decoded frame to rides, voice, speed graph and warm-up. */
     private fun onTelemetryFrame(t: Telemetry, primary: Boolean, raw: ByteArray) {
         val ignitionTurnedOn = t.ignitionOn && !lastIgnitionOn
@@ -2027,15 +2050,15 @@ class ClusterService : Service() {
             // dash is still asleep. Resend it when the ignition wakes up.
             FrameLog.note("IGNITION ON - resending rider greeting")
             scope.launch { writeRiderGreeting() }
-            if (!settingsAppliedThisIgnition) {
-                FrameLog.note("IGNITION ON - applying saved cluster settings")
-                applySavedSettingsOnIgnition()
-            }
+            // Saved brightness/ride-mode are NOT re-written here. The
+            // vehicle-control frame carries the illumination nibble, and
+            // writing it on every link/ignition reset the dash theme the
+            // rider picked. The cluster keeps its own theme and brightness;
+            // only an explicit slider/chip change in the app writes them.
             // Ignition-off can end a ride without ending BLE. Start a fresh
             // journey instead of leaving RideStore inactive for the next ride.
             if (RideStore.activeRideStartMs() == 0L) RideStore.onConnected()
         }
-        if (!t.ignitionOn) settingsAppliedThisIgnition = false
         lastIgnitionOn = t.ignitionOn
         // Eco Saver Fuel Mode log: the cluster reports Eco/Power in telemetry,
         // so accumulate time and distance spent in Eco rather than inventing a
@@ -2078,7 +2101,7 @@ class ClusterService : Service() {
         checkSpeedAlert(t)
         // Speed fusion was removed: the cluster's own speed is authoritative,
         // and the GPS-derived estimate never updated reliably on the bike.
-        RideStore.onFrame(t, primary, ClusterRepository.highSpeedAlertSpeed.value)
+        RideStore.onFrame(t, primary, effectiveSpeedLimit())
         // Back up a new odometer reading as soon as it arrives instead of
         // waiting for the next five-minute sync pass (or an app open).
         if (t.odometerKm > 0 && t.odometerKm != lastSeenOdoKm) {
@@ -2632,9 +2655,15 @@ class ClusterService : Service() {
         }
     }
 
-    /** Adopt account state (greeting and daily cold-start) from `jc_app_state`. */
-    private suspend fun restoreAccountStateFromCloud(token: String) {
-        val state = SupabaseClient.downloadAppState(token) ?: return
+    /**
+     * Adopt account state (greeting, daily cold-start, settings) from
+     * `jc_app_state`. Returns true once the cloud document was read (even an
+     * empty one), false when the download failed - callers retry then, and
+     * event-driven uploads stay held so local defaults never overwrite the
+     * cloud copy.
+     */
+    private suspend fun restoreAccountStateFromCloud(token: String): Boolean {
+        val state = SupabaseClient.downloadAppState(token) ?: return false
         // The cloud copy is in hand: event-driven uploads may run again
         // without overwriting it with fresh local defaults.
         accountStateRestored = true
@@ -2691,14 +2720,16 @@ class ClusterService : Service() {
         // defaults and the next upload overwrote the cloud with defaults.
         if (state.has("illumination")) {
             val current = ClusterRepository.appliedSettings.value
-            val changed = ClusterRepository.restoreDisplaySettings(
+            // Restore the saved values for the UI only. Re-asserting them on the
+            // cluster wrote the illumination nibble (and reset the dash theme)
+            // after every update, so the write is gone - a chip or slider tap
+            // is the only thing that sends them now.
+            ClusterRepository.restoreDisplaySettings(
                 state.optInt("illumination", current.illumination),
                 state.optInt("tsl", current.tsl),
                 state.optInt("regen", current.regen),
                 state.optInt("ride_mode", current.rideMode),
             )
-            // Re-assert the restored values on the cluster itself.
-            if (changed) applyClusterSettings()
         }
         // Overspeed settings are last-writer-wins by timestamp: a stale
         // cloud copy (e.g. the pre-fix default false, or a backup that
@@ -2714,6 +2745,10 @@ class ClusterService : Service() {
             if (state.has("high_speed_alert")) {
                 ClusterRepository.setHighSpeedAlert(
                     state.optBoolean("high_speed_alert", false))
+            }
+            if (state.has("high_speed_auto")) {
+                ClusterRepository.setHighSpeedAlertAuto(
+                    state.optBoolean("high_speed_auto", true))
             }
         } else {
             FrameLog.note(
@@ -2753,6 +2788,7 @@ class ClusterService : Service() {
                     "ETA samples restored from cloud (${RideStore.navEtaSamples().size})")
             }
         }
+        return true
     }
 
     /** Cloud pull result: total rows in `jc_rides`, and rows newly restored. */
@@ -3775,7 +3811,7 @@ class ClusterService : Service() {
 
     /** The limit stored on the cluster; 0 means the alert is disabled there. */
     private fun currentOverspeedLimit(): Int =
-        if (ClusterRepository.highSpeedAlert.value) ClusterRepository.highSpeedAlertSpeed.value else 0
+        if (ClusterRepository.highSpeedAlert.value) effectiveSpeedLimit() else 0
 
     /** One keepalive with the current phone values and saved speed-alert limit. */
     private suspend fun writeKeepalive(): Boolean = write(buildKeepalive(
@@ -4009,8 +4045,11 @@ class ClusterService : Service() {
                         // Fuel, service records and odometer are read-only here.
                         CloudGarageStore.pull(token)
                         if (!riderNameRestored) {
-                            restoreAccountStateFromCloud(token)
-                            riderNameRestored = true
+                            // Only mark done when the download actually
+                            // succeeded: one transient failure used to stop
+                            // every later restore (and hold every upload) for
+                            // the rest of the process.
+                            riderNameRestored = restoreAccountStateFromCloud(token)
                         }
                         checkServiceReminder()
                         backupOdometerToCloud(token)
@@ -4165,6 +4204,7 @@ class ClusterService : Service() {
         o.put("high_speed_alert", ClusterRepository.highSpeedAlert.value)
         o.put("high_speed_limit", ClusterRepository.highSpeedAlertSpeed.value)
         o.put("high_speed_alert_at", ClusterRepository.speedAlertLocalAt())
+        o.put("high_speed_auto", ClusterRepository.highSpeedAlertAuto.value)
         // Display brightness/settings + voice brightness travel with the
         // account too: an update must never reset them to defaults (and
         // then upload those defaults over the cloud copy).
@@ -4217,6 +4257,8 @@ class ClusterService : Service() {
             currentOdometerKm = liveKm,
             nowMs = System.currentTimeMillis(),
             lastRideOdoKm = RideStore.lastRideOdoKm,
+            monthOdoBaseKey = RideStore.monthOdoBaseKey,
+            monthOdoBaseKm = RideStore.monthOdoBaseKm,
         )
         val monthlyJson = JSONObject()
         monthly.forEach { (key, km) -> monthlyJson.put(key.toString(), km) }
