@@ -110,7 +110,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -534,19 +536,23 @@ private fun ColdStartCardV2() {
                 // Min-height (not fixed) so the label can grow with larger
                 // system text sizes instead of clipping.
                 Box(
-                    Modifier.fillMaxWidth().heightIn(min = 24.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(JupiterColors.High),
+                    Modifier.fillMaxWidth().heightIn(min = 24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (progress > 0.001f) {
-                        Box(
-                            Modifier.fillMaxHeight()
-                                .fillMaxWidth(progress.coerceIn(0f, 1f))
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(JupiterColors.Red)
-                                .align(Alignment.CenterStart)
-                        )
+                    // Drawn directly instead of a nested fillMaxWidth Box, so
+                    // the fill fraction is exact at any width - including the
+                    // few percent of the first warm-up degree.
+                    Canvas(Modifier.matchParentSize()) {
+                        val radius = CornerRadius(size.height / 2f)
+                        drawRoundRect(color = JupiterColors.High, cornerRadius = radius)
+                        val filled = size.width * progress.coerceIn(0f, 1f)
+                        if (filled > 0f) {
+                            drawRoundRect(
+                                color = JupiterColors.Red,
+                                size = Size(filled, size.height),
+                                cornerRadius = radius,
+                            )
+                        }
                     }
                     if (ready) {
                         Text(
