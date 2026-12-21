@@ -927,6 +927,11 @@ class ClusterService : Service() {
     private var prevFuelSensorFault = false
     private var prevIsgBlinkCode = 0
     private var prevOtaStatus = 0
+    // Last ignition state seen on a real 0x10 frame. Other frame types reuse
+    // the merged snapshot, so their ignition bit can be stale right after
+    // connect - that stale `false` used to end the previous ride and flash
+    // TRIP ECO on the dash the moment the ignition was switched on.
+    private var lastPrimaryIgnitionOn = false
     private var chargingSinceMs = 0L
     private var chargingCardShown = false
     private var indicatorSinceMs = 0L
@@ -2080,12 +2085,18 @@ class ClusterService : Service() {
             lastSeenOdoKm = t.odometerKm
             scheduleOdometerBackup()
         }
+        // Only a 0x10 frame carries a fresh ignition bit, and only a real
+        // on -> off edge ends the ride. Right after connect the merged
+        // snapshot can still say "off" for one frame; that used to finalise
+        // the resumed ride and show its TRIP ECO card at ignition-on.
+        val ignitionOffEdge = primary && lastPrimaryIgnitionOn && !t.ignitionOn
+        if (primary && t.ignitionOn) lastPrimaryIgnitionOn = true
         // Capture the eco flash before the ride is finalised/discarded
         // below clears the live accumulators it is computed from.
-        val ecoFlash = if (!t.ignitionOn && RideStore.activeRideStartMs() != 0L) {
+        val ecoFlash = if (ignitionOffEdge && RideStore.activeRideStartMs() != 0L) {
             RideStore.ecoFlashText()
         } else null
-        if (!t.ignitionOn && RideStore.activeRideStartMs() != 0L) {
+        if (ignitionOffEdge && RideStore.activeRideStartMs() != 0L) {
             // Do not wait for a separate BLE disconnect. Fold this ignition-off
             // frame into the ride, persist the complete snapshot, then upload.
             // Remember Range/Avg Economy from this last riding moment first:
