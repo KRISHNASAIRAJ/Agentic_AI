@@ -4315,17 +4315,19 @@ class ClusterService : Service() {
                         val shownLine = roundaboutAlt.shownLine(
                             line, System.currentTimeMillis())
                         val long = line.length > com.jupiterconnect.nav.NavScroll.WIDTH
-                        // The control frame keeps the map screen alive. It must
-                        // keep flowing during the over-speed burst too: without
-                        // it the dash falls back to the theme screen and the
-                        // alert no longer overlaps the map at the bottom.
-                        write(buildNavControl(
-                            distance,
-                            eta,
-                            remaining,
-                            step.pictogram,
-                            lines = if (long) 2 else 1,
-                        ))
+                        // The control frame keeps the map screen alive, but
+                        // re-asserting it while a phone card or the over-speed
+                        // alert owns the dash hides that card again. Pause it
+                        // for those few seconds; the next tick restores the map.
+                        if (!phoneActive && !alertActive) {
+                            write(buildNavControl(
+                                distance,
+                                eta,
+                                remaining,
+                                step.pictogram,
+                                lines = if (long) 2 else 1,
+                            ))
+                        }
                         if (alertActive) {
                             // The alert card owns the text area for its few
                             // seconds. Skip the text rows (a rewrite would

@@ -227,6 +227,9 @@ object RideStore {
     private const val KEY_LAST_ODO = "last_odo"
     /** Odometer at the end of the last finalised ride: baseline for the current bar. */
     private const val KEY_LAST_RIDE_ODO = "last_ride_odo"
+    /** IST month key + first live odometer seen in it (unrecorded km still count). */
+    private const val KEY_ODO_MONTH = "odo_month"
+    private const val KEY_ODO_MONTH_BASE = "odo_month_base"
     private const val KEY_LAST_FUEL = "last_fuel"
     private const val KEY_LAST_DTE = "last_dte"
     /** Range countdown base: last cluster-shown (or full-tank estimated) range. */
@@ -289,6 +292,30 @@ object RideStore {
     private fun rememberRideEndOdo(km: Double?) {
         if (km == null || km <= 0.0) return
         prefs?.edit()?.putFloat(KEY_LAST_RIDE_ODO, km.toFloat())?.apply()
+    }
+
+    /**
+     * First live odometer seen in the current IST month, or 0 when unknown.
+     * The month bar spans from here, so kilometres ridden while the app was
+     * not recording a ride still count.
+     */
+    val monthOdoBaseKm: Double
+        get() = prefs?.getFloat(KEY_ODO_MONTH_BASE, 0f)?.toDouble() ?: 0.0
+
+    /** IST month key (YEAR*100+MONTH) that [monthOdoBaseKm] belongs to. */
+    val monthOdoBaseKey: Int
+        get() = prefs?.getInt(KEY_ODO_MONTH, -1) ?: -1
+
+    /** Anchor the month's odometer span on its first live reading. */
+    private fun noteMonthOdo(km: Double, nowMs: Long) {
+        if (km <= 0.0) return
+        val p = prefs ?: return
+        val key = monthKeyFor(nowMs)
+        if (p.getInt(KEY_ODO_MONTH, -1) == key) return
+        p.edit()
+            .putInt(KEY_ODO_MONTH, key)
+            .putFloat(KEY_ODO_MONTH_BASE, km.toFloat())
+            .apply()
     }
 
     private val _rides = MutableStateFlow<List<Ride>>(emptyList())
@@ -915,6 +942,9 @@ object RideStore {
     fun onFrame(t: Telemetry, primary: Boolean = true, overspeedLimitKmh: Int = 0) {
         val p = prefs ?: return
         if (t.odometerKm > 0) {
+            // First reading of a new IST month anchors that month's bar, so a
+            // later ride that was never recorded still shows as kilometres.
+            noteMonthOdo(t.odometerKm, System.currentTimeMillis())
             val prevReading = _lastReading.value
             // Range base management. The cluster DTE reads 0 both near-empty
             // and right after a fill, so: a live cluster value re-anchors the

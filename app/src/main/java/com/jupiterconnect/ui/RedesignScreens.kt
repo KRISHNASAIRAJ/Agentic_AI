@@ -1122,7 +1122,8 @@ fun RidesScreenV2(
             }
         }
         Spacer(Modifier.height(6.dp))
-        val months = remember(rides, fuelMonths, lastOdo.odometerKm, RideStore.lastRideOdoKm) {
+        val months = remember(rides, fuelMonths, lastOdo.odometerKm, RideStore.lastRideOdoKm,
+            RideStore.monthOdoBaseKey, RideStore.monthOdoBaseKm) {
             val fmt = java.text.DateFormatSymbols().shortMonths
             val now = System.currentTimeMillis()
             val kmByKey = monthlyDistanceKm(
@@ -1131,6 +1132,8 @@ fun RidesScreenV2(
                 currentOdometerKm = lastOdo.odometerKm,
                 nowMs = now,
                 lastRideOdoKm = RideStore.lastRideOdoKm,
+                monthOdoBaseKey = RideStore.monthOdoBaseKey,
+                monthOdoBaseKm = RideStore.monthOdoBaseKm,
             )
             // Old months use fuel-fill kilometres; months with stored rides use
             // their odometer spans, plus the live odo tail for the current one.
@@ -1481,7 +1484,8 @@ fun RideHistoryScreen(rides: List<Ride>, onBack: () -> Unit) {
         val count = if (earliest != null) monthCountInclusive(earliest, current) else 6
         lastMonthKeys(count, nowMs).reversed()
     }
-    val kmByKey = remember(rides, fuelMonths, monthKeys, lastOdo.odometerKm) {
+    val kmByKey = remember(rides, fuelMonths, monthKeys, lastOdo.odometerKm,
+        RideStore.lastRideOdoKm, RideStore.monthOdoBaseKey, RideStore.monthOdoBaseKm) {
         monthlyDistanceKm(
             rides = rides,
             fuelMonths = fuelMonths,
@@ -1489,6 +1493,8 @@ fun RideHistoryScreen(rides: List<Ride>, onBack: () -> Unit) {
             nowMs = nowMs,
             monthCount = monthKeys.size,
             lastRideOdoKm = RideStore.lastRideOdoKm,
+            monthOdoBaseKey = RideStore.monthOdoBaseKey,
+            monthOdoBaseKm = RideStore.monthOdoBaseKm,
         )
     }
     val ridesByKey = remember(rides) { rides.groupBy { monthKeyFor(it.startedAt) } }
