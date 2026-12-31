@@ -116,6 +116,14 @@ data class Ride(
 
     val idleMin: Long get() = idleMs / 60_000L
 
+    /**
+     * Stationary time with the engine actually RUNNING: EcoSaver / auto
+     * start-stop (7 s idle) cuts the engine, and that time burns no fuel.
+     * [idleMs] is all stationary time, [issMs] is the engine-off part.
+     */
+    val engineOnIdleMs: Long get() = (idleMs - issMs).coerceAtLeast(0L)
+    val engineOnIdleMin: Long get() = engineOnIdleMs / 60_000L
+
     /** Time-of-day label taken from the ride's actual start, not the clock now. */
     val rideKind: String
         get() {
@@ -612,15 +620,8 @@ object RideStore {
     private var maxRpm = 0
     /** Latest cluster trip mileage (km/L) seen this ride; saved onto the Ride. */
     private var rideTripMileageKmpl = 0
-    /**
-     * Fuel-use integration kept as a fallback trip-mileage estimate: litres
-     * burned (distance / instant economy, summed per frame) and the
-     * distance those litres cover. Used only when the cluster never
-     * reported a non-zero trip average during the ride, so Trip Info
-     * normally shows the cluster's own figure.
-     */
-    private var rideFuelLitres = 0.0
-    private var rideFuelDistanceKm = 0.0
+    /** Logged once per ride when the cluster never reported a usable mileage. */
+    private var loggedMissingMileageStart = 0L
     /** Health-trend accumulators (see the Ride fields of the same names). */
     private var rideStartBatteryMinV = 0.0
     private val rideCruiseRatios = mutableListOf<Double>()
@@ -637,7 +638,14 @@ object RideStore {
     private var rideEcoModeMs = 0L
     private var ridePowerModeMs = 0L
     private var rideColdHeavyMs = 0L
+    /** Engine-off time from stationary low-RPM frames and the ISS counter. */
     private var rideIssMs = 0L
+    private var rideIssRpmMs = 0L
+    private var rideIssCounterMs = 0L
+    /** Manual's intelliGO / EcoSave state machine (7 s countdown + ISS stop). */
+    private val ecoSave = EcoSaveDetector.Tracker()
+    private var rideEcoCountdownMs = 0L
+    private var rideEcoSaveStops = 0
     private var lastEventSpeedKmh = -1
     private var lastEventAtMs = 0L
     private var lastHarshBrakeAtMs = 0L
@@ -912,8 +920,7 @@ object RideStore {
         lastPrimaryAtMs = 0L
         maxRpm = 0
         rideTripMileageKmpl = 0
-        rideFuelLitres = 0.0
-        rideFuelDistanceKm = 0.0
+        loggedMissingMileageStart = 0L
         rideStartBatteryMinV = 0.0
         rideCruiseRatios.clear()
         rideZeroToSixtyRaw = 0
@@ -927,6 +934,11 @@ object RideStore {
         ridePowerModeMs = 0L
         rideColdHeavyMs = 0L
         rideIssMs = 0L
+        rideIssRpmMs = 0L
+        rideIssCounterMs = 0L
+        ecoSave.reset()
+        rideEcoCountdownMs = 0L
+        rideEcoSaveStops = 0
         lastEventSpeedKmh = -1
         lastEventAtMs = 0L
         lastHarshBrakeAtMs = 0L
@@ -992,10 +1004,13 @@ object RideStore {
             p.edit().putInt(KEY_ALL_TIME_TOP, t.speedKmh).apply()
         }
         if (t.rpm > maxRpm) maxRpm = t.rpm
-        // Keep the latest cluster trip mileage for the saved ride. The getter
-        // is 0 whenever ignition is off or the link is down, so the last
-        // riding value survives an ignition-off frame before disconnect.
-        if (t.tripMileageKmpl > 0) rideTripMileageKmpl = t.tripMileageKmpl
+        // Trip mileage comes from the cluster's 0x19 average-economy byte. Do
+        // not gate it on the live telemetry's connected/ignition flags - a
+        // transient flag glitch during a ride must never stop the cluster
+        // value from being captured. Flight active + a plausible km/L range
+        // keep the last riding value even across an ignition-off frame.
+        rideTripMileageKmpl = ClusterMileage.capture(
+            rideTripMileageKmpl, t.averageFuelEconomy, active)
         // Health trend: lowest battery voltage in the ride's first 20 s
         // (starting/crank sag) and the latest cluster 0-60 raw value.
         if (active && t.batteryVoltage > 0 &&
@@ -1022,8 +1037,14 @@ object RideStore {
             // delta is engine-off time. A counter reset (observed < last)
             // gives no trustworthy delta and is skipped.
             if (active && lastIssDuration >= 0 && observed >= lastIssDuration) {
-                val delta = observed - lastIssDuration
-                if (delta <= 120) rideIssMs += delta
+                val deltaSeconds = observed - lastIssDuration
+                // The 0x19 counter is in SECONDS (not ms); take the larger of
+                // the counter and the low-RPM observation so they never sum
+                // twice for the same engine-off stop.
+                if (deltaSeconds <= 120) {
+                    rideIssCounterMs += deltaSeconds * 1_000L
+                    rideIssMs = maxOf(rideIssRpmMs, rideIssCounterMs)
+                }
             }
             val totals = foldIssDuration(
                 _issSavedSeconds.value, lastIssDuration, t.issDuration.toLong())
@@ -1083,12 +1104,6 @@ object RideStore {
                         integratedKm += frameDistanceKm
                     }
                 }
-                // Fuel used in this frame from the instant-economy byte;
-                // summed over the ride this gives true per-ride mileage.
-                if (frameDistanceKm > 0 && t.instantEconomy > 0) {
-                    rideFuelLitres += frameDistanceKm / t.instantEconomy
-                    rideFuelDistanceKm += frameDistanceKm
-                }
                 // Health trend: RPM per km/h at steady cruise. A rising
                 // ratio over months means the CVT belt/rollers slip more.
                 if (t.speedKmh in 35..75 && t.throttlePosition in 25..75 && t.rpm > 0) {
@@ -1112,7 +1127,7 @@ object RideStore {
                         .putString(KEY_LIVE_THROTTLES, rideThrottles.joinToString("_"))
                         .apply()
                 }
-                if (lastPrimaryAtMs > 0) {
+                if (lastPrimaryAtMs > 0 && t.ignitionOn) {
                     val dt = (now - lastPrimaryAtMs).coerceIn(0L, 2_000L)
                     val idx = when {
                         t.speedKmh < 30 -> 0
@@ -1121,7 +1136,26 @@ object RideStore {
                         else -> 3
                     }
                     bandMs[idx] += dt
-                    if (t.speedKmh <= 1) idleMs += dt
+                    val ecoSample = ecoSave.onFrame(t, dt, now)
+                    if (t.speedKmh <= 1) {
+                        idleMs += dt
+                        rideEcoCountdownMs += ecoSample.countdownMs
+                        if (ecoSample.stopStarted) {
+                            rideEcoSaveStops++
+                            FrameLog.note(
+                                "ECO SAVE intelliGO stop #$rideEcoSaveStops " +
+                                    "after ${idleMs / 1000}s idle")
+                        }
+                        // Only the engine-off ISS phase burns no fuel. The
+                        // manual's 7 s "Fuel Saver Mode" countdown and the
+                        // 20 s power-mode idle warning are engine-on idle.
+                        if (ecoSample.phase == EcoSaveDetector.Phase.ISS_STOPPED &&
+                            ecoSample.engineOffMs > 0L
+                        ) {
+                            rideIssRpmMs += ecoSample.engineOffMs
+                            rideIssMs = maxOf(rideIssRpmMs, rideIssCounterMs)
+                        }
+                    }
                 }
                 // Coach counters: overspeed vs the rider's own limit, Eco/Power
                 // split, strong throttle while cold, and harsh brake/accel
@@ -1198,6 +1232,12 @@ object RideStore {
         // fields (see UnusedMetrics). A resumed ride logs again with its
         // cumulative totals when it finally ends.
         FrameLog.note(rideUnusedMetrics.logLine())
+        FrameLog.note(
+            "ECO SAVE ride=${rideStartMs} countdown=${rideEcoCountdownMs / 1000}s " +
+                "stops=$rideEcoSaveStops rpmOff=${rideIssRpmMs / 1000}s " +
+                "counterOff=${rideIssCounterMs / 1000}s " +
+                "engineOnIdle=${(idleMs - rideIssMs).coerceAtLeast(0L) / 1000}s " +
+                "clusterMileage=$rideTripMileageKmpl")
         pendingMapsEtaMinutes = -1
         // The ride is now saved locally: refresh the Last ride widget.
         appContext?.let { WidgetUpdater.refresh(it) }
@@ -1212,8 +1252,7 @@ object RideStore {
         rideStartOdo = null
         rideLastOdo = null
         rideTripMileageKmpl = 0
-        rideFuelLitres = 0.0
-        rideFuelDistanceKm = 0.0
+        loggedMissingMileageStart = 0L
         rideStartBatteryMinV = 0.0
         rideCruiseRatios.clear()
         rideZeroToSixtyRaw = 0
@@ -1227,6 +1266,11 @@ object RideStore {
         ridePowerModeMs = 0L
         rideColdHeavyMs = 0L
         rideIssMs = 0L
+        rideIssRpmMs = 0L
+        rideIssCounterMs = 0L
+        ecoSave.reset()
+        rideEcoCountdownMs = 0L
+        rideEcoSaveStops = 0
         lastEventSpeedKmh = -1
         lastEventAtMs = 0L
         active = false
@@ -1264,17 +1308,10 @@ object RideStore {
             speedSamples = rideSpeeds.toList(),
             throttleSamples = rideThrottles.toList(),
             mapsEtaMinutes = rideMapsEtaMinutes,
-            // Trip mileage exactly as the cluster displayed it: the latest
-            // 0x19 trip-average value seen this ride. The integrated
-            // instant-economy estimate is only a fallback for rides where
-            // the cluster never reported a non-zero average.
-            tripMileageKmpl = if (rideTripMileageKmpl > 0) {
-                rideTripMileageKmpl
-            } else if (rideFuelLitres > 0 && rideFuelDistanceKm >= distance * 0.5) {
-                kotlin.math.round(rideFuelDistanceKm / rideFuelLitres).toInt()
-            } else {
-                0
-            },
+            // Trip mileage exactly as the cluster reported it on 0x19. Never
+            // substitute a hand-calculated fuel/distance figure: 0 means the
+            // cluster gave no usable value this ride, and the UI hides it.
+            tripMileageKmpl = ClusterMileage.forRide(rideTripMileageKmpl),
             overspeedMs = rideOverspeedMs,
             overspeedMaxKmh = rideOverspeedMaxKmh,
             harshBrakeCount = rideHarshBrakeCount,
@@ -1297,6 +1334,10 @@ object RideStore {
             isgBlinkMax = unusedMetrics.isgBlinkMax,
             otaMax = unusedMetrics.otaMax,
         )
+        if (ride.tripMileageKmpl == 0 && loggedMissingMileageStart != ride.startedAt) {
+            loggedMissingMileageStart = ride.startedAt
+            FrameLog.note("RIDE tripMileage=0 (no usable 0x19 economy this ride)")
+        }
         // A ride finalised from saved/imported data can carry a higher top than
         // this session saw live; keep the all-time best in step with the Rides tab.
         if (ride.topSpeedKmh > _allTimeTopSpeed.value) {

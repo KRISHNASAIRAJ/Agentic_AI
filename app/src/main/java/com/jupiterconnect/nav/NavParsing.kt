@@ -10,6 +10,8 @@ data class NavInstruction(
     val provider: String = "",
     /** Total distance left to the destination (cluster's "km left" field). */
     val remainingMeters: Int = -1,
+    /** Road incidents / advisories in this Maps notification (short dash lines). */
+    val incidents: List<String> = emptyList(),
 ) {
     val displayLine: String
         get() = listOf(title, street).firstOrNull { it.isNotBlank() } ?: "Navigating"
@@ -51,14 +53,14 @@ object NavScroll {
 }
 
 /**
- * Roundabout exit lines ("EXIT 2 - MG Road") alternate between the exit
- * instruction and the word ROUNDABOUT every [flipMs] until the instruction
- * changes (the rider crossed the exit). Showing the exit line once was
- * easy to miss; showing only the word hides which exit to take. Pure and
- * clock-injected so the nav bridge can drive it per tick and tests can
- * step it deterministically.
+ * Roundabout exit lines ("EXIT 2 - MG Road") alternate every [flipMs] between
+ * the exit line and "AT ROUNDABOUT <exit>" - both phases carry the exit number,
+ * so the rider never loses which exit to take while the wording swaps.
+ * Detection is case-insensitive: Google Maps posts the instruction in mixed,
+ * all-lower and all-upper case, and the exit must work in every one of them.
+ * Pure and clock-injected so the nav bridge can drive it per tick.
  */
-class RoundaboutAlternator(private val flipMs: Long = 2_000L) {
+class RoundaboutAlternator(private val flipMs: Long = 2_500L) {
     private var exitLine: String? = null
     private var showWord = false
     private var flipAtMs = 0L
@@ -76,7 +78,9 @@ class RoundaboutAlternator(private val flipMs: Long = 2_000L) {
             showWord = !showWord
             flipAtMs = nowMs + flipMs
         }
-        return if (showWord) WORD else line
+        if (!showWord) return line
+        val exit = EXIT_NUMBER.find(line)?.groupValues?.get(1) ?: return line
+        return "$WORD $exit".take(NavScroll.WIDTH)
     }
 
     fun reset() {
@@ -86,10 +90,12 @@ class RoundaboutAlternator(private val flipMs: Long = 2_000L) {
     }
 
     companion object {
-        const val WORD = "ROUNDABOUT"
+        const val WORD = "AT ROUNDABOUT"
+        private val EXIT_NUMBER = Regex("""\bEXIT\s+(\d+)\b""", RegexOption.IGNORE_CASE)
 
         fun isExitLine(line: String): Boolean =
-            line.startsWith("EXIT ") && line.getOrNull(5)?.isDigit() == true
+            line.startsWith("EXIT ", ignoreCase = true) &&
+                line.getOrNull(5)?.isDigit() == true
     }
 }
 
@@ -377,7 +383,12 @@ object NavParsing {
                 ?.let { if (it in 1..12) return it }
             EXIT_WORD.find(t)?.groupValues?.get(1)?.lowercase()
                 ?.let { EXIT_WORDS[it] }?.let { return it }
-            if (t.contains("roundabout", true)) {
+        }
+        // "Take exit 2" can land in a different notification field from
+        // "Roundabout"; accept a plain exit number when ANY field says
+        // roundabout, while still ignoring highway interchange exits.
+        if (texts.any { it.contains("roundabout", true) }) {
+            for (t in texts) {
                 EXIT_PLAIN.find(t)?.groupValues?.get(1)?.toIntOrNull()
                     ?.let { if (it in 1..12) return it }
             }
@@ -488,6 +499,41 @@ object NavParsing {
         }.take(17)
 
         return ParsedNav(maneuver, street, distance, eta, pictogram)
+    }
+
+    private val SPEED_LIMIT = Regex(
+        """speed\s*limit\s*(?:of\s*)?(\d{2,3})\s*(?:km/h|kmph|km|mph)?""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Short cluster lines for road advisories Google Maps publishes in the
+     * notification (speed limit, speed breaker, congestion, incidents). All
+     * detected lines are returned so the dash can rotate them, capped at 17
+     * ASCII characters each.
+     */
+    fun incidentLines(vararg texts: String): List<String> {
+        val all = texts.filter { it.isNotBlank() }.joinToString(" ")
+        val out = mutableListOf<String>()
+        SPEED_LIMIT.find(all)?.groupValues?.get(1)?.let { out += "SPEED LIMIT $it" }
+        if (listOf("speed breaker", "speed bump", "speed hump").any { all.contains(it, true) }) {
+            out += "SPEED BREAKER"
+        }
+        if (listOf("heavy congestion", "heavy traffic", "severe traffic",
+                "traffic jam", "slowdown", "congestion").any { all.contains(it, true) }
+        ) {
+            out += "HEAVY CONGESTION"
+        }
+        when {
+            listOf("accident", "collision", "crash").any { all.contains(it, true) } ->
+                out += "ACCIDENT AHEAD"
+            listOf("road closure", "road closed").any { all.contains(it, true) } ->
+                out += "ROAD CLOSED"
+            listOf("construction", "road work", "diversion").any { all.contains(it, true) } ->
+                out += "ROAD WORK"
+            all.contains("hazard", true) -> out += "HAZARD AHEAD"
+        }
+        return out.distinct().map { it.take(NavScroll.WIDTH) }.take(3)
     }
 
     private fun String.matches(regex: Regex) = regex.matches(this)

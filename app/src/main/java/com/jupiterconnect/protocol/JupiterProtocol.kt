@@ -103,14 +103,23 @@ fun decodeFrame(raw: ByteArray, current: Telemetry): Telemetry? {
             fuelInjectionVolume = u16(raw, 16),
         )
 
-        InboundId.ECONOMY -> base.copy(
-            issDuration = u24(raw, 2),
-            otaStatus = u8(raw[5]),
-            averageFuelEconomy = u8(raw[8]),
-            instantEconomy = u8(raw[9]),
-            distanceToEmptyKm = u16(raw, 11),
-            issCount = u24(raw, 15),
-        )
+        InboundId.ECONOMY -> {
+            // The cluster's trip average sometimes sends 0 (warm-up, ignition
+            // transition) or a momentary uncalibrated byte. Keep the last
+            // plausible 0x19 byte within the same ignition cycle instead of
+            // letting a zero frame wipe the dash's mileage; a real ignition-off
+            // edge in the 0x10 branch clears it for the next ride.
+            val avg = u8(raw[8])
+            base.copy(
+                issDuration = u24(raw, 2),
+                otaStatus = u8(raw[5]),
+                averageFuelEconomy = if (com.jupiterconnect.session.ClusterMileage.valid(avg))
+                    avg else base.averageFuelEconomy,
+                instantEconomy = u8(raw[9]),
+                distanceToEmptyKm = u16(raw, 11),
+                issCount = u24(raw, 15),
+            )
+        }
 
         // 0x5B 0x42 carries the cluster's own BLE address at bytes 7..12.
         InboundId.CLUSTER_ADDRESS -> base.copy(

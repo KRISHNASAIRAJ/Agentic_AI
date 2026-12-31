@@ -1233,7 +1233,7 @@ fun RidesScreenV2(
                 // during an expand/collapse printed them on the same line.
                 if (expanded) {
                     Spacer(Modifier.height(12.dp))
-                    Text("Idle ${r.idleMin} min · Max ${r.topSpeedKmh} km/h",
+                    Text("Idle ${r.engineOnIdleMin} min · Max ${r.topSpeedKmh} km/h",
                         fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
                     if (r.clusterAvgSpeedKmh > 0) {
                         Spacer(Modifier.height(4.dp))
@@ -1371,7 +1371,7 @@ private fun RideCard(
         if (expanded) {
             Spacer(Modifier.height(12.dp))
             val eco = RideAnalytics.ecoScore(r)
-            Text("Idle ${r.idleMin} min · Eco ${eco.score}/100",
+            Text("Idle ${r.engineOnIdleMin} min · Eco ${eco.score}/100",
                 fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
             if (r.clusterAvgSpeedKmh > 0) {
                 Spacer(Modifier.height(4.dp))

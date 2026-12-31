@@ -112,8 +112,8 @@ class VoiceCommandProcessor(private val context: Context) {
         t.contains("my location") || t.contains("where am i") || t.contains("current location")
     private fun isSaveLocation(t: String) =
         t.contains("save location") || t.contains("save current location")
-    private fun isAutoSms(t: String) = t.contains("auto sms") || t.contains("auto reply")
-    private fun isDnd(t: String) = t.contains("do not disturb") || t.contains("dnd")
+    private fun isAutoSms(t: String) = VoiceCommandMatching.isAutoSmsCommand(t)
+    private fun isDnd(t: String) = VoiceCommandMatching.isDndCommand(t)
     private fun isSpeedAlert(t: String) =
         t.contains("speed alert") || t.contains("high speed")
     private fun isNews(t: String) =

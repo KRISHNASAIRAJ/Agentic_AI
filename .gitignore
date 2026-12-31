@@ -16,3 +16,4 @@ keystore.properties
 key.properties
 __pycache__/
 *.pyc
+supabase/.temp/

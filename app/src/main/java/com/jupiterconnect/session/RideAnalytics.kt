@@ -129,7 +129,7 @@ object RideAnalytics {
         }
         val heavyShare = if (n > 0) heavy.toDouble() / n else 0.0
         val durationMs = (ride.durationMin * 60_000L).coerceAtLeast(1L)
-        val idleShare = (ride.idleMs.toDouble() / durationMs).coerceIn(0.0, 1.0)
+        val idleShare = (ride.engineOnIdleMs.toDouble() / durationMs).coerceIn(0.0, 1.0)
         val highRpm = ride.maxRpm >= 5500
         val penalty = maxOf(0.0, heavyShare * 30 + idleShare * 25 +
             minOf(20.0, hard * 2.0) + if (highRpm) 12.0 else 0.0)
@@ -311,7 +311,7 @@ object RideAnalytics {
     fun idleFuel(rides: List<Ride>, nowMs: Long): IdleFuel {
         val since = nowMs - 30L * 24 * 60 * 60 * 1000
         val hours = rides.filter { it.startedAt >= since }
-            .sumOf { it.idleMs } / 3_600_000.0
+            .sumOf { it.engineOnIdleMs } / 3_600_000.0
         val litres = hours * IDLE_LITRES_PER_HOUR
         return IdleFuel(hours, litres, (litres * PETROL_PRICE_RUPEES).roundToInt())
     }

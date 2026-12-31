@@ -386,27 +386,33 @@ class ProtocolTest {
     }
 
     @Test
-    fun roundabout_exit_line_alternates_with_the_word_until_crossed() {
+    fun roundabout_exit_line_always_shows_the_exit_number() {
         val alt = RoundaboutAlternator()
         val exit = "EXIT 2 - MG Road"
-        // Starts on the exit line, flips to the word after ~2 s, back to
-        // the exit line after another ~2 s, and keeps alternating.
+        // Swaps between the exit line and "AT ROUNDABOUT 2" every 2.5 s, but
+        // BOTH phases carry the exit number so it is never hidden.
         assertEquals(exit, alt.shownLine(exit, 0L))
         assertEquals(exit, alt.shownLine(exit, 1_500L))
-        assertEquals("ROUNDABOUT", alt.shownLine(exit, 2_000L))
-        assertEquals("ROUNDABOUT", alt.shownLine(exit, 3_500L))
-        assertEquals(exit, alt.shownLine(exit, 4_000L))
-        // Crossing the exit changes the instruction: alternation stops
-        // and the new line shows as-is.
-        assertEquals("Turn left onto Ring Rd", alt.shownLine("Turn left onto Ring Rd", 4_500L))
-        // A later roundabout starts again from its exit line.
+        assertEquals("AT ROUNDABOUT 2", alt.shownLine(exit, 2_600L))
+        assertEquals("AT ROUNDABOUT 2", alt.shownLine(exit, 4_000L))
+        assertEquals(exit, alt.shownLine(exit, 5_200L))
+        assertEquals("Turn left onto Ring Rd", alt.shownLine("Turn left onto Ring Rd", 5_500L))
         assertEquals("EXIT 3", alt.shownLine("EXIT 3", 10_000L))
-        assertEquals("ROUNDABOUT", alt.shownLine("EXIT 3", 12_500L))
-        // A different exit line mid-alternation restarts on that exit.
-        assertEquals("EXIT 1", alt.shownLine("EXIT 1", 13_000L))
+        assertEquals("AT ROUNDABOUT 3", alt.shownLine("EXIT 3", 12_600L))
         assertTrue(RoundaboutAlternator.isExitLine("EXIT 12"))
         assertTrue(!RoundaboutAlternator.isExitLine("EXIT"))
         assertTrue(!RoundaboutAlternator.isExitLine("Take exit 2"))
+    }
+
+    @Test
+    fun roundabout_exit_split_across_notification_fields_is_found() {
+        // Maps sometimes puts "Roundabout" in the title and "Take exit 2"
+        // in the text/bigText field.
+        assertEquals(2, NavParsing.roundaboutExit("Roundabout", "Take exit 2", "", ""))
+        val parsed = NavParsing.parse("Roundabout", "Take exit 2 onto Ring Rd", "", "")
+        assertEquals("EXIT 2 - Ring Rd", parsed.maneuver)
+        // Highway exits still do not count as roundabouts.
+        assertEquals(-1, NavParsing.roundaboutExit("Merge", "Take exit 2 towards Airport", "", ""))
     }
 
     @Test

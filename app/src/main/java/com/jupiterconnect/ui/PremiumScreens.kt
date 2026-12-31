@@ -905,7 +905,7 @@ private fun buildHistoryBuckets(rides: List<Ride>, weekly: Boolean): List<Histor
 private fun RideReportDetail(ride: Ride) {
     Column {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            RideMetric(Modifier.weight(1f), "IDLE", "${ride.idleMin}", "min")
+            RideMetric(Modifier.weight(1f), "IDLE", "${ride.engineOnIdleMin}", "min")
         }
         Spacer(Modifier.height(12.dp))
         Caption("TIME IN SPEED BANDS")

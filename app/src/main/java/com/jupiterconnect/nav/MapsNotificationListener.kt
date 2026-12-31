@@ -384,6 +384,9 @@ class MapsNotificationListener : NotificationListenerService() {
             appendLine("hasContentView=${n.notification.contentView != null}")
         }
 
+        val incidents = NavParsing.incidentLines(
+            *(listOf(title, text, bigText, subText) + extraTexts + googleRemoteTexts).toTypedArray()
+        )
         ClusterRepository.navInstruction.value = NavInstruction(
             title = maneuver,
             street = street,
@@ -392,7 +395,11 @@ class MapsNotificationListener : NotificationListenerService() {
             pictogram = pictogram,
             provider = n.packageName,
             remainingMeters = effectiveRemaining,
+            incidents = incidents,
         )
+        if (incidents.isNotEmpty()) {
+            FrameLog.note("NAV INCIDENTS ${incidents.joinToString(" / ")}")
+        }
         val navLogLine = "$maneuver|$effectiveDistance|$effectiveEta|$effectiveRemaining"
         if (navLogLine != lastLoggedNavLine) {
             lastLoggedNavLine = navLogLine
@@ -687,6 +694,16 @@ class MapsNotificationListener : NotificationListenerService() {
             PhoneEventFormat.message(sender, body)
         }
         if (text.isBlank()) return
+        // WhatsApp/Telegram location sharing posts a pin or a live-location
+        // link, not a message: keep it on the phone only.
+        val locationBody = chat.maxByOrNull { it.atMs }?.body ?: runCatching {
+            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+        }.getOrNull() ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        if (com.jupiterconnect.nav.LocationShareFilter.isLocationShare(locationBody, rawTitle)) {
+            FrameLog.note("MSG suppressed: location share from ${n.packageName}")
+            return
+        }
         // Belt-and-braces for OEMs that post summaries without the group flag:
         // "N messages from M chats" is never a real sender/body pair.
         if (!isCall && Regex("""\d+ messages? from \d+ chats?""").containsMatchIn(text)) {

@@ -82,6 +82,7 @@ import androidx.core.content.ContextCompat
 import com.jupiterconnect.session.ParkingRepository
 import com.jupiterconnect.session.ParkingSpot
 import com.jupiterconnect.session.Side
+import com.jupiterconnect.session.SignalJunctionSelector
 import com.jupiterconnect.session.SignalRepository
 import com.jupiterconnect.session.predictForSide
 import com.jupiterconnect.session.distanceM
@@ -594,11 +595,20 @@ fun FindScreenV2(
             nowMs = System.currentTimeMillis()
         }
     }
-    // Nearest junction to the rider; approach side from the GPS bearing,
-    // with the compass as a fallback while a fix has no bearing.
-    val nearest = remember(current, junctions) {
+    // Next junction ahead along the travel heading, so close junctions
+    // (TNGOS / IRDAI ~170 m apart) do not disagree with the cluster card.
+    // Falls back to plain nearest when no heading is available.
+    val nearest = remember(current, junctions, heading, nowMs / 30_000L) {
         val loc = current
-        if (loc != null) SignalRepository.nearest(loc.latitude, loc.longitude, 2_000.0)
+        val bearing = if (loc != null && loc.hasBearing()) loc.bearing else heading
+        val ahead = if (loc != null && bearing >= 0f) {
+            SignalJunctionSelector.select(
+                loc.latitude, loc.longitude, bearing,
+                SignalRepository.junctionsWithin(loc.latitude, loc.longitude, 2_000.0),
+                eligible = { _, _ -> true },
+            )
+        } else null
+        ahead ?: if (loc != null) SignalRepository.nearest(loc.latitude, loc.longitude, 2_000.0)
         else junctions.firstOrNull()
     }
     val nearestDistanceM = remember(current, nearest) {

@@ -219,6 +219,30 @@ class RideCommentaryTest {
     }
 
     @Test
+    fun cluster_vs_fill_note_formats_both_numbers() {
+        val fills = priorFills() + fill(9, "2026-02-01", 48.7)
+        fun clusterRide(iso: String) = ride(
+            iso,
+            distanceKm = 15.0,
+            speeds = List(20) { 45 },
+            throttles = List(20) { 30 },
+            tripMileageKmpl = 42,
+        )
+        val rides = listOf(
+            clusterRide("2026-01-15T09:00:00+05:30"),
+            clusterRide("2026-01-20T09:00:00+05:30"),
+        )
+        val coach = RideCommentaryEngine.forFill(fills.last(), fills, rides, 60)
+        assertNotNull(coach)
+        assertTrue(
+            "expected both formatted numbers, got ${coach!!.lines}",
+            coach.lines.any {
+                it.contains("Your scooter showed 42.0 km/L, fills measure 48.7 km/L") &&
+                    !it.contains("%.1f")
+            })
+    }
+
+    @Test
     fun repeated_low_mileage_at_one_station_is_flagged() {
         val fills = (1..8).map { i ->
             if (i <= 5) fill(i, "2026-01-%02d".format(i), 50.0, station = "IndianOil")

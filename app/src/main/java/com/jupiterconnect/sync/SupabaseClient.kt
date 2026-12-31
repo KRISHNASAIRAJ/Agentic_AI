@@ -406,6 +406,34 @@ object SupabaseClient {
         row.optJSONObject("details") ?: row
     }
 
+    /** Back up the 80x80 rider profile JPEG (base64) for reinstall / new phone. */
+    suspend fun uploadRiderPhoto(base64: String, token: String): String? =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().apply {
+                val uid = prefs()?.getString(KEY_USER, null)?.takeIf { it.isNotBlank() }
+                if (uid != null) put("user_id", uid)
+                put("data_base64", base64)
+                put("updated_at", java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC)
+                    .format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME))
+            }
+            val response = request(
+                "$URL_BASE/rest/v1/jc_rider_photo?on_conflict=user_id", "POST", body,
+                authenticated = true, token = token,
+                prefer = "return=minimal,resolution=merge-duplicates",
+            )
+            if (response == null || response.has("error")) {
+                lastError?.let { "Rider photo upload failed: $it" }
+                    ?: "Rider photo upload failed"
+            } else null
+        }
+
+    /** Restore the rider profile JPEG (base64), or null when absent/failed. */
+    suspend fun downloadRiderPhoto(token: String): String? = withContext(Dispatchers.IO) {
+        val rows = getTable("jc_rider_photo", "select=data_base64&limit=1", token)
+            ?: return@withContext null
+        rows.optJSONObject(0)?.optString("data_base64", "")?.takeIf { it.isNotBlank() }
+    }
+
     /**
      * Upsert the signal document (junctions + learned samples). Same shape as
      * [uploadAppState]; needs the `jc_signal_data` table (migration 0003).

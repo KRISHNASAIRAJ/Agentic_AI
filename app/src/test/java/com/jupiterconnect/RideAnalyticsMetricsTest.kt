@@ -10,7 +10,8 @@ import java.time.LocalDate
 
 class RideAnalyticsMetricsTest {
 
-    private fun ride(startedAt: Long, idleMs: Long = 0L): Ride = Ride(
+    private fun ride(startedAt: Long, idleMs: Long = 0L,
+        issMs: Long = 0L): Ride = Ride(
         startedAt = startedAt,
         endedAt = startedAt + 1_800_000L,
         distanceKm = 12.0,
@@ -18,6 +19,7 @@ class RideAnalyticsMetricsTest {
         topSpeedKmh = 55,
         durationMin = 30,
         idleMs = idleMs,
+        issMs = issMs,
     )
 
     @Test
@@ -50,6 +52,25 @@ class RideAnalyticsMetricsTest {
         )
         assertEquals(21, RideAnalytics.idleFuelCostRupees(rides, now))
         assertEquals(0, RideAnalytics.idleFuelCostRupees(emptyList(), now))
+    }
+
+    @Test
+    fun idle_fuel_excludes_auto_start_stop_engine_off_time() {
+        val now = 1_700_000_000_000L
+        val dayMs = 24L * 60 * 60 * 1000
+        // 30 min stationary, of which 24 min was engine-off via EcoSaver
+        // auto start-stop: only 6 min of actual engine idling is charged.
+        val r = ride(now - dayMs, idleMs = 30L * 60 * 1000,
+            issMs = 24L * 60 * 1000)
+        assertEquals(6L * 60 * 1000, r.engineOnIdleMs)
+        val fuel = RideAnalytics.idleFuel(listOf(r), now)
+        assertEquals(6.0, fuel.hours * 60, 0.001)
+        assertEquals(0.1 * 0.4, fuel.litres, 0.001)
+        assertEquals(4, fuel.rupees)
+        // Eco score uses engine-on idle share too, not engine-off stops.
+        // 6 min idle of a 30 min ride = 20%.
+        val eco = RideAnalytics.ecoScore(r)
+        assertEquals(0.2, eco.idleShare, 0.001)
     }
 
     @Test

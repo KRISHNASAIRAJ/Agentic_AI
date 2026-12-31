@@ -67,7 +67,7 @@ object ParkingRepository {
         }
     }
 
-    /** Store a new parking event. Any rider extras belong to the old spot. */
+    /** Store a new parking event, keeping the rider's note/photo/reminder. */
     fun save(
         lat: Double,
         lng: Double,
@@ -75,7 +75,13 @@ object ParkingRepository {
         atMs: Long = System.currentTimeMillis(),
         approximate: Boolean = false,
     ) {
-        val spot = ParkingSpot(lat, lng, accuracyM, atMs, approximate)
+        val previous = _spot.value
+        val spot = ParkingSpot(
+            lat, lng, accuracyM, atMs, approximate,
+            note = previous?.note.orEmpty(),
+            photoUri = previous?.photoUri.orEmpty(),
+            reminderAtMs = previous?.reminderAtMs ?: 0L,
+        )
         _spot.value = spot
         RideStore.saveParkedLocation(lat, lng, atMs, approximate, accuracyM)
         persist(spot)
