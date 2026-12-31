@@ -598,6 +598,26 @@ object SupabaseClient {
             storageRequest("GET", "object/jc-timeline-backups/$storagePath", null, null, token)
         }
 
+    /** Upload the parking photo to the owner's private Storage folder. */
+    suspend fun uploadParkingPhoto(
+        jpegBytes: ByteArray,
+        token: String,
+    ): String? = withContext(Dispatchers.IO) {
+        val uid = prefs()?.getString(KEY_USER, null)?.takeIf { it.isNotBlank() }
+            ?: return@withContext null
+        val path = enc(uid) + "/parking_${jpegBytes.size}.jpg"
+        val response = storageRequest(
+            "POST", "object/jc-parking-photos/$path",
+            jpegBytes, "image/jpeg", token,
+        )
+        if (response == null) null else path
+    }
+
+    suspend fun downloadParkingPhoto(storagePath: String, token: String): ByteArray? =
+        withContext(Dispatchers.IO) {
+            storageRequest("GET", "object/jc-parking-photos/$storagePath", null, null, token)
+        }
+
     private fun enc(s: String): String =
         java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 

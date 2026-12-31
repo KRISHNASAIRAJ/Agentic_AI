@@ -2929,6 +2929,8 @@ class ClusterService : Service() {
                 reminderAtMs = cloudParkingReminder,
             )
         }
+        com.jupiterconnect.sync.ParkingPhotoBackup.restore(
+            applicationContext, token, state.optString("parking_photo_path", ""))
         // Display settings, overspeed alert and voice brightness: same
         // story - uploaded, never restored, so every update reset them to
         // defaults and the next upload overwrote the cloud with defaults.
@@ -4269,6 +4271,7 @@ class ClusterService : Service() {
                     FrameLog.note("APP STATE BACKUP held - cloud restore first")
                     return@launch
                 }
+                com.jupiterconnect.sync.ParkingPhotoBackup.sync(applicationContext, token)
                 val json = buildAppStateJsonSafe()
                 if (json == null) {
                     FrameLog.note("APP STATE BACKUP skipped - JSON build failed")
@@ -4353,6 +4356,7 @@ class ClusterService : Service() {
                         }
                         checkServiceReminder()
                         backupOdometerToCloud(token)
+                        com.jupiterconnect.sync.ParkingPhotoBackup.sync(applicationContext, token)
                         // App-state (settings + counters + cold-start + parked
                         // + fuel/odo). Never upload before the cloud document
                         // has been read, and never replace it with an empty
@@ -4505,8 +4509,9 @@ class ClusterService : Service() {
             o.put("parking_note", p.note)
             o.put("parking_reminder_at_ms", p.reminderAtMs)
             o.put("parking_extras_updated_at", p.extrasUpdatedAtMs)
-            if (p.photoUri.isNotBlank()) o.put("parking_photo_local", p.photoUri)
         }
+        o.put("parking_photo_path",
+            com.jupiterconnect.sync.ParkingPhotoBackup.cachedCloudPath(applicationContext))
         o.put("navigation_mirroring", ClusterRepository.mirroring.value)
         o.put("phone_mirroring", ClusterRepository.phoneMirroring.value)
         // Greeting travels with the account so an app update never loses it.
