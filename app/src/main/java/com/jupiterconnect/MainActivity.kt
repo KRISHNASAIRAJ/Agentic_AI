@@ -129,6 +129,8 @@ class MainActivity : ComponentActivity() {
         com.jupiterconnect.session.SignalRepository.init(this)
         com.jupiterconnect.sync.SupabaseClient.init(this)
         com.jupiterconnect.session.CloudGarageStore.init(this)
+        com.jupiterconnect.travel.TravelSync.init(this)
+        com.jupiterconnect.travel.TravelSync.syncInBackground()
         ClusterRepository.initPrefs(this)
         setContent { JupiterConnectTheme { JupiterApp() } }
     }
@@ -189,6 +191,7 @@ fun JupiterApp() {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationAccess = hasNotificationAccess(context)
+                com.jupiterconnect.travel.TravelSync.syncInBackground()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

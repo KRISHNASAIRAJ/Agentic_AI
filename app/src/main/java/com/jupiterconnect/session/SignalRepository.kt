@@ -413,7 +413,7 @@ object SignalRepository {
      * it is clearly a repeated signal.
      */
     @Synchronized
-    fun recordStop(stop: StopEvent) {
+    fun recordStop(stop: StopEvent, movement: Movement = Movement.UNKNOWN) {
         if (manualRecordingActive || !autoLearning.value) return
         val nearest = nearest(stop.lat, stop.lng, MATCH_RADIUS_M)
         if (nearest != null) {
@@ -427,7 +427,10 @@ object SignalRepository {
                 stop.startMs - (last.atMs + last.waitMs) in 0L..60_000L
             ) {
                 _samples.value = _samples.value.dropLast(1) +
-                    last.copy(waitMs = last.waitMs + stop.waitMs)
+                    last.copy(
+                        waitMs = last.waitMs + stop.waitMs,
+                        movement = if (movement != Movement.UNKNOWN) movement else last.movement,
+                    )
                 persistSamples()
                 requestCloudBackup()
                 return
@@ -438,6 +441,7 @@ object SignalRepository {
                 color = SignalColor.RED,
                 atMs = stop.startMs,
                 source = SampleSource.AUTO_STOP,
+                movement = movement,
                 waitMs = stop.waitMs,
             ))
             return
@@ -474,10 +478,21 @@ object SignalRepository {
      * split is learned from recordings, never assumed). Null when the
      * data is too thin or too scattered to be trusted.
      */
-    fun modelFor(junctionId: String, side: Side, atMs: Long): PhaseModel? {
+    fun modelFor(
+        junctionId: String,
+        side: Side,
+        atMs: Long,
+        movement: Movement = Movement.UNKNOWN,
+    ): PhaseModel? {
         val junction = _junctions.value.firstOrNull { it.id == junctionId }
         if (junction != null && side == junction.missingSide) return null
-        val all = samplesFor(junctionId).filter { it.side == side }
+        val sideSamples = samplesFor(junctionId).filter { it.side == side }
+        // Movement-specific timing is used only once enough tagged samples
+        // exist; otherwise the established compass-side pool remains the
+        // fallback so sparse data never hides a usable countdown.
+        val movementSamples = if (movement == Movement.UNKNOWN) emptyList()
+            else sideSamples.filter { it.movement == movement }
+        val all = if (movementSamples.size >= 3) movementSamples else sideSamples
         // Dictated seed timings only stand in until the rider's own tapped
         // samples take over (2 manual samples on this side - one recorded
         // green segment plus its red segment is a full pass): after that
@@ -511,7 +526,7 @@ object SignalRepository {
             useBucket -> "bucket$bucket"
             else -> "-1"
         }
-        val key = "$junctionId|$side|$poolKey|${chosen.size}"
+        val key = "$junctionId|$side|$movement|${all.size >= 3 && movementSamples.size >= 3}|$poolKey|${chosen.size}"
         // When the rider's own recordings replaced the seeds (pool = real)
         // but do not fit yet - a green-only pass, say - fall back to the
         // seeded pool rather than showing nothing at all: dictated timings
@@ -537,11 +552,15 @@ object SignalRepository {
      * overlap in what the UI/cluster show. Pair with [predictForSide]
      * for the phase of one side.
      */
-    fun modelsFor(junctionId: String, atMs: Long): Map<Side, PhaseModel> {
+    fun modelsFor(
+        junctionId: String,
+        atMs: Long,
+        movement: Movement = Movement.UNKNOWN,
+    ): Map<Side, PhaseModel> {
         val junction = _junctions.value.firstOrNull { it.id == junctionId }
             ?: return emptyMap()
         val raw = junction.sides.mapNotNull { s ->
-            modelFor(junctionId, s, atMs)?.let { s to it }
+            modelFor(junctionId, s, atMs, movement)?.let { s to it }
         }.toMap()
         return reconciledModels(raw, junction.sides)
     }
@@ -614,6 +633,15 @@ object SignalRepository {
         val clearedArray = JSONArray()
         clearedKeysSnapshot().forEach { clearedArray.put(it) }
         put("clearedSamples", clearedArray)
+        put("autoLearning", autoLearning.value)
+        val candidateArray = JSONArray()
+        _candidates.value.forEach { c ->
+            candidateArray.put(listOf(
+                c.lat.toString(), c.lng.toString(), c.stops.toString(),
+                c.firstMs.toString(), c.lastMs.toString(),
+            ).joinToString("|"))
+        }
+        put("candidates", candidateArray)
     }
 
     /**
@@ -694,6 +722,33 @@ object SignalRepository {
             _samples.value = (_samples.value + newSamples).takeLast(MAX_SAMPLES)
             added += newSamples.size
         }
+        val incomingCandidates = o.optJSONArray("candidates")?.let { arr ->
+            parseCandidates((0 until arr.length()).joinToString(";") { arr.optString(it) })
+        }.orEmpty()
+        if (incomingCandidates.isNotEmpty()) {
+            val mergedCandidates = _candidates.value.toMutableList()
+            for (incoming in incomingCandidates) {
+                val index = mergedCandidates.indexOfFirst {
+                    distanceM(it.lat, it.lng, incoming.lat, incoming.lng) <=
+                        JunctionClusterer.MATCH_RADIUS_M
+                }
+                if (index < 0) mergedCandidates += incoming
+                else {
+                    val current = mergedCandidates[index]
+                    mergedCandidates[index] = current.copy(
+                        stops = maxOf(current.stops, incoming.stops),
+                        firstMs = minOf(current.firstMs, incoming.firstMs),
+                        lastMs = maxOf(current.lastMs, incoming.lastMs),
+                    )
+                }
+            }
+            val trimmed = mergedCandidates.takeLast(MAX_CANDIDATES)
+            if (trimmed != _candidates.value) {
+                _candidates.value = trimmed
+                persistCandidates()
+            }
+        }
+        if (o.has("autoLearning")) setAutoLearning(o.optBoolean("autoLearning", false))
         if (clearedChanged) persistClearedKeys()
         if (added > 0 || droppedCleared > 0) {
             persistJunctions()

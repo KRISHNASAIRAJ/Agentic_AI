@@ -19,6 +19,7 @@ data class ParkingSpot(
     val note: String = "",
     val photoUri: String = "",
     val reminderAtMs: Long = 0L,
+    val extrasUpdatedAtMs: Long = 0L,
 ) {
     val coordinates: String get() = "%.5f, %.5f".format(lat, lng)
 }
@@ -38,6 +39,7 @@ object ParkingRepository {
     private const val KEY_NOTE = "note"
     private const val KEY_PHOTO = "photo_uri"
     private const val KEY_REMINDER = "reminder_at_ms"
+    private const val KEY_EXTRAS_UPDATED = "extras_updated_at_ms"
 
     private var prefs: SharedPreferences? = null
     private val _spot = MutableStateFlow<ParkingSpot?>(null)
@@ -57,6 +59,7 @@ object ParkingRepository {
                 note = p.getString(KEY_NOTE, "").orEmpty(),
                 photoUri = p.getString(KEY_PHOTO, "").orEmpty(),
                 reminderAtMs = p.getLong(KEY_REMINDER, 0L),
+                extrasUpdatedAtMs = p.getLong(KEY_EXTRAS_UPDATED, 0L),
             )
         } else {
             // First run after the update: adopt the spot the BLE service saved
@@ -81,6 +84,7 @@ object ParkingRepository {
             note = previous?.note.orEmpty(),
             photoUri = previous?.photoUri.orEmpty(),
             reminderAtMs = previous?.reminderAtMs ?: 0L,
+            extrasUpdatedAtMs = previous?.extrasUpdatedAtMs ?: 0L,
         )
         _spot.value = spot
         RideStore.saveParkedLocation(lat, lng, atMs, approximate, accuracyM)
@@ -98,6 +102,7 @@ object ParkingRepository {
             note = note ?: current.note,
             photoUri = photoUri ?: current.photoUri,
             reminderAtMs = reminderAtMs ?: current.reminderAtMs,
+            extrasUpdatedAtMs = System.currentTimeMillis(),
         )
         _spot.value = updated
         persist(updated)
@@ -119,6 +124,7 @@ object ParkingRepository {
             .putString(KEY_NOTE, spot.note)
             .putString(KEY_PHOTO, spot.photoUri)
             .putLong(KEY_REMINDER, spot.reminderAtMs)
+            .putLong(KEY_EXTRAS_UPDATED, spot.extrasUpdatedAtMs)
             .commit() // a parking save is often followed by the app being killed
     }
 }

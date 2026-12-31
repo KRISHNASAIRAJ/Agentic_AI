@@ -179,10 +179,16 @@ fun JupiterShell(
     activeTab: Int?,
     onTab: (Int) -> Unit,
     onSettings: () -> Unit,
+    scrollable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Box(Modifier.fillMaxSize().background(JupiterColors.Surface)) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState())) {
+        Column(
+            Modifier.fillMaxSize().then(
+                if (scrollable) Modifier.verticalScroll(rememberPersistentScrollState())
+                else Modifier,
+            ),
+        ) {
             // Keep the header out of the status/notification bar.
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
             Row(
@@ -201,8 +207,12 @@ fun JupiterShell(
                 }
                 Spacer(Modifier.size(48.dp))
             }
-            Column(Modifier.padding(horizontal = JupiterMetrics.Screen), content = content)
-            Spacer(Modifier.height(120.dp))
+            Column(
+                Modifier.padding(horizontal = JupiterMetrics.Screen)
+                    .then(if (scrollable) Modifier else Modifier.weight(1f)),
+                content = content,
+            )
+            if (scrollable) Spacer(Modifier.height(120.dp))
         }
         Row(
             Modifier.align(Alignment.BottomCenter)

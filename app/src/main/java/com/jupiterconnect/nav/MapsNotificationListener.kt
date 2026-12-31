@@ -384,9 +384,15 @@ class MapsNotificationListener : NotificationListenerService() {
             appendLine("hasContentView=${n.notification.contentView != null}")
         }
 
-        val incidents = NavParsing.incidentLines(
-            *(listOf(title, text, bigText, subText) + extraTexts + googleRemoteTexts).toTypedArray()
-        )
+        val allAdvisoryTexts =
+            (listOf(title, text, bigText, subText) + extraTexts + googleRemoteTexts)
+        // Traffic/road advisories are Google Maps data only. Maneuver parsing
+        // above still supports the other navigation providers.
+        val incidents = if (isGoogleMaps) {
+            (GoogleTrafficParser.lines(*allAdvisoryTexts.toTypedArray()) +
+                NavParsing.incidentLines(*allAdvisoryTexts.toTypedArray()))
+                .distinct().take(3)
+        } else emptyList()
         ClusterRepository.navInstruction.value = NavInstruction(
             title = maneuver,
             street = street,
@@ -396,6 +402,7 @@ class MapsNotificationListener : NotificationListenerService() {
             provider = n.packageName,
             remainingMeters = effectiveRemaining,
             incidents = incidents,
+            speedLimitKmh = parsed.speedLimitKmh,
         )
         if (incidents.isNotEmpty()) {
             FrameLog.note("NAV INCIDENTS ${incidents.joinToString(" / ")}")

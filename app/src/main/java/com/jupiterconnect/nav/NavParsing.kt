@@ -12,6 +12,8 @@ data class NavInstruction(
     val remainingMeters: Int = -1,
     /** Road incidents / advisories in this Maps notification (short dash lines). */
     val incidents: List<String> = emptyList(),
+    /** Google-published speed limit when the notification exposes one. */
+    val speedLimitKmh: Int? = null,
 ) {
     val displayLine: String
         get() = listOf(title, street).firstOrNull { it.isNotBlank() } ?: "Navigating"
@@ -32,6 +34,7 @@ data class ParsedNav(
     val distanceMeters: Int = -1,
     val etaMinutes: Int = 0,
     val pictogram: Int = NavInstruction.STRAIGHT,
+    val speedLimitKmh: Int? = null,
 )
 
 /**
@@ -496,9 +499,13 @@ object NavParsing {
             maneuverSource.ifBlank {
                 listOf(text, bigText, subText).firstOrNull { it.isNotBlank() }.orEmpty()
             }
-        }.take(17)
+        }.take(120)
 
-        return ParsedNav(maneuver, street, distance, eta, pictogram)
+        val speedLimit = SPEED_LIMIT.find(
+            listOf(title, text, bigText, subText).joinToString(" "),
+        )?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 10..150 }
+
+        return ParsedNav(maneuver, street, distance, eta, pictogram, speedLimit)
     }
 
     private val SPEED_LIMIT = Regex(

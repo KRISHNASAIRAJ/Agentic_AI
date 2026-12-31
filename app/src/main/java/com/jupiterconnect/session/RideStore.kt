@@ -102,6 +102,13 @@ data class Ride(
     val isgBlinkMax: Int = 0,
     /** Highest OTA status seen this ride (0 = never reported). */
     val otaMax: Int = 0,
+    /** Ride origin/destination, captured from GPS and reverse-geocoded. */
+    val fromLat: Double = 0.0,
+    val fromLng: Double = 0.0,
+    val fromPlace: String = "",
+    val toLat: Double = 0.0,
+    val toLng: Double = 0.0,
+    val toPlace: String = "",
 ) {
     val dateLabel: String
         get() {
@@ -600,6 +607,12 @@ object RideStore {
     private var rideStartMs = 0L
     private var rideStartOdo: Double? = null
     private var rideLastOdo: Double? = null
+    private var rideFromLat = 0.0
+    private var rideFromLng = 0.0
+    private var rideFromPlace = ""
+    private var rideToLat = 0.0
+    private var rideToLng = 0.0
+    private var rideToPlace = ""
     private var active = false
     /**
      * When the BLE link dropped. A reconnect inside [RESUME_GRACE_MS] resumes
@@ -900,6 +913,12 @@ object RideStore {
         rideStartMs = System.currentTimeMillis()
         rideStartOdo = null
         rideLastOdo = null
+        rideFromLat = 0.0
+        rideFromLng = 0.0
+        rideFromPlace = ""
+        rideToLat = 0.0
+        rideToLng = 0.0
+        rideToPlace = ""
         _liveTopSpeed.value = 0
         _liveTripKm.value = 0.0
         rideSpeeds.clear()
@@ -1333,6 +1352,12 @@ object RideStore {
             injTimeMax = unusedMetrics.injTimeMax,
             isgBlinkMax = unusedMetrics.isgBlinkMax,
             otaMax = unusedMetrics.otaMax,
+            fromLat = rideFromLat,
+            fromLng = rideFromLng,
+            fromPlace = rideFromPlace,
+            toLat = rideToLat,
+            toLng = rideToLng,
+            toPlace = rideToPlace,
         )
         if (ride.tripMileageKmpl == 0 && loggedMissingMileageStart != ride.startedAt) {
             loggedMissingMileageStart = ride.startedAt
@@ -1442,6 +1467,61 @@ object RideStore {
     /** startedAt of the ride in progress, or 0 when no ride is active. */
     fun activeRideStartMs(): Long = if (active) rideStartMs else 0L
 
+    /** True until the active ride has a captured origin coordinate/name. */
+    fun needsStartPlace(): Boolean =
+        active && rideFromLat == 0.0 && rideFromLng == 0.0 && rideFromPlace.isBlank()
+
+    /**
+     * Attach asynchronously geocoded from/to coordinates and names to the
+     * active ride and/or its already-checkpointed history row. Coordinates are
+     * accepted even when reverse geocoding fails; blank names never erase a
+     * name that arrived earlier.
+     */
+    fun updateRidePlaces(
+        startedAt: Long,
+        fromLat: Double = 0.0,
+        fromLng: Double = 0.0,
+        fromPlace: String? = null,
+        toLat: Double = 0.0,
+        toLng: Double = 0.0,
+        toPlace: String? = null,
+    ) {
+        if (startedAt <= 0L) return
+        val hasFromCoord = fromLat != 0.0 && fromLng != 0.0
+        val hasToCoord = toLat != 0.0 && toLng != 0.0
+        if (active && rideStartMs == startedAt) {
+            if (hasFromCoord) {
+                rideFromLat = fromLat
+                rideFromLng = fromLng
+            }
+            if (!fromPlace.isNullOrBlank()) rideFromPlace = fromPlace.take(120)
+            if (hasToCoord) {
+                rideToLat = toLat
+                rideToLng = toLng
+            }
+            if (!toPlace.isNullOrBlank()) rideToPlace = toPlace.take(120)
+        }
+        val index = _rides.value.indexOfFirst { it.startedAt == startedAt }
+        if (index < 0) return
+        val old = _rides.value[index]
+        val updated = old.copy(
+            fromLat = if (hasFromCoord) fromLat else old.fromLat,
+            fromLng = if (hasFromCoord) fromLng else old.fromLng,
+            fromPlace = fromPlace?.takeIf { it.isNotBlank() }?.take(120) ?: old.fromPlace,
+            toLat = if (hasToCoord) toLat else old.toLat,
+            toLng = if (hasToCoord) toLng else old.toLng,
+            toPlace = toPlace?.takeIf { it.isNotBlank() }?.take(120) ?: old.toPlace,
+        )
+        if (updated == old) return
+        val list = _rides.value.toMutableList().also { it[index] = updated }
+        _rides.value = list
+        syncedIds.remove(startedAt)
+        prefs?.edit()
+            ?.putString(KEY_RIDES, serialiseRides(list))
+            ?.putString(KEY_SYNCED, syncedIds.joinToString(","))
+            ?.apply()
+    }
+
     /**
      * One-line eco summary for the dash at ignition-off: eco score (0-100)
      * from the live accumulators, plus the cluster's trip mileage. Null
@@ -1534,8 +1614,26 @@ object RideStore {
             r.injVolDelta.toLong(), r.engineRunDelta.toLong(),
             r.distTravDelta.toLong(), r.injTimeMax.toLong(),
             r.isgBlinkMax.toLong(), r.otaMax.toLong(),
+            // From/to place fields (34..39). Names are encoded because the
+            // row format itself is comma/semicolon delimited.
+            (r.fromLat * 1_000_000.0).toLong(),
+            (r.fromLng * 1_000_000.0).toLong(),
+            encodePlaceField(r.fromPlace),
+            (r.toLat * 1_000_000.0).toLong(),
+            (r.toLng * 1_000_000.0).toLong(),
+            encodePlaceField(r.toPlace),
         ).joinToString(",")
     }
+
+    private fun encodePlaceField(value: String): String =
+        runCatching { java.net.URLEncoder.encode(value, "UTF-8") }
+            .getOrDefault(value)
+            .replace(",", "%2C")
+            .replace(";", "%3B")
+
+    private fun decodePlaceField(value: String?): String =
+        if (value.isNullOrBlank()) ""
+        else runCatching { java.net.URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
 
     private fun parseRides(raw: String): List<Ride> {
         if (raw.isBlank()) return emptyList()
@@ -1582,6 +1680,12 @@ object RideStore {
                         injTimeMax = f.getOrNull(31)?.toIntOrNull() ?: 0,
                         isgBlinkMax = f.getOrNull(32)?.toIntOrNull() ?: 0,
                         otaMax = f.getOrNull(33)?.toIntOrNull() ?: 0,
+                        fromLat = (f.getOrNull(34)?.toLongOrNull() ?: 0L) / 1_000_000.0,
+                        fromLng = (f.getOrNull(35)?.toLongOrNull() ?: 0L) / 1_000_000.0,
+                        fromPlace = decodePlaceField(f.getOrNull(36)),
+                        toLat = (f.getOrNull(37)?.toLongOrNull() ?: 0L) / 1_000_000.0,
+                        toLng = (f.getOrNull(38)?.toLongOrNull() ?: 0L) / 1_000_000.0,
+                        toPlace = decodePlaceField(f.getOrNull(39)),
                     )
                     // Legacy 16-field format: 11=ISS, 12/13=fuel bars, 14=maxRpm, 15=ETA.
                     f.size >= 16 -> Ride(

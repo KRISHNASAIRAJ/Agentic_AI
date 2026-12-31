@@ -16,6 +16,8 @@ import android.location.LocationManager
 import android.net.Uri
 import android.os.Looper
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -60,6 +62,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,6 +83,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.jupiterconnect.travel.BackupStatus
+import com.jupiterconnect.travel.TravelStore
+import com.jupiterconnect.travel.TravelSync
 import com.jupiterconnect.session.ParkingRepository
 import com.jupiterconnect.session.ParkingSpot
 import com.jupiterconnect.session.Side
@@ -92,6 +99,7 @@ import com.jupiterconnect.ui.theme.JupiterConnectTheme
 import com.jupiterconnect.ui.theme.JupiterMetrics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
@@ -519,16 +527,94 @@ internal fun FindView(
     onTab: (Int) -> Unit,
     onSettings: () -> Unit,
 ) {
-    JupiterShell("Find", "YOUR SCOOTER", activeTab, onTab, onSettings) {
-        Spacer(Modifier.height(4.dp))
-        ParkingMapCard(spot, loading, savedAtMs, onSaved)
-        Spacer(Modifier.height(10.dp))
-        ParkingInfoCard(spot, address, loading, distanceM, bearing, heading,
-            compassAvailable, locationGranted, onNavigate, onShare, onSaveCurrent)
-        Spacer(Modifier.height(10.dp))
-        SignalsCard(signals, onOpenSignals, onOpenSignalList)
-        Spacer(Modifier.height(10.dp))
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val travelTracks by TravelStore.tracks.collectAsState()
+    val travelImports by TravelStore.imports.collectAsState()
+    val backupStatus by TravelSync.backupStatus.collectAsState()
+    val importStatus by TravelSync.importStatus.collectAsState()
+    var mapModeName by rememberSaveable { mutableStateOf(FindMapMode.PARKED.name) }
+    var intensity by rememberSaveable { mutableStateOf(false) }
+    var fitToken by remember { mutableStateOf(0) }
+    val mapMode = remember(mapModeName) {
+        runCatching { FindMapMode.valueOf(mapModeName) }.getOrDefault(FindMapMode.PARKED)
     }
+    val timelinePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val name = queryDisplayName(context, uri)
+                val result = TravelSync.importTimeline(uri, name)
+                if (result.error == null) fitToken++
+            }
+        }
+    }
+    val totalCoveredKm = remember(travelTracks) {
+        travelTracks.sumOf { it.distanceM } / 1000.0
+    }
+    val firstCoveredDay = remember(travelImports, travelTracks) {
+        travelImports.firstOrNull()?.firstDay?.takeIf { it.isNotBlank() }
+            ?: travelTracks.minByOrNull { it.startedAt }?.let {
+                com.jupiterconnect.travel.TrackGeometry.istDay(it.startedAt)
+            }.orEmpty()
+    }
+
+    JupiterShell("Find", "YOUR SCOOTER", activeTab, onTab, onSettings, scrollable = false) {
+        Spacer(Modifier.height(4.dp))
+        FindModeToggle(mapMode) { mapModeName = it.name }
+        Spacer(Modifier.height(10.dp))
+        FindMapCard(
+            mode = mapMode,
+            intensity = intensity,
+            onIntensityChange = { intensity = it },
+            spot = spot,
+            tracks = travelTracks,
+            fitToken = fitToken,
+        )
+        Spacer(Modifier.height(10.dp))
+        Column(
+            Modifier.fillMaxWidth().weight(1f)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            if (mapMode == FindMapMode.PARKED) {
+                ParkingInfoCard(spot, address, loading, distanceM, bearing, heading,
+                    compassAvailable, locationGranted, onNavigate, onShare, onSaveCurrent)
+            } else {
+                CoveredMapCard(
+                    trackCount = travelTracks.size,
+                    totalKm = totalCoveredKm,
+                    firstDay = firstCoveredDay,
+                    backup = backupStatus,
+                    importStatus = importStatus,
+                    onImport = {
+                        timelinePicker.launch(arrayOf(
+                            "application/json",
+                            "text/plain",
+                            "application/octet-stream",
+                            "*/*",
+                        ))
+                    },
+                    onSync = { scope.launch { TravelSync.syncNow() } },
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            SignalsCard(signals, onOpenSignals, onOpenSignalList)
+            // Clear the floating bottom tab bar.
+            Spacer(Modifier.height(112.dp))
+        }
+    }
+}
+
+private fun queryDisplayName(context: Context, uri: Uri): String {
+    return runCatching {
+        context.contentResolver.query(
+            uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null, null, null,
+        )?.use { c ->
+            if (c.moveToFirst()) c.getString(0).orEmpty() else ""
+        }.orEmpty()
+    }.getOrDefault("").ifBlank { "timeline.json" }
 }
 
 /** Which part of the Signals section the Find tab is showing. */
