@@ -13,10 +13,10 @@ import kotlin.math.sqrt
  */
 object RideAnalytics {
 
-    /** Minimum rides before a personal correction is trusted. */
-    private const val MIN_ETA_RIDES = 5
     private const val ETA_MIN_FACTOR = 0.8
     private const val ETA_MAX_FACTOR = 1.5
+    private const val FALLBACK_KMPL = 45.0
+    private const val ECO_SAVED_FUEL_SHARE = 0.10
 
     /**
      * Ratio of real ride time to the ETA Maps published at ride start.
@@ -29,7 +29,7 @@ object RideAnalytics {
                 ride.durationMin.toDouble() / ride.mapsEtaMinutes
             else null
         }.sorted()
-        if (ratios.size < MIN_ETA_RIDES) return 1.0
+        if (ratios.isEmpty()) return 1.0
         val median = ratios[ratios.size / 2]
         return median.coerceIn(ETA_MIN_FACTOR, ETA_MAX_FACTOR)
     }
@@ -48,7 +48,7 @@ object RideAnalytics {
         sessions: List<Pair<Int, Int>>,
         rides: List<Ride>,
     ): Double {
-        if (sessions.size >= MIN_ETA_RIDES) {
+        if (sessions.isNotEmpty()) {
             val ratios = sessions.map { (eta, actual) -> actual.toDouble() / eta }.sorted()
             return ratios[ratios.size / 2].coerceIn(ETA_MIN_FACTOR, ETA_MAX_FACTOR)
         }
@@ -62,7 +62,7 @@ object RideAnalytics {
      * cloud-backed with their Maps ETA) are already calibrating the factor.
      */
     fun etaCalibrationCount(sessions: List<Pair<Int, Int>>, rides: List<Ride>): Int =
-        if (sessions.size >= MIN_ETA_RIDES) sessions.size
+        if (sessions.isNotEmpty()) sessions.size
         else rides.count { it.mapsEtaMinutes > 0 && it.durationMin > 0 }
 
     /**
@@ -137,6 +137,52 @@ object RideAnalytics {
             score = (100 - penalty).roundToInt().coerceIn(0, 100),
             hardLaunches = hard, heavyThrottleShare = heavyShare,
             idleShare = idleShare, highRpm = highRpm, samples = n,
+        )
+    }
+
+    /**
+     * Aggregate Eco score across stored rides. The per-ride score resets by
+     * design, but the stats card should not lose idle/hard-launch history as
+     * soon as a new ride starts.
+     */
+    fun ecoScore(rides: List<Ride>): EcoScore? {
+        if (rides.isEmpty()) return null
+        var hard = 0
+        var heavy = 0
+        var samples = 0
+        var idleMs = 0L
+        var durationMs = 0L
+        var highRpm = false
+        for (ride in rides) {
+            val n = minOf(ride.speedSamples.size, ride.throttleSamples.size)
+            samples += n
+            for (i in 0 until n) {
+                if (ride.throttleSamples[i] > 70) heavy++
+                val previous = if (i > 0) ride.speedSamples[i - 1] else 0
+                if (ride.throttleSamples[i] > 70 &&
+                    ride.speedSamples[i] < 20 && previous < 12
+                ) {
+                    hard++
+                }
+            }
+            idleMs += ride.engineOnIdleMs
+            durationMs += (ride.endedAt - ride.startedAt)
+                .coerceAtLeast(ride.durationMin * 60_000L)
+            if (ride.maxRpm >= 5500) highRpm = true
+        }
+        val heavyShare = if (samples > 0) heavy.toDouble() / samples else 0.0
+        val idleShare = if (durationMs > 0) {
+            (idleMs.toDouble() / durationMs).coerceIn(0.0, 1.0)
+        } else 0.0
+        val penalty = maxOf(0.0, heavyShare * 30 + idleShare * 25 +
+            minOf(20.0, hard * 2.0) + if (highRpm) 12.0 else 0.0)
+        return EcoScore(
+            score = (100 - penalty).roundToInt().coerceIn(0, 100),
+            hardLaunches = hard,
+            heavyThrottleShare = heavyShare,
+            idleShare = idleShare,
+            highRpm = highRpm,
+            samples = samples,
         )
     }
 
@@ -290,12 +336,12 @@ object RideAnalytics {
     }
 
     /** Assumed idle burn for a 125 cc scooter (litres/hour at idle). */
-    private const val IDLE_LITRES_PER_HOUR = 0.4
+    const val IDLE_LITRES_PER_HOUR = 0.4
 
-    /** Budget petrol price (₹/L) used only for the idle-waste estimate. */
-    private const val PETROL_PRICE_RUPEES = 105.0
+    /** Budget petrol price (₹/L) used when no real fill price is available. */
+    const val DEFAULT_FUEL_PRICE_RUPEES = 105.0
 
-    /** Idle fuel burned over the last 30 days of saved rides. */
+    /** Idle fuel burned over the selected analytics window. */
     data class IdleFuel(
         /** Hours the engine idled while stationary (ISS-off time excluded). */
         val hours: Double,
@@ -303,22 +349,59 @@ object RideAnalytics {
         val rupees: Int,
     )
 
+    /** Fuel burned while this ride's engine was idling (ISS time excluded). */
+    fun idleFuelLitres(ride: Ride): Double =
+        ride.engineOnIdleMs / 3_600_000.0 * IDLE_LITRES_PER_HOUR
+
+    fun idleFuelCostRupees(
+        ride: Ride,
+        fuelPricePerLitre: Double = DEFAULT_FUEL_PRICE_RUPEES,
+    ): Int = (idleFuelLitres(ride) * fuelPricePerLitre).roundToInt()
+
     /**
-     * Estimated fuel burned idling (engine on, stationary - ISS-off time
-     * burns nothing and is excluded) over the last 30 days of rides, at
-     * [IDLE_LITRES_PER_HOUR] and [PETROL_PRICE_RUPEES].
+     * Fuel saved by Eco mode on one ride. Eco distance is estimated from the
+     * share of ride time spent in Eco because the cluster stores Eco time but
+     * not Eco distance; the saving rate matches [EcoSaverStore]'s 10% model.
      */
-    fun idleFuel(rides: List<Ride>, nowMs: Long): IdleFuel {
-        val since = nowMs - 30L * 24 * 60 * 60 * 1000
-        val hours = rides.filter { it.startedAt >= since }
-            .sumOf { it.engineOnIdleMs } / 3_600_000.0
-        val litres = hours * IDLE_LITRES_PER_HOUR
-        return IdleFuel(hours, litres, (litres * PETROL_PRICE_RUPEES).roundToInt())
+    fun ecoSavedFuelLitres(ride: Ride): Double {
+        val durationMs = (ride.endedAt - ride.startedAt)
+            .coerceAtLeast(ride.durationMin * 60_000L)
+        if (ride.ecoModeMs <= 0L || durationMs <= 0L || ride.distanceKm <= 0.0) return 0.0
+        val ecoTimeShare = (ride.ecoModeMs.toDouble() / durationMs).coerceIn(0.0, 1.0)
+        val ecoDistanceKm = ride.distanceKm * ecoTimeShare
+        val kmpl = ride.tripMileageKmpl.takeIf { it > 0 }?.toDouble() ?: FALLBACK_KMPL
+        return ecoDistanceKm / kmpl * ECO_SAVED_FUEL_SHARE
     }
 
-    /** Estimated rupees burned idling over the last 30 days of rides. */
-    fun idleFuelCostRupees(rides: List<Ride>, nowMs: Long): Int =
-        idleFuel(rides, nowMs).rupees
+    fun ecoSavedFuelCostRupees(
+        ride: Ride,
+        fuelPricePerLitre: Double = DEFAULT_FUEL_PRICE_RUPEES,
+    ): Int = (ecoSavedFuelLitres(ride) * fuelPricePerLitre).roundToInt()
+
+    /**
+     * Estimated fuel burned idling (engine on, stationary - ISS-off time
+     * burns nothing and is excluded). [baselineMs] resets the aggregate to a
+     * chosen instant; zero includes every stored ride.
+     */
+    fun idleFuel(
+        rides: List<Ride>,
+        @Suppress("UNUSED_PARAMETER") nowMs: Long = 0L,
+        baselineMs: Long = 0L,
+        fuelPricePerLitre: Double = DEFAULT_FUEL_PRICE_RUPEES,
+    ): IdleFuel {
+        val window = if (baselineMs > 0L) rides.filter { it.startedAt >= baselineMs } else rides
+        val litres = window.sumOf { idleFuelLitres(it) }
+        val hours = window.sumOf { it.engineOnIdleMs } / 3_600_000.0
+        return IdleFuel(hours, litres, (litres * fuelPricePerLitre).roundToInt())
+    }
+
+    /** Aggregate idle-fuel cost for the selected analytics window. */
+    fun idleFuelCostRupees(
+        rides: List<Ride>,
+        nowMs: Long = 0L,
+        baselineMs: Long = 0L,
+        fuelPricePerLitre: Double = DEFAULT_FUEL_PRICE_RUPEES,
+    ): Int = idleFuel(rides, nowMs, baselineMs, fuelPricePerLitre).rupees
 
     data class IssStats(
         /** ISS stops the cluster counted over the window (issCount deltas). */
@@ -328,14 +411,16 @@ object RideAnalytics {
     )
 
     /**
-     * Idle-stop picture over the last 30 days from real cluster counters:
-     * stop count (0x19 issCount delta per ride) paired with engine-off time
-     * (the per-ride ISS duration delta already stored as issMs). Null when
-     * the cluster never reported a stop count, so older rides simply hide it.
+     * Idle-stop picture from real cluster counters. [baselineMs] matches the
+     * idle-fuel reset point; zero includes all stored rides. Null when the
+     * cluster never reported a stop count, so older rides simply hide it.
      */
-    fun issStats(rides: List<Ride>, nowMs: Long): IssStats? {
-        val since = nowMs - 30L * 24 * 60 * 60 * 1000
-        val window = rides.filter { it.startedAt >= since }
+    fun issStats(
+        rides: List<Ride>,
+        @Suppress("UNUSED_PARAMETER") nowMs: Long = 0L,
+        baselineMs: Long = 0L,
+    ): IssStats? {
+        val window = if (baselineMs > 0L) rides.filter { it.startedAt >= baselineMs } else rides
         val stops = window.sumOf { it.issStops }
         if (stops <= 0) return null
         val issSeconds = window.sumOf { it.issMs } / 1000L

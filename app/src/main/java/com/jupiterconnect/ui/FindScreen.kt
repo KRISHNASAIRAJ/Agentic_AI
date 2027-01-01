@@ -35,6 +35,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -45,13 +46,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -78,6 +79,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -130,10 +132,12 @@ private fun walkingMinutes(metres: Float?): String {
     return "$minutes min walk"
 }
 
-private fun distanceLabel(metres: Float?): String = when {
-    metres == null -> "--"
-    metres < 1000f -> "${metres.toInt()} m away"
-    else -> "%.1f km away".format(metres / 1000f)
+private data class FindDistance(val value: String, val unit: String)
+
+private fun distanceParts(metres: Float?): FindDistance = when {
+    metres == null -> FindDistance("--", "")
+    metres < 1000f -> FindDistance(metres.toInt().toString(), "m")
+    else -> FindDistance("%.1f".format(Locale.US, metres / 1000f), "km")
 }
 
 private fun bearingTo(from: Location, to: ParkingSpot): Float {
@@ -428,22 +432,22 @@ private fun StaticPreviewMap() {
 }
 
 @Composable
-private fun CompassArrow(bearing: Float, heading: Float, available: Boolean) {
+private fun FindCompass(bearing: Float, heading: Float, available: Boolean) {
     val rotation = bearing - heading
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(54.dp).clip(CircleShape)
-            .background(JupiterColors.RedTint)
-            .border(1.dp, JupiterColors.Outline, CircleShape),
-            contentAlignment = Alignment.Center) {
-            Icon(
-                Icons.Rounded.Navigation, "Direction to scooter",
-                modifier = Modifier.size(28.dp)
-                    .graphicsLayer { rotationZ = if (available) rotation else 0f },
-                tint = if (available) JupiterColors.Accent else JupiterColors.OnSurfaceVariant,
-            )
-        }
-        Text(if (available) "Live compass" else "Compass unavailable",
-            fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
+    Box(
+        Modifier.size(72.dp)
+            .clip(CircleShape)
+            .background(JupiterColors.RedTint.copy(alpha = 0.28f))
+            .border(2.dp, JupiterColors.Red, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Rounded.Navigation,
+            if (available) "Direction to scooter" else "Compass unavailable",
+            modifier = Modifier.size(36.dp)
+                .graphicsLayer { rotationZ = if (available) rotation else 0f },
+            tint = if (available) JupiterColors.Red else JupiterColors.OnSurfaceVariant,
+        )
     }
 }
 
@@ -461,47 +465,138 @@ private fun ParkingInfoCard(
     onShare: () -> Unit,
     onSaveCurrent: () -> Unit,
 ) {
-    RedCard(bar = true) {
+    val distance = distanceParts(distanceM)
+    RedCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Label("PARKED")
-                Text(if (spot == null) "No spot saved yet"
-                    else "Parked ${formatAgo(spot.atMs)}",
-                    fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                    color = JupiterColors.OnSurface)
-                if (loading) {
+                if (spot != null) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            distance.value,
+                            fontSize = 40.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            color = JupiterColors.OnSurface,
+                            maxLines = 1,
+                        )
+                        if (distance.unit.isNotBlank()) {
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                distance.unit,
+                                fontSize = 18.sp,
+                                color = JupiterColors.OnSurfaceVariant,
+                                modifier = Modifier.padding(bottom = 7.dp),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Text(
+                        walkingMinutes(distanceM),
+                        fontSize = 14.sp,
+                        color = JupiterColors.OnSurface,
+                        maxLines = 1,
+                    )
                     Spacer(Modifier.height(8.dp))
-                    Box(Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(6.dp))
-                        .background(JupiterColors.High))
+                    Text(
+                        when {
+                            address != null -> address
+                            loading -> "Finding address…"
+                            else -> "Location saved"
+                        },
+                        fontSize = 14.sp,
+                        color = JupiterColors.OnSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "Parked ${formatAgo(spot.atMs)}",
+                        fontSize = 13.sp,
+                        color = JupiterColors.OnSurfaceVariant,
+                        maxLines = 1,
+                    )
+                    if (spot.approximate) {
+                        Text(
+                            "Approximate fix" +
+                                if (spot.accuracyM > 0) " · ±${spot.accuracyM.toInt()} m" else "",
+                            fontSize = 11.sp,
+                            color = JupiterColors.OnSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
                 } else {
-                    Text(address ?: if (spot == null) "No spot saved yet" else "Location saved",
-                        fontSize = 13.sp, color = JupiterColors.OnSurfaceVariant)
-                }
-                Spacer(Modifier.height(8.dp))
-                Text("${distanceLabel(distanceM)} · ${walkingMinutes(distanceM)}",
-                    fontSize = 13.sp, color = JupiterColors.Accent)
-                if (spot?.approximate == true) {
-                    Text("Approximate fix" +
-                        if (spot.accuracyM > 0) " · ±${spot.accuracyM.toInt()} m" else "",
-                        fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
+                    Text(
+                        "No spot saved",
+                        fontSize = 28.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        color = JupiterColors.OnSurface,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Save your scooter location for walking directions.",
+                        fontSize = 14.sp,
+                        color = JupiterColors.OnSurfaceVariant,
+                    )
                 }
             }
-            Spacer(Modifier.width(8.dp))
-            CompassArrow(bearing, heading, compassAvailable)
+            Spacer(Modifier.width(12.dp))
+            FindCompass(bearing, heading, compassAvailable)
         }
         if (!locationGranted) {
             Spacer(Modifier.height(10.dp))
-            Text("Location permission is needed to save where you parked.",
-                fontSize = 12.sp, color = JupiterColors.Error)
+            Text(
+                "Location permission needed",
+                fontSize = 12.sp,
+                color = JupiterColors.Error,
+            )
         }
-        Spacer(Modifier.height(14.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
-        Spacer(Modifier.height(14.dp))
-        PrimaryButton("Navigate to scooter", onNavigate, Modifier.fillMaxWidth())
-        Spacer(Modifier.height(10.dp))
-        SecondaryButton("Share location", onShare, Modifier.fillMaxWidth())
-        Spacer(Modifier.height(10.dp))
-        SecondaryButton("Save current location", onSaveCurrent, Modifier.fillMaxWidth())
+        Spacer(Modifier.height(16.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (spot != null) {
+                PrimaryButton(
+                    "Walk to scooter",
+                    onNavigate,
+                    Modifier.weight(1.15f),
+                )
+                SecondaryButton(
+                    "Update spot",
+                    onSaveCurrent,
+                    Modifier.weight(1f),
+                )
+            } else {
+                PrimaryButton(
+                    "Save current spot",
+                    onSaveCurrent,
+                    Modifier.weight(1f),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(enabled = spot != null, onClick = onShare)
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Rounded.Share,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = if (spot != null) JupiterColors.Accent else JupiterColors.OnSurfaceVariant,
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(
+                "Share location",
+                fontSize = 13.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                color = if (spot != null) JupiterColors.Accent else JupiterColors.OnSurfaceVariant,
+            )
+        }
     }
 }
 
@@ -530,7 +625,6 @@ internal fun FindView(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val travelTracks by TravelStore.tracks.collectAsState()
-    val travelImports by TravelStore.imports.collectAsState()
     val backupStatus by TravelSync.backupStatus.collectAsState()
     val importStatus by TravelSync.importStatus.collectAsState()
     var mapModeName by rememberSaveable { mutableStateOf(FindMapMode.PARKED.name) }
@@ -553,30 +647,31 @@ internal fun FindView(
     val totalCoveredKm = remember(travelTracks) {
         travelTracks.sumOf { it.distanceM } / 1000.0
     }
-    val firstCoveredDay = remember(travelImports, travelTracks) {
-        travelImports.firstOrNull()?.firstDay?.takeIf { it.isNotBlank() }
-            ?: travelTracks.minByOrNull { it.startedAt }?.let {
-                com.jupiterconnect.travel.TrackGeometry.istDay(it.startedAt)
-            }.orEmpty()
-    }
 
-    JupiterShell("Find", "YOUR SCOOTER", activeTab, onTab, onSettings, scrollable = false) {
-        Spacer(Modifier.height(4.dp))
-        FindModeToggle(mapMode) { mapModeName = it.name }
-        Spacer(Modifier.height(10.dp))
-        FindMapCard(
-            mode = mapMode,
-            intensity = intensity,
-            onIntensityChange = { intensity = it },
-            spot = spot,
-            tracks = travelTracks,
-            fitToken = fitToken,
-        )
-        Spacer(Modifier.height(10.dp))
+    JupiterShell(
+        title = "Find",
+        kicker = "",
+        activeTab = activeTab,
+        onTab = onTab,
+        onSettings = onSettings,
+        scrollable = false,
+        topBar = {
+            FindHeader(mapMode) { mapModeName = it.name }
+        },
+    ) {
         Column(
-            Modifier.fillMaxWidth().weight(1f)
-                .verticalScroll(rememberScrollState()),
+            Modifier.fillMaxSize()
+                .verticalScroll(rememberPersistentScrollState()),
         ) {
+            FindMapCard(
+                mode = mapMode,
+                intensity = intensity,
+                onIntensityChange = { intensity = it },
+                spot = spot,
+                tracks = travelTracks,
+                fitToken = fitToken,
+            )
+            Spacer(Modifier.height(12.dp))
             if (mapMode == FindMapMode.PARKED) {
                 ParkingInfoCard(spot, address, loading, distanceM, bearing, heading,
                     compassAvailable, locationGranted, onNavigate, onShare, onSaveCurrent)
@@ -584,7 +679,6 @@ internal fun FindView(
                 CoveredMapCard(
                     trackCount = travelTracks.size,
                     totalKm = totalCoveredKm,
-                    firstDay = firstCoveredDay,
                     backup = backupStatus,
                     importStatus = importStatus,
                     onImport = {
@@ -598,7 +692,7 @@ internal fun FindView(
                     onSync = { scope.launch { TravelSync.syncNow() } },
                 )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             SignalsCard(signals, onOpenSignals, onOpenSignalList)
             // Clear the floating bottom tab bar.
             Spacer(Modifier.height(112.dp))
@@ -796,6 +890,7 @@ fun FindScreenV2(
                     if (fix != null) {
                         ParkingRepository.save(fix.latitude, fix.longitude, fix.accuracy,
                             System.currentTimeMillis(), approximate = fix.accuracy > 50f)
+                        ClusterRepository.requestAppStateBackup()
                     } else {
                         ClusterRepository.refreshParkedLocation()
                     }

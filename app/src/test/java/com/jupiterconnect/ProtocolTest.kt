@@ -1037,7 +1037,7 @@ class ProtocolTest {
     }
 
     @Test
-    fun personal_eta_uses_median_and_needs_enough_rides() {
+    fun personal_eta_uses_median_from_first_valid_ride() {
         fun ride(minutes: Long) = Ride(
             startedAt = 1_000L, endedAt = 1_000L + minutes * 60_000L,
             distanceKm = 5.0, avgSpeedKmh = 20.0, topSpeedKmh = 50,
@@ -1046,7 +1046,8 @@ class ProtocolTest {
         val rides = listOf(12L, 12L, 12L, 12L, 12L, 40L).map { ride(it) }
         assertEquals(1.2, RideAnalytics.etaFactor(rides), 0.001)
         assertEquals(12, RideAnalytics.adjustedEta(10, 1.2))
-        assertEquals(1.0, RideAnalytics.etaFactor(rides.take(3)), 0.001)
+        assertEquals(1.2, RideAnalytics.etaFactor(rides.take(3)), 0.001)
+        assertEquals(1.0, RideAnalytics.etaFactor(emptyList()), 0.001)
     }
 
     @Test
@@ -1103,6 +1104,8 @@ class ProtocolTest {
 
     @Test
     fun personal_eta_uses_navigation_sessions_and_stays_bounded() {
+        // The first valid route starts personalisation immediately.
+        assertEquals(1.2, RideAnalytics.personalEtaFactor(listOf(25 to 30), emptyList()), 0.001)
         // Five real routes where Maps is consistently 20% optimistic.
         val sessions = List(5) { 25 to 30 }
         assertEquals(1.2, RideAnalytics.personalEtaFactor(sessions, emptyList()), 0.001)

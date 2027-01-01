@@ -197,8 +197,12 @@ class UnusedMetricsTest {
             ride(now - 10L * 86_400_000, issStops = 20, issMs = 500_000L),
             ride(now - 40L * 86_400_000, issStops = 99, issMs = 9_900_000L),
         )
-        val stats = RideAnalytics.issStats(rides, now)!!
-        // Only the in-window ride counts: 20 stops sharing 500 s = 25 s each.
+        val stats = RideAnalytics.issStats(
+            rides,
+            now,
+            baselineMs = now - 30L * 86_400_000,
+        )!!
+        // Only the post-reset ride counts: 20 stops sharing 500 s = 25 s each.
         assertEquals(20, stats.stops)
         assertEquals(25, stats.avgStopSeconds)
     }

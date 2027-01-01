@@ -41,17 +41,36 @@ class RideAnalyticsMetricsTest {
     }
 
     @Test
-    fun idle_fuel_cost_counts_last_30_days_only() {
+    fun idle_fuel_cost_respects_reset_baseline() {
         val now = 1_700_000_000_000L
         val dayMs = 24L * 60 * 60 * 1000
         val rides = listOf(
             // 30 min idling yesterday: 0.5 h x 0.4 L/h x Rs105 = Rs21.
             ride(now - dayMs, idleMs = 30L * 60 * 1000),
-            // 2 h idling 31 days ago: outside the window, excluded.
+            // 2 h idling before the reset baseline: excluded.
             ride(now - 31 * dayMs, idleMs = 2L * 60 * 60 * 1000),
         )
-        assertEquals(21, RideAnalytics.idleFuelCostRupees(rides, now))
-        assertEquals(0, RideAnalytics.idleFuelCostRupees(emptyList(), now))
+        val baseline = now - 30L * dayMs
+        assertEquals(21, RideAnalytics.idleFuelCostRupees(rides, now, baseline))
+        assertEquals(0, RideAnalytics.idleFuelCostRupees(emptyList(), now, baseline))
+        // Without a baseline every stored ride contributes.
+        assertEquals(105, RideAnalytics.idleFuelCostRupees(rides, now))
+    }
+
+    @Test
+    fun per_ride_idle_and_eco_fuel_estimates_are_visible() {
+        val r = ride(
+            startedAt = 1_700_000_000_000L,
+            idleMs = 10L * 60 * 1000,
+        ).copy(
+            ecoModeMs = 15L * 60 * 1000,
+            tripMileageKmpl = 50,
+        )
+        // 10 idle minutes = 1/6 h * 0.4 L/h = 0.0667 L -> Rs7.
+        assertEquals(7, RideAnalytics.idleFuelCostRupees(r, 105.0))
+        // 30 min ride, 15 min Eco, 12 km => 6 Eco km / 50 km/L * 10% = 0.012 L.
+        assertEquals(0.012, RideAnalytics.ecoSavedFuelLitres(r), 0.0001)
+        assertEquals(1, RideAnalytics.ecoSavedFuelCostRupees(r, 105.0))
     }
 
     @Test

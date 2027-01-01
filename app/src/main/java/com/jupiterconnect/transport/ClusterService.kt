@@ -58,6 +58,7 @@ import com.jupiterconnect.protocol.OutboundId
 import com.jupiterconnect.protocol.ScannedDevice
 import com.jupiterconnect.protocol.Telemetry
 import com.jupiterconnect.session.CloudGarageStore
+import com.jupiterconnect.session.ColdStartStore
 import com.jupiterconnect.session.EcoSaverStore
 import com.jupiterconnect.session.ColdStartTracker
 import com.jupiterconnect.session.DeviceMemory
@@ -550,6 +551,8 @@ object ClusterRepository {
     fun disconnect() = service?.disconnectNow()
     /** Manually re-capture the parking spot (Find tab). */
     fun refreshParkedLocation() = service?.refreshParkedLocation()
+    /** Push a user-initiated parking/settings change to the cloud immediately. */
+    fun requestAppStateBackup() = service?.scheduleAppStateBackup()
     /** Caller/message mirroring is independent of turn-by-turn mirroring. */
     val phoneMirroring = MutableStateFlow(true)
     /**
@@ -709,7 +712,11 @@ class ClusterService : Service() {
     // so create the bridge in onCreate once the Service has a real Context.
     private lateinit var voiceBridge: VoiceAssistantBridge
     private val coldStartTracker = ColdStartTracker(
-        completedDayProvider = { RideStore.warmupCompletedDay })
+        completedDayProvider = { RideStore.warmupCompletedDay },
+        onColdStart = { startTemp, ambient, target, atMs ->
+            ColdStartStore.recordStart(startTemp, ambient, target, atMs)
+        },
+    )
     /** Set at 100% warm-up; cleared only after the dash actually shows it. */
     @Volatile private var warmupReadyPending = false
     private val writeLock = Mutex()
@@ -980,6 +987,7 @@ class ClusterService : Service() {
         ClusterRepository.initPrefs(applicationContext)
         FrameLog.init(applicationContext)
         RideStore.init(applicationContext)
+        ColdStartStore.init(applicationContext)
         SupabaseClient.init(applicationContext)
         com.jupiterconnect.travel.TravelSync.init(applicationContext)
         coldStartTracker.setLastRunMs(RideStore.warmupLastRunMs)
@@ -2215,6 +2223,9 @@ class ClusterService : Service() {
         val state = coldStartTracker.update(t)
         ClusterRepository.warmup.value = state
         RideStore.warmupLastRunMs = coldStartTracker.getLastRunMs()
+        if (state.cold && state.phase == WarmupPhase.READY && state.hasEngineData) {
+            ColdStartStore.markLatestReady()
+        }
         // First completion today: persist locally and push app-state to the
         // cloud right away, so an app update/restart today cannot restart
         // the cold-start sequence (the tracker also suppresses it in-memory).
@@ -2421,9 +2432,12 @@ class ClusterService : Service() {
         force: Boolean = false,
         preserveAtMs: Long = 0L,
         reportStatus: Boolean = false,
+        consumeCycle: Boolean = true,
     ) {
         if (!force && !connectionEstablished) return
-        connectionEstablished = false
+        // A manual Find-tab refresh must not clear the active BLE cycle; doing
+        // so used to make the next real disconnect skip parking/ride teardown.
+        if (consumeCycle) connectionEstablished = false
         val epoch = ++parkingEpoch
         fun report(msg: String) {
             FrameLog.note("PARKED $msg")
@@ -2657,7 +2671,12 @@ class ClusterService : Service() {
         }
         ClusterRepository.parkedStatus.value = "Getting a fresh fix..."
         val originalAt = RideStore.parkedLocation.value?.atMs ?: 0L
-        saveParkedLocation(force = true, preserveAtMs = originalAt, reportStatus = true)
+        saveParkedLocation(
+            force = true,
+            preserveAtMs = originalAt,
+            reportStatus = true,
+            consumeCycle = false,
+        )
         ClusterRepository.telemetry.value = ClusterRepository.telemetry.value.copy(error = null)
     }
 
@@ -2855,9 +2874,6 @@ class ClusterService : Service() {
      */
     private suspend fun restoreAccountStateFromCloud(token: String): Boolean {
         val state = SupabaseClient.downloadAppState(token) ?: return false
-        // The cloud copy is in hand: event-driven uploads may run again
-        // without overwriting it with fresh local defaults.
-        accountStateRestored = true
         if (!prefsBundleRestored) {
             prefsBundleRestored = true
             val bundle = state.optJSONObject(com.jupiterconnect.sync.CloudPrefs.BUNDLE_KEY)
@@ -2896,6 +2912,10 @@ class ClusterService : Service() {
             RideStore.warmupCompletedDay = completedDay
             coldStartTracker.setCompletedDay(completedDay)
         }
+        ColdStartStore.adoptCloud(
+            state.optJSONArray("cold_start_events"),
+            state.optInt("cold_start_count", 0),
+        )
         val day = state.optString("warmup_notice_day", "")
         if (day.isNotBlank()) {
             warmupNoticePrefs().edit().putString("last_day", day).apply()
@@ -2992,6 +3012,11 @@ class ClusterService : Service() {
             averageFuelEconomy = state.optInt("economy_kmpl", 0),
             fuelBars = state.optInt("fuel_bars", 0),
         )
+        RideStore.adoptCloudLastReadings(
+            batteryVoltage = state.optDouble("battery_voltage", 0.0),
+            engineTempC = state.optInt("engine_temp_c", 0),
+            lastSeenMs = state.optLong("last_seen_ms", 0L),
+        )
         // Personal ETA samples: uploaded with every app-state sync. Restore
         // here (newer cloud wins) or an update/reinstall silently resets the
         // calibration to 0 of 5 and the next upload erases the cloud copy.
@@ -3004,6 +3029,8 @@ class ClusterService : Service() {
                     "ETA samples restored from cloud (${RideStore.navEtaSamples().size})")
             }
         }
+        RideStore.adoptAnalyticsBaselineFromCloud(
+            state.optLong("analytics_baseline_ms", 0L))
         if (state.has("eco_saver_seconds") || state.has("eco_saver_km")) {
             EcoSaverStore.adoptCloudSnapshot(
                 seconds = state.optLong("eco_saver_seconds", 0L),
@@ -3011,6 +3038,9 @@ class ClusterService : Service() {
                 litres = state.optDouble("eco_saver_litres", 0.0),
             )
         }
+        // Only release event-driven uploads after every guarded restore step
+        // has succeeded; a mid-restore exception leaves the gate closed.
+        accountStateRestored = true
         return true
     }
 
@@ -3662,7 +3692,7 @@ class ClusterService : Service() {
         // calls this, with no link at all). Always save automatically; no
         // confirmation is requested. A cached fix is saved immediately and a
         // fresh fix replaces it when the location provider returns one.
-        if (connectionEstablished || gatt != null) {
+        if (connectionEstablished) {
             saveParkedLocation(force = true, reportStatus = true)
         }
         stopGpsSpeed()
@@ -4498,6 +4528,7 @@ class ClusterService : Service() {
         o.put("economy_kmpl", last.averageFuelEconomy)
         o.put("battery_voltage", last.batteryVoltage)
         o.put("engine_temp_c", last.engineTempC)
+        o.put("last_seen_ms", RideStore.lastSeenMs.value)
         RideStore.parkedLocation.value?.let { p ->
             o.put("parked_lat", p.lat)
             o.put("parked_lng", p.lng)
@@ -4521,6 +4552,8 @@ class ClusterService : Service() {
         // make the scooter look cold again and re-show READY TO GO.
         o.put("warmup_last_run_ms", RideStore.warmupLastRunMs)
         o.put("warmup_completed_day", RideStore.warmupCompletedDay)
+        o.put("cold_start_count", ColdStartStore.totalCount)
+        o.put("cold_start_events", ColdStartStore.exportJson())
         warmupNoticePrefs().getString("last_day", null)?.let {
             o.put("warmup_notice_day", it)
         }
@@ -4547,6 +4580,7 @@ class ClusterService : Service() {
         o.put("nav_eta_samples",
             RideStore.serializeNavEtaSamples(RideStore.navEtaSamples()))
         o.put("nav_eta_samples_updated_at", RideStore.navEtaSamplesUpdatedAtMs)
+        o.put("analytics_baseline_ms", RideStore.analyticsBaselineMs)
         RideAnalytics.mileageTrend(FuelLogStore.fills.value)?.let { t ->
             o.put("mileage_ewma", t.ewma)
             o.put("mileage_mean", t.mean)

@@ -239,6 +239,8 @@ object RideStore {
     private const val RESUME_GRACE_MS = 5 * 60_000L
     /** Matches the cloud pull limit so no backed-up ride is hidden locally. */
     private const val MAX_RIDES = 200
+    /** Keep every useful ETA calibration sample up to a compact CSV cap. */
+    private const val MAX_ETA_SAMPLES = 200
     private const val KEY_LAST_ODO = "last_odo"
     /** Odometer at the end of the last finalised ride: baseline for the current bar. */
     private const val KEY_LAST_RIDE_ODO = "last_ride_odo"
@@ -278,6 +280,8 @@ object RideStore {
      *  listener rebind mid-route cannot lose the sample (start ms + Maps ETA). */
     private const val KEY_NAV_SESSION_START = "nav_session_start_ms"
     private const val KEY_NAV_SESSION_ETA = "nav_session_eta_min"
+    /** Analytics reset point: idle/ISS totals accumulate from this instant. */
+    private const val KEY_ANALYTICS_BASELINE = "analytics_baseline_ms"
     /** Per-trip-meter cluster values: distance (km, float) + average economy. */
     private const val KEY_TRIP_A_KM = "trip_a_km"
     private const val KEY_TRIP_A_EC = "trip_a_ec"
@@ -526,10 +530,26 @@ object RideStore {
     val navEtaSamplesUpdatedAtMs: Long
         get() = prefs?.getLong(KEY_NAV_ETA_UPDATED_AT, 0L) ?: 0L
 
-    /** Store one completed navigation session, keeping the most recent 30. */
+    /** Idle/ISS analytics reset point. Zero means include all stored rides. */
+    val analyticsBaselineMs: Long
+        get() = prefs?.getLong(KEY_ANALYTICS_BASELINE, 0L) ?: 0L
+
+    fun adoptAnalyticsBaselineFromCloud(cloudBaselineMs: Long) {
+        if (cloudBaselineMs <= 0L) return
+        val current = analyticsBaselineMs
+        // The baseline is the start of the current accumulation window. A
+        // restored older baseline preserves totals across reinstall; a newer
+        // one is a deliberate reset from another device.
+        if (current == 0L || cloudBaselineMs != current) {
+            prefs?.edit()?.putLong(KEY_ANALYTICS_BASELINE, cloudBaselineMs)?.apply()
+        }
+    }
+
+    /** Store one completed navigation session, retaining a long history. */
     fun addNavEtaSample(etaMinutes: Int, actualMinutes: Int) {
         if (etaMinutes <= 0 || actualMinutes <= 0) return
-        val updated = (navEtaSamples() + (etaMinutes to actualMinutes)).takeLast(30)
+        val updated = (navEtaSamples() + (etaMinutes to actualMinutes))
+            .takeLast(MAX_ETA_SAMPLES)
         prefs?.edit()
             ?.putString(KEY_NAV_ETA_SAMPLES, serializeNavEtaSamples(updated))
             ?.putLong(KEY_NAV_ETA_UPDATED_AT, System.currentTimeMillis())
@@ -546,7 +566,7 @@ object RideStore {
         val cloud = parseNavEtaSamples(serialized)
         if (cloud.isEmpty() || updatedAtMs <= navEtaSamplesUpdatedAtMs) return false
         prefs?.edit()
-            ?.putString(KEY_NAV_ETA_SAMPLES, serializeNavEtaSamples(cloud.takeLast(30)))
+            ?.putString(KEY_NAV_ETA_SAMPLES, serializeNavEtaSamples(cloud.takeLast(MAX_ETA_SAMPLES)))
             ?.putLong(KEY_NAV_ETA_UPDATED_AT, updatedAtMs)
             ?.apply()
         return true
@@ -691,6 +711,9 @@ object RideStore {
         // Cached cloud fuel fills power the Rides monthly history offline.
         FuelLogStore.init(context.applicationContext)
         val p = prefs ?: return
+        if (p.getLong(KEY_ANALYTICS_BASELINE, 0L) == 0L) {
+            p.edit().putLong(KEY_ANALYTICS_BASELINE, System.currentTimeMillis()).apply()
+        }
         val storedOdo = p.getFloat(KEY_LAST_ODO, 0f).toDouble()
         val storedDte = p.getInt(KEY_LAST_DTE, 0)
         dteBaseKm = p.getInt(KEY_DTE_BASE, 0)
@@ -881,6 +904,45 @@ object RideStore {
             ?.putInt(KEY_LAST_FUEL, reading.fuelBars)
             ?.putBoolean(KEY_LAST_HAS, reading.hasData)
             ?.apply()
+    }
+
+    /**
+     * Restore the last battery/temperature/last-seen values from the cloud.
+     * These are telemetry snapshots rather than monotonic counters, so an
+     * existing local value always wins; the cloud only rescues a reinstall.
+     * Updating the StateFlow is essential: prefs alone are not re-read after
+     * asynchronous cloud restore.
+     */
+    fun adoptCloudLastReadings(
+        batteryVoltage: Double,
+        engineTempC: Int,
+        lastSeenMs: Long,
+    ) {
+        val prev = _lastReading.value
+        val battery = prev.batteryVoltage.takeIf { it > 0.0 }
+            ?: batteryVoltage.takeIf { it in 3.0..20.0 }
+            ?: 0.0
+        val temp = prev.engineTempC.takeIf { it != 0 }
+            ?: engineTempC.takeIf { it in 10..150 }
+            ?: 0
+        val reading = prev.copy(
+            batteryVoltage = battery,
+            engineTempC = temp,
+            hasData = prev.hasData || battery > 0.0 || temp != 0,
+        )
+        val seen = maxOf(_lastSeenMs.value, lastSeenMs.coerceAtLeast(0L))
+        if (reading != prev) {
+            _lastReading.value = reading
+            prefs?.edit()
+                ?.putLong(KEY_LAST_BATTERY, java.lang.Double.doubleToRawLongBits(battery))
+                ?.putInt(KEY_LAST_TEMP, temp)
+                ?.putBoolean(KEY_LAST_HAS, reading.hasData)
+                ?.apply()
+        }
+        if (seen > _lastSeenMs.value) {
+            _lastSeenMs.value = seen
+            prefs?.edit()?.putLong(KEY_LAST_SEEN, seen)?.apply()
+        }
     }
 
     /** Called on GATT connected. */

@@ -17,6 +17,7 @@ import com.jupiterconnect.sync.SupabaseClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,6 +63,7 @@ object TravelSync {
     private var accumulator: TraceAccumulator? = null
     private var activeRideKey = ""
     private var lastCheckpointMs = 0L
+    @Volatile private var roadMatchRunning = false
 
     @Volatile private var latestFix: Location? = null
 
@@ -72,6 +74,7 @@ object TravelSync {
         appContext = context.applicationContext
         TravelStore.init(context)
         fused = LocationServices.getFusedLocationProviderClient(context)
+        scheduleRoadMatching()
     }
 
     @SuppressLint("MissingPermission")
@@ -250,6 +253,78 @@ object TravelSync {
         } finally {
             syncMutex.unlock()
         }
+        scheduleRoadMatching()
+    }
+
+    /**
+     * Background road-snapping queue. Timeline points are sparse, so imported
+     * polylines are initially straight connections; this replaces them with
+     * OSRM road geometry and marks the rows pending cloud re-upload.
+     */
+    fun scheduleRoadMatching() {
+        if (roadMatchRunning) return
+        roadMatchRunning = true
+        scope.launch {
+            val failedIds = mutableSetOf<String>()
+            try {
+                // TravelStore reloads on a background thread. Give a large
+                // existing database a moment to appear before declaring the
+                // queue empty; cloud sync also re-schedules this after pull.
+                var waitMs = 0L
+                while (TravelStore.tracks.value.isEmpty() && waitMs < 10_000L) {
+                    delay(500L)
+                    waitMs += 500L
+                }
+                var processed = 0
+                while (processed < 5_000) {
+                    val batch = TravelStore.tracks.value
+                        .filter { !it.roadMatched && it.clientId !in failedIds }
+                        .take(6)
+                    if (batch.isEmpty()) break
+                    var changed = false
+                    for (track in batch) {
+                        val source = PolylineCodec.decode(track.path)
+                        val matched = withContext(Dispatchers.IO) { RoadMatcher.match(source) }
+                        if (matched == null) {
+                            failedIds += track.clientId
+                            continue
+                        }
+                        val roadPoints = TrackGeometry.simplify(
+                            matched.points.map { TrackPoint(it.first, it.second) },
+                            toleranceM = 5.0,
+                        )
+                        if (roadPoints.size < 2) {
+                            failedIds += track.clientId
+                            continue
+                        }
+                        val bounds = TrackGeometry.bounds(roadPoints) ?: continue
+                        val updated = track.copy(
+                            path = PolylineCodec.encode(
+                                roadPoints.map { it.lat to it.lng }),
+                            pointCount = roadPoints.size,
+                            minLat = bounds.minLat,
+                            minLng = bounds.minLng,
+                            maxLat = bounds.maxLat,
+                            maxLng = bounds.maxLng,
+                            roadMatched = true,
+                            pendingUpload = true,
+                        )
+                        TravelStore.updateRoadGeometry(updated)
+                        changed = true
+                        processed++
+                        delay(220L)
+                    }
+                    if (changed) syncNow()
+                    // If every item in this batch failed, do not spin through
+                    // the entire backlog against a blocked endpoint.
+                    if (!changed && batch.all { it.clientId in failedIds }) break
+                }
+            } catch (e: Exception) {
+                FrameLog.note("ROAD MATCH stopped: ${e.message}")
+            } finally {
+                roadMatchRunning = false
+            }
+        }
     }
 
     /** Called on login / app foreground so a reinstall restores its cloud copy. */
@@ -305,6 +380,7 @@ object TravelSync {
         put("max_lat", t.maxLat)
         put("max_lng", t.maxLng)
         put("import_hash", t.importHash)
+        put("road_matched", t.roadMatched)
         put("updated_at", iso(System.currentTimeMillis()))
     }
 
@@ -336,6 +412,7 @@ object TravelSync {
         maxLng = o.optDouble("max_lng"),
         importHash = o.optString("import_hash", ""),
         pendingUpload = false,
+        roadMatched = o.optBoolean("road_matched", false),
     )
 
     internal fun parseImport(o: JSONObject): TimelineImportSummary = TimelineImportSummary(

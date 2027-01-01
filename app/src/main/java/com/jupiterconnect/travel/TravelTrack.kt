@@ -25,6 +25,8 @@ data class TravelTrack(
     val maxLng: Double,
     val importHash: String = "",
     val pendingUpload: Boolean = false,
+    /** False until the stored polyline has been snapped to OSM road geometry. */
+    val roadMatched: Boolean = false,
 ) {
     val bounds: Bounds get() = Bounds(minLat, minLng, maxLat, maxLng)
 }

@@ -42,6 +42,7 @@ class ColdStartTracker(
      * to [nowMs].
      */
     private val completedDayProvider: () -> String = { "" },
+    private val onColdStart: ((startTempC: Int, ambientC: Int, targetC: Int, atMs: Long) -> Unit)? = null,
     private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     private var phase = WarmupPhase.READY
@@ -194,6 +195,7 @@ class ColdStartTracker(
             completedDay = todayIst(now)
             invalidatedDay = ""
         }
+        if (cold) onColdStart?.invoke(startTemp, ambient, target, now)
     }
 
     private fun advance(t: Telemetry, now: Long) {

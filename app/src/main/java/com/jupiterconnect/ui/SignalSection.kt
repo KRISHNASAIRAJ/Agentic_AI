@@ -175,17 +175,21 @@ internal fun SignalsCard(
                     }
                 }
             }
-            model != null -> {
-                Text("Green ${model.greenSec} s \u00b7 Amber ${model.amberSec} s \u00b7 Red ~${model.redSec} s",
-                    fontSize = 13.sp, color = JupiterColors.OnSurface)
-                Spacer(Modifier.height(2.dp))
-                Text("${(model.confidence * 100).toInt()}% confident \u00b7 ${model.samples} samples",
-                    fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
-            }
-            else -> {
+            model == null -> {
                 Text("Learning\u2026 ${ui.samples} samples", fontSize = 13.sp,
                     color = JupiterColors.OnSurfaceVariant)
             }
+        }
+        if (model != null) {
+            Spacer(Modifier.height(14.dp))
+            SignalTimingRow(model)
+            Spacer(Modifier.height(8.dp))
+            val confidence = (model.confidence * 100).toInt()
+            Text(
+                "${if (confidence < 50) "Low confidence \u00b7 " else ""}$confidence% \u00b7 ${model.samples} samples",
+                fontSize = 12.sp,
+                color = JupiterColors.OnSurfaceVariant,
+            )
         }
         Spacer(Modifier.height(12.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
@@ -194,6 +198,47 @@ internal fun SignalsCard(
             SecondaryButton("Details", onOpen, Modifier.weight(1f))
             SecondaryButton("Junctions", onList, Modifier.weight(1f))
         }
+    }
+}
+
+@Composable
+private fun SignalTimingRow(model: PhaseModel) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SignalTiming(
+            "Green", "${model.greenSec}s", SignalGreen, Modifier.weight(1f))
+        SignalTiming(
+            "Amber", "${model.amberSec}s", SignalAmber, Modifier.weight(1f))
+        SignalTiming(
+            "Red", "~${model.redSec}s", JupiterColors.Red, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun SignalTiming(
+    label: String,
+    value: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(JupiterColors.High.copy(alpha = 0.58f))
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(label, fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant, maxLines = 1)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            value,
+            fontSize = 21.sp,
+            fontWeight = FontWeight.Bold,
+            color = color,
+            maxLines = 1,
+        )
     }
 }
 

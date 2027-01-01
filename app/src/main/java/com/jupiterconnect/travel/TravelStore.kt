@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 /** Local SQLite source of truth for imported and live travel geometry. */
 object TravelStore {
     private const val DB_NAME = "jupiter_travel.db"
-    private const val DB_VERSION = 1
+    private const val DB_VERSION = 2
 
     private var helper: TravelDb? = null
     private val _tracks = MutableStateFlow<List<TravelTrack>>(emptyList())
@@ -49,6 +49,7 @@ object TravelStore {
             val iMaxLng = c.getColumnIndexOrThrow("max_lng")
             val iHash = c.getColumnIndexOrThrow("import_hash")
             val iPending = c.getColumnIndexOrThrow("pending")
+            val iRoadMatched = c.getColumnIndex("road_matched")
             while (c.moveToNext()) {
                 rows += TravelTrack(
                     clientId = c.getString(iClient),
@@ -65,6 +66,7 @@ object TravelStore {
                     maxLng = c.getDouble(iMaxLng),
                     importHash = c.getString(iHash).orEmpty(),
                     pendingUpload = c.getInt(iPending) != 0,
+                    roadMatched = iRoadMatched >= 0 && c.getInt(iRoadMatched) != 0,
                 )
             }
         }
@@ -121,9 +123,17 @@ object TravelStore {
         val db = helper?.writableDatabase ?: return
         val existing = _tracks.value.firstOrNull { it.clientId == t.clientId }
         if (existing?.pendingUpload == true) return
-        db.insertWithOnConflict("tracks", null, values(t.copy(pendingUpload = false)),
+        // Older cloud rows do not carry the local-only match flag. If the path
+        // is already the snapped geometry, keep the local flag to avoid a
+        // needless rematch loop.
+        val merged = t.copy(
+            pendingUpload = false,
+            roadMatched = t.roadMatched ||
+                (existing?.roadMatched == true && existing.path == t.path),
+        )
+        db.insertWithOnConflict("tracks", null, values(merged),
             SQLiteDatabase.CONFLICT_REPLACE)
-        _tracks.value = (_tracks.value.filterNot { it.clientId == t.clientId } + t.copy(pendingUpload = false))
+        _tracks.value = (_tracks.value.filterNot { it.clientId == t.clientId } + merged)
             .sortedBy { it.startedAt }
     }
 
@@ -149,6 +159,26 @@ object TravelStore {
         _tracks.value = _tracks.value.map {
             if (it.clientId in synced) it.copy(pendingUpload = false) else it
         }
+    }
+
+    /** Replace a straight/sparse polyline with its road-snapped geometry. */
+    fun updateRoadGeometry(track: TravelTrack) {
+        val db = helper?.writableDatabase ?: return
+        val cv = ContentValues().apply {
+            put("path", track.path)
+            put("point_count", track.pointCount)
+            put("min_lat", track.minLat)
+            put("min_lng", track.minLng)
+            put("max_lat", track.maxLat)
+            put("max_lng", track.maxLng)
+            put("road_matched", if (track.roadMatched) 1 else 0)
+            put("pending", if (track.pendingUpload) 1 else 0)
+            put("updated_ms", System.currentTimeMillis())
+        }
+        db.update("tracks", cv, "client_id=?", arrayOf(track.clientId))
+        _tracks.value = _tracks.value.map {
+            if (it.clientId == track.clientId) track else it
+        }.sortedBy { it.startedAt }
     }
 
     fun insertImport(summary: TimelineImportSummary) {
@@ -213,6 +243,7 @@ object TravelStore {
         put("max_lat", t.maxLat)
         put("max_lng", t.maxLng)
         put("import_hash", t.importHash)
+        put("road_matched", if (t.roadMatched) 1 else 0)
         put("updated_ms", System.currentTimeMillis())
         put("pending", if (t.pendingUpload) 1 else 0)
     }
@@ -253,6 +284,7 @@ object TravelStore {
                   max_lat real not null,
                   max_lng real not null,
                   import_hash text not null default '',
+                  road_matched integer not null default 0,
                   updated_ms integer not null,
                   pending integer not null default 1
                 )
@@ -276,6 +308,11 @@ object TravelStore {
             """.trimIndent())
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) {
+                db.execSQL(
+                    "alter table tracks add column road_matched integer not null default 0")
+            }
+        }
     }
 }

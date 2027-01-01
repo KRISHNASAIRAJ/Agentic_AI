@@ -86,7 +86,6 @@ private val StatAmber = Color(0xFFF2A600)
 @Composable
 fun StatsSection(rides: List<Ride>, fills: List<FuelFill>) {
     val navSamples = RideStore.navEtaSamples()
-    val etaSessions = RideAnalytics.etaCalibrationCount(navSamples, rides)
     val factor = RideAnalytics.personalEtaFactor(navSamples, rides)
     val trend = remember(fills) { RideAnalytics.mileageTrend(fills) }
     val mileageMonths = remember(fills) {
@@ -97,14 +96,24 @@ fun StatsSection(rides: List<Ride>, fills: List<FuelFill>) {
         else (ChronoUnit.MONTHS.between(dates.min(), dates.max()) + 1)
             .toInt().coerceIn(1, 24)
     }
-    val latest = rides.firstOrNull()
-    val eco = remember(rides) { latest?.let { RideAnalytics.ecoScore(it) } }
+    val eco = remember(rides) { RideAnalytics.ecoScore(rides) }
     val health = remember(rides) { RideAnalytics.healthTrend(rides) }
-    val idleFuel = remember(rides) {
-        RideAnalytics.idleFuel(rides, System.currentTimeMillis())
+    val fuelPrice = remember(fills) {
+        fills.filter { it.liters > 0 }
+            .maxWithOrNull(compareBy<FuelFill> { it.dateIst }.thenBy { it.no })
+            ?.let { (it.amountPaise / 100.0) / it.liters }
+            ?: RideAnalytics.DEFAULT_FUEL_PRICE_RUPEES
     }
-    val issStats = remember(rides) {
-        RideAnalytics.issStats(rides, System.currentTimeMillis())
+    val analyticsBaseline = RideStore.analyticsBaselineMs
+    val idleFuel = remember(rides, analyticsBaseline, fuelPrice) {
+        RideAnalytics.idleFuel(
+            rides = rides,
+            baselineMs = analyticsBaseline,
+            fuelPricePerLitre = fuelPrice,
+        )
+    }
+    val issStats = remember(rides, analyticsBaseline) {
+        RideAnalytics.issStats(rides, baselineMs = analyticsBaseline)
     }
     val lastReading by RideStore.lastReading.collectAsState()
     val advice = remember(rides, lastReading.odometerKm) {
@@ -147,7 +156,7 @@ fun StatsSection(rides: List<Ride>, fills: List<FuelFill>) {
             EcoScoreCard(eco = eco, issStats = issStats)
         }
         StatEnter(3) {
-            IdleFuelCard(idleFuel = idleFuel)
+            IdleFuelCard(idleFuel = idleFuel, fuelPricePerLitre = fuelPrice)
         }
         StatEnter(3) {
             HealthCard(health = health)
@@ -165,7 +174,7 @@ fun StatsSection(rides: List<Ride>, fills: List<FuelFill>) {
             }
         }
         StatEnter(6) {
-            EtaCard(factor = factor, sessions = etaSessions)
+            EtaCard(factor = factor)
         }
     }
 }
@@ -393,7 +402,7 @@ fun EcoScoreCard(
 ) {
     StatCard(modifier) {
         StatHeader(Icons.Rounded.Eco, "ECO SCORE") {
-            Text("Latest ride", fontSize = 11.sp, color = StatGrey)
+            Text("All rides", fontSize = 11.sp, color = StatGrey)
         }
         Spacer(Modifier.height(14.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -415,9 +424,9 @@ fun EcoScoreCard(
             Spacer(Modifier.height(10.dp))
             Text(
                 if (issStats.avgStopSeconds > 0) {
-                    "ISS stops, last 30 days ${issStats.stops} · avg ${issStats.avgStopSeconds}s"
+                    "ISS stops ${issStats.stops} · avg ${issStats.avgStopSeconds}s"
                 } else {
-                    "ISS stops, last 30 days ${issStats.stops}"
+                    "ISS stops ${issStats.stops}"
                 },
                 fontSize = 11.sp,
                 color = StatGrey,
@@ -435,10 +444,11 @@ fun EcoScoreCard(
 fun IdleFuelCard(
     idleFuel: RideAnalytics.IdleFuel,
     modifier: Modifier = Modifier,
+    fuelPricePerLitre: Double = RideAnalytics.DEFAULT_FUEL_PRICE_RUPEES,
 ) {
     StatCard(modifier) {
         StatHeader(Icons.Rounded.LocalGasStation, "IDLE FUEL") {
-            Text("Last 30 days", fontSize = 11.sp, color = StatGrey)
+            Text("From now", fontSize = 11.sp, color = StatGrey)
         }
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.Bottom) {
@@ -451,9 +461,13 @@ fun IdleFuelCard(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            "%.0f min idling · %.1f L · ₹105/L".format(
-                idleFuel.hours * 60, idleFuel.litres),
-            fontSize = 12.sp, color = StatGrey,
+            "%.0f min idling · %.2f L · ₹%.0f/L".format(
+                idleFuel.hours * 60,
+                idleFuel.litres,
+                fuelPricePerLitre,
+            ),
+            fontSize = 12.sp,
+            color = StatGrey,
         )
     }
 }
@@ -688,46 +702,26 @@ fun ChecksCard(flags: List<String>, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun EtaCard(factor: Double, sessions: Int, modifier: Modifier = Modifier) {
+fun EtaCard(factor: Double, modifier: Modifier = Modifier) {
     StatCard(modifier) {
         StatHeader(Icons.Rounded.Route, "PERSONAL ETA")
         Spacer(Modifier.height(12.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    "%.2fx".format(factor),
-                    fontSize = 36.sp, fontWeight = FontWeight.Medium, color = Color.White,
-                    maxLines = 1, softWrap = false,
-                )
-                Spacer(Modifier.width(4.dp))
-                Text("Maps", fontSize = 13.sp, color = StatGrey,
-                    modifier = Modifier.padding(bottom = 4.dp))
-            }
-            Spacer(Modifier.weight(1f))
-            if (sessions >= 5) {
-                Text("Personalised from $sessions", fontSize = 12.sp, color = StatGrey)
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    repeat(5) { i ->
-                        Box(
-                            Modifier
-                                .size(12.dp)
-                                .clip(CircleShape)
-                                .border(2.dp, StatRed, CircleShape)
-                                .background(if (i < sessions) StatRed else Color.Transparent)
-                                .semantics {
-                                    contentDescription =
-                                        if (i < sessions) "Session ${i + 1} recorded"
-                                        else "Session ${i + 1} pending"
-                                },
-                        )
-                    }
-                }
-            }
-        }
-        if (sessions < 5) {
-            Spacer(Modifier.height(10.dp))
-            Text("Calibrating · $sessions of 5", fontSize = 12.sp, color = StatGrey)
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                "%.2fx".format(factor),
+                fontSize = 36.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.White,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                "Maps",
+                fontSize = 13.sp,
+                color = StatGrey,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
         }
     }
 }
@@ -754,7 +748,7 @@ private fun StatsPreviewNormal() {
                 ServiceCard(kmLeft = 2119, intervalKm = 3000, modifier = Modifier.weight(1f))
                 ChecksCard(flags = emptyList(), modifier = Modifier.weight(1f))
             }
-            EtaCard(factor = 1.0, sessions = 0)
+            EtaCard(factor = 1.0)
         }
     }
 }
@@ -770,7 +764,7 @@ private fun StatsPreviewNoData() {
                 ServiceCard(kmLeft = null, intervalKm = 3000, modifier = Modifier.weight(1f))
                 ChecksCard(flags = emptyList(), modifier = Modifier.weight(1f))
             }
-            EtaCard(factor = 1.0, sessions = 0)
+            EtaCard(factor = 1.0)
         }
     }
 }

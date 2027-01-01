@@ -1,9 +1,8 @@
 package com.jupiterconnect.ui
 
 import android.content.Intent
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.net.Uri
+import android.view.MotionEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,47 +39,68 @@ import com.jupiterconnect.session.ParkingSpot
 import com.jupiterconnect.travel.BackupStatus
 import com.jupiterconnect.travel.TravelTrack
 import com.jupiterconnect.ui.theme.JupiterColors
-import com.jupiterconnect.ui.theme.JupiterMetrics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
+import java.text.NumberFormat
+import java.util.Locale
 
 enum class FindMapMode { PARKED, COVERED }
 
 @Composable
+internal fun FindHeader(mode: FindMapMode, onMode: (FindMapMode) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "Find",
+            fontSize = 30.sp,
+            fontWeight = FontWeight.Bold,
+            color = JupiterColors.OnSurface,
+        )
+        Spacer(Modifier.weight(1f))
+        FindModeToggle(mode, onMode)
+    }
+}
+
+@Composable
 internal fun FindModeToggle(mode: FindMapMode, onMode: (FindMapMode) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(46.dp)
-            .clip(RoundedCornerShape(JupiterMetrics.Button))
+        Modifier.height(42.dp)
+            .clip(RoundedCornerShape(21.dp))
             .background(JupiterColors.Low)
-            .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Button))
-            .padding(4.dp),
+            .padding(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        FindModeChip("Parked", mode == FindMapMode.PARKED, Modifier.weight(1f)) {
+        FindModeChip("Parked", mode == FindMapMode.PARKED) {
             onMode(FindMapMode.PARKED)
         }
-        FindModeChip("Covered", mode == FindMapMode.COVERED, Modifier.weight(1f)) {
+        FindModeChip("Covered", mode == FindMapMode.COVERED) {
             onMode(FindMapMode.COVERED)
         }
     }
 }
 
 @Composable
-private fun FindModeChip(text: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun FindModeChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Box(
-        modifier.clip(RoundedCornerShape(11.dp))
+        Modifier.height(36.dp)
+            .clip(RoundedCornerShape(18.dp))
             .background(if (selected) JupiterColors.Red else androidx.compose.ui.graphics.Color.Transparent)
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .padding(horizontal = 15.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text,
-            fontSize = 14.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             color = if (selected) androidx.compose.ui.graphics.Color.White
             else JupiterColors.OnSurfaceVariant,
+            maxLines = 1,
         )
     }
 }
@@ -138,9 +158,9 @@ internal fun FindMapCard(
 
     Box(
         modifier.fillMaxWidth().height(300.dp)
-            .clip(RoundedCornerShape(JupiterMetrics.Card))
+            .clip(RoundedCornerShape(24.dp))
             .background(JupiterColors.Low)
-            .border(1.dp, JupiterColors.Outline, RoundedCornerShape(JupiterMetrics.Card)),
+            .border(1.dp, JupiterColors.Outline, RoundedCornerShape(24.dp)),
     ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
@@ -152,12 +172,23 @@ internal fun FindMapCard(
                     setBuiltInZoomControls(false)
                     setHorizontalMapRepetitionEnabled(false)
                     setVerticalMapRepetitionEnabled(false)
+                    isTilesScaledToDpi = true
                     controller.setZoom(13.0)
                     val initial = spot
                     if (initial != null) controller.setCenter(GeoPoint(initial.lat, initial.lng))
                     else controller.setCenter(GeoPoint(17.3850, 78.4867))
-                    overlayManager.tilesOverlay.setColorFilter(
-                        ColorMatrixColorFilter(darkMapMatrix()))
+                    // The map now lives inside the scrolling Find page. Claim
+                    // the gesture on DOWN so vertical panning moves the map
+                    // instead of scrolling the card list underneath it.
+                    setOnTouchListener { view, event ->
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN ->
+                                view.parent?.requestDisallowInterceptTouchEvent(true)
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                                view.parent?.requestDisallowInterceptTouchEvent(false)
+                        }
+                        false
+                    }
                     overlays.add(travelOverlay)
                     overlays.add(pinOverlay)
                     map = this
@@ -173,10 +204,9 @@ internal fun FindMapCard(
 
         if (mode == FindMapMode.COVERED) {
             Row(
-                Modifier.align(Alignment.TopEnd).padding(10.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(JupiterColors.NavPill.copy(alpha = 0.92f))
-                    .border(1.dp, JupiterColors.Outline, RoundedCornerShape(12.dp))
+                Modifier.align(Alignment.TopStart).padding(10.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.88f))
                     .padding(3.dp),
             ) {
                 MapMiniChip("Normal", !intensity) { onIntensityChange(false) }
@@ -187,10 +217,10 @@ internal fun FindMapCard(
         Text(
             "© OpenStreetMap",
             fontSize = 9.sp,
-            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.72f),
-            modifier = Modifier.align(Alignment.BottomStart).padding(start = 8.dp, bottom = 5.dp)
+            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.82f),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 5.dp)
                 .clip(RoundedCornerShape(4.dp))
-                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.35f))
+                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.42f))
                 .clickable {
                     runCatching {
                         context.startActivity(
@@ -224,46 +254,89 @@ private fun MapMiniChip(text: String, selected: Boolean, onClick: () -> Unit) {
 internal fun CoveredMapCard(
     trackCount: Int,
     totalKm: Double,
-    firstDay: String,
     backup: BackupStatus,
     importStatus: String?,
     onImport: () -> Unit,
     onSync: () -> Unit,
 ) {
-    RedCard(bar = true) {
-        Label("COVERED ROADS")
-        Spacer(Modifier.height(4.dp))
-        Text(
-            if (trackCount == 0) "No roads recorded yet"
-            else "$trackCount routes · ${"%.0f".format(totalKm)} km",
-            fontSize = 18.sp, fontWeight = FontWeight.Medium, color = JupiterColors.OnSurface,
-        )
-        if (firstDay.isNotBlank()) {
-            Spacer(Modifier.height(3.dp))
-            Text("Since $firstDay", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+    val numberFormat = rememberNumberFormat()
+    val distance = remember(totalKm) {
+        numberFormat.apply {
+            maximumFractionDigits = if (totalKm < 100.0) 1 else 0
+            minimumFractionDigits = 0
+        }.format(totalKm)
+    }
+    val routes = remember(trackCount) {
+        NumberFormat.getIntegerInstance(Locale.US).format(trackCount)
+    }
+    val statusText = when (backup) {
+        BackupStatus.SYNCING -> "Backing up…"
+        BackupStatus.BACKED_UP -> "Cloud backup complete"
+        BackupStatus.PENDING -> "Waiting for cloud backup"
+        BackupStatus.OFFLINE -> "Offline · saved on this phone"
+        BackupStatus.IDLE -> "Saved on this phone"
+    }
+    val statusColor = when (backup) {
+        BackupStatus.SYNCING, BackupStatus.PENDING -> JupiterColors.Red
+        BackupStatus.BACKED_UP -> JupiterColors.OnSurface
+        BackupStatus.OFFLINE, BackupStatus.IDLE -> JupiterColors.OnSurfaceVariant
+    }
+
+    RedCard {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                distance,
+                fontSize = 38.sp,
+                fontWeight = FontWeight.Bold,
+                color = JupiterColors.OnSurface,
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                "km",
+                fontSize = 16.sp,
+                color = JupiterColors.OnSurfaceVariant,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
         }
+        Spacer(Modifier.height(2.dp))
+        Text("$routes routes", fontSize = 14.sp, color = JupiterColors.OnSurfaceVariant)
+        Spacer(Modifier.height(10.dp))
+        Text("Since 23 May 2026", fontSize = 14.sp, color = JupiterColors.OnSurfaceVariant)
         Spacer(Modifier.height(8.dp))
-        Text(
-            when (backup) {
-                BackupStatus.SYNCING -> "Backing up…"
-                BackupStatus.BACKED_UP -> "Cloud backup complete"
-                BackupStatus.PENDING -> "Waiting for cloud backup"
-                BackupStatus.OFFLINE -> "Offline · saved on this phone"
-                BackupStatus.IDLE -> "Saved on this phone"
-            },
-            fontSize = 12.sp,
-            color = if (backup == BackupStatus.BACKED_UP) JupiterColors.OnSurface
-            else JupiterColors.OnSurfaceVariant,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(8.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(statusColor),
+            )
+            Spacer(Modifier.width(7.dp))
+            Text(statusText, fontSize = 13.sp, color = statusColor, maxLines = 1)
+        }
         if (!importStatus.isNullOrBlank()) {
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(6.dp))
             Text(importStatus, fontSize = 12.sp, color = JupiterColors.Accent)
         }
-        Spacer(Modifier.height(12.dp))
-        PrimaryButton("Import Timeline", onImport, Modifier.fillMaxWidth())
-        Spacer(Modifier.height(8.dp))
-        SecondaryButton("Back up now", onSync, Modifier.fillMaxWidth())
+        Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PrimaryButton(
+                "Import Timeline",
+                onImport,
+                Modifier.weight(1f),
+            )
+            SecondaryButton(
+                if (backup == BackupStatus.SYNCING) "Backing up…" else "Back up now",
+                onSync,
+                Modifier.weight(1f),
+                enabled = backup != BackupStatus.SYNCING,
+            )
+        }
     }
+}
+
+@Composable
+private fun rememberNumberFormat(): NumberFormat = remember {
+    NumberFormat.getNumberInstance(Locale.US)
 }
 
 private suspend fun fitTracks(map: MapView, tracks: List<TravelTrack>) {
@@ -283,10 +356,3 @@ private suspend fun fitTracks(map: MapView, tracks: List<TravelTrack>) {
     } ?: return
     map.post { runCatching { map.zoomToBoundingBox(box, true, 90) } }
 }
-
-private fun darkMapMatrix(): ColorMatrix = ColorMatrix(floatArrayOf(
-    0.30f, 0.34f, 0.12f, 0f, 0f,
-    0.30f, 0.34f, 0.12f, 0f, 0f,
-    0.30f, 0.34f, 0.12f, 0f, 0f,
-    0f, 0f, 0f, 1f, 0f,
-))
