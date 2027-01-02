@@ -86,6 +86,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.jupiterconnect.travel.BackupStatus
+import com.jupiterconnect.travel.CoveredTrackFilter
+import com.jupiterconnect.travel.CoveredSelection
 import com.jupiterconnect.travel.TravelStore
 import com.jupiterconnect.travel.TravelSync
 import com.jupiterconnect.session.ParkingRepository
@@ -249,7 +251,7 @@ internal fun reverseAddress(lat: Double, lng: Double): String? {
 /** OpenStreetMap tiles need no API key. A dark tint is applied over the map
  * so it matches the black/red palette (CartoDB now watermarks keyless use). */
 internal fun mapTileSource() = object : OnlineTileSourceBase(
-    "OpenStreetMap", 0, 18, 256, ".png",
+    "OpenStreetMap", 0, 19, 256, ".png",
     arrayOf("https://tile.openstreetmap.org/"),
 ) {
     override fun getTileURLString(pMapTileIndex: Long): String =
@@ -627,11 +629,33 @@ internal fun FindView(
     val travelTracks by TravelStore.tracks.collectAsState()
     val backupStatus by TravelSync.backupStatus.collectAsState()
     val importStatus by TravelSync.importStatus.collectAsState()
+    val currentLocation = rememberCurrentLocation()
+    var coveredCenter by remember {
+        mutableStateOf(CoveredTrackFilter.HYDERABAD_LAT to CoveredTrackFilter.HYDERABAD_LNG)
+    }
+    var coveredCenterLocked by remember { mutableStateOf(false) }
+    var coveredSelection by remember { mutableStateOf<CoveredSelection?>(null) }
     var mapModeName by rememberSaveable { mutableStateOf(FindMapMode.PARKED.name) }
     var intensity by rememberSaveable { mutableStateOf(false) }
     var fitToken by remember { mutableStateOf(0) }
     val mapMode = remember(mapModeName) {
         runCatching { FindMapMode.valueOf(mapModeName) }.getOrDefault(FindMapMode.PARKED)
+    }
+
+    LaunchedEffect(currentLocation) {
+        val fix = currentLocation ?: return@LaunchedEffect
+        TravelSync.adoptExternalLocation(fix)
+        if (!coveredCenterLocked) {
+            coveredCenter = fix.latitude to fix.longitude
+            coveredCenterLocked = true
+        }
+    }
+
+    LaunchedEffect(travelTracks, coveredCenter) {
+        val center = coveredCenter
+        coveredSelection = withContext(Dispatchers.Default) {
+            CoveredTrackFilter.select(travelTracks, center.first, center.second)
+        }
     }
     val timelinePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -644,9 +668,8 @@ internal fun FindView(
             }
         }
     }
-    val totalCoveredKm = remember(travelTracks) {
-        travelTracks.sumOf { it.distanceM } / 1000.0
-    }
+    val totalCoveredKm = (coveredSelection?.totalDistanceM ?: 0.0) / 1000.0
+    val coveredRouteCount = coveredSelection?.sourceCount ?: 0
 
     JupiterShell(
         title = "Find",
@@ -668,7 +691,12 @@ internal fun FindView(
                 intensity = intensity,
                 onIntensityChange = { intensity = it },
                 spot = spot,
-                tracks = travelTracks,
+                tracks = coveredSelection?.tracks.orEmpty(),
+                centerLat = coveredCenter.first,
+                centerLng = coveredCenter.second,
+                loadingCovered = coveredSelection?.let {
+                    it.tracks.isEmpty() && it.pendingRoadMatch > 0
+                } ?: true,
                 fitToken = fitToken,
             )
             Spacer(Modifier.height(12.dp))
@@ -677,8 +705,9 @@ internal fun FindView(
                     compassAvailable, locationGranted, onNavigate, onShare, onSaveCurrent)
             } else {
                 CoveredMapCard(
-                    trackCount = travelTracks.size,
+                    trackCount = coveredRouteCount,
                     totalKm = totalCoveredKm,
+                    pendingRoadMatch = coveredSelection?.pendingRoadMatch ?: 0,
                     backup = backupStatus,
                     importStatus = importStatus,
                     onImport = {

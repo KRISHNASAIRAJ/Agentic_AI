@@ -69,6 +69,12 @@ object TravelSync {
 
     fun latestLocation(): Location? = latestFix
 
+    /** Adopt a fresh foreground fix for local-only road-match prioritisation. */
+    fun adoptExternalLocation(location: Location) {
+        val previous = latestFix
+        if (previous == null || location.time >= previous.time) latestFix = location
+    }
+
     fun init(context: Context) {
         if (appContext != null) return
         appContext = context.applicationContext
@@ -276,10 +282,22 @@ object TravelSync {
                     waitMs += 500L
                 }
                 var processed = 0
+                val matchCenter = latestFix?.let { it.latitude to it.longitude }
+                    ?: (CoveredTrackFilter.HYDERABAD_LAT to CoveredTrackFilter.HYDERABAD_LNG)
                 while (processed < 5_000) {
                     val batch = TravelStore.tracks.value
+                        .asSequence()
                         .filter { !it.roadMatched && it.clientId !in failedIds }
+                        .filter {
+                            CoveredTrackFilter.isRoadMatchCandidate(
+                                it, matchCenter.first, matchCenter.second)
+                        }
+                        .map { it to CoveredTrackFilter.centerDistanceM(
+                            it, matchCenter.first, matchCenter.second) }
+                        .sortedBy { it.second }
                         .take(6)
+                        .map { it.first }
+                        .toList()
                     if (batch.isEmpty()) break
                     var changed = false
                     for (track in batch) {
@@ -298,10 +316,13 @@ object TravelSync {
                             continue
                         }
                         val bounds = TrackGeometry.bounds(roadPoints) ?: continue
+                        val roadDistance = matched.roadDistanceM.takeIf { it > 1.0 }
+                            ?: track.distanceM
                         val updated = track.copy(
                             path = PolylineCodec.encode(
                                 roadPoints.map { it.lat to it.lng }),
                             pointCount = roadPoints.size,
+                            distanceM = roadDistance,
                             minLat = bounds.minLat,
                             minLng = bounds.minLng,
                             maxLat = bounds.maxLat,

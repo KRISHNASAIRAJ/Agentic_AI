@@ -2020,8 +2020,11 @@ private fun ChoiceChip(
 
 /** Five slanted segments like TVS Connect's speedometer brightness control. */
 @Composable
-internal fun BrightnessSegments(level: Int) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+internal fun BrightnessSegments(level: Int, enabled: Boolean = true) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.alpha(if (enabled) 1f else 0.45f),
+    ) {
         Icon(Icons.Rounded.WbSunny, "Dim", Modifier.size(16.dp),
             tint = JupiterColors.OnSurfaceVariant)
         Spacer(Modifier.width(6.dp))
@@ -2033,12 +2036,8 @@ internal fun BrightnessSegments(level: Int) {
                         contentDescription = "Brightness level $step of 5"
                         selected = step == level
                     }
-                    .clickable {
-                        ClusterRepository.setIllumination(step)
-                        // Write only when the rider changes the slider. The
-                        // cluster keeps the value, so reopening the app or
-                        // reconnecting never re-applies or flickers it.
-                        ClusterRepository.applyClusterSettings(writeRideMode = false)
+                    .clickable(enabled = enabled) {
+                        ClusterRepository.setBrightnessLevel(step)
                     }) {
                   Box(Modifier.fillMaxWidth().height(12.dp)
                     .align(Alignment.Center)

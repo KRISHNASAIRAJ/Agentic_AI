@@ -320,7 +320,7 @@ private fun MoreSubScreen(
  * dark grey when off, white thumb sliding between the edges.
  */
 @Composable
-private fun MoreSwitch(
+internal fun MoreSwitch(
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     enabled: Boolean = true,
@@ -1058,6 +1058,8 @@ private fun LogoutButton(onSignOut: () -> Unit) {
 @Composable
 private fun DisplaySubScreen() {
     val illumination by ClusterRepository.illumination.collectAsState()
+    val brightnessAuto by ClusterRepository.brightnessAuto.collectAsState()
+    val brightnessStatus by ClusterRepository.brightnessStatus.collectAsState()
     val mode by ClusterRepository.rideMode.collectAsState()
     val status by ClusterRepository.settingsStatus.collectAsState()
     val tripA by RideStore.tripA.collectAsState()
@@ -1088,11 +1090,54 @@ private fun DisplaySubScreen() {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         MoreCard(Modifier.fillMaxWidth()) {
             Text("BRIGHTNESS", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
-            Spacer(Modifier.height(10.dp))
-            BrightnessSegments(illumination)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Rounded.BrightnessHigh,
+                    contentDescription = null,
+                    tint = MoreRed,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "Auto brightness",
+                    fontSize = 14.sp,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f),
+                )
+                MoreSwitch(
+                    checked = brightnessAuto,
+                    onChange = { ClusterRepository.setBrightnessAuto(it) },
+                )
+            }
             Spacer(Modifier.height(8.dp))
-            Text("Level $illumination of 5", Modifier.fillMaxWidth(), fontSize = 12.sp,
-                color = MoreGrey, textAlign = TextAlign.End)
+            BrightnessSegments(illumination, enabled = !brightnessAuto)
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    when {
+                        brightnessStatus.isNotBlank() -> brightnessStatus
+                        brightnessAuto -> "6 AM – 6 PM"
+                        else -> ""
+                    },
+                    fontSize = 11.sp,
+                    color = MoreGrey,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    if (brightnessAuto) "Day 5 · Night 3"
+                    else "Level $illumination of 5",
+                    fontSize = 12.sp,
+                    color = MoreGrey,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                )
+            }
         }
         MoreCard(Modifier.fillMaxWidth()) {
             Text("RIDE MODE", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)

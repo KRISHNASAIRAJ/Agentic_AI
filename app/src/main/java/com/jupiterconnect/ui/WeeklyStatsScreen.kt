@@ -27,12 +27,12 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,7 +73,7 @@ fun WeeklyStatsScreen(
     val lastWeek = remember(rides, nowMs) {
         computeWeeklyStats(rides, nowMs - 7L * 24L * 3_600_000L)
     }
-    var compare by remember { mutableStateOf(false) }
+    var compare by rememberSaveable { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize().background(JupiterColors.Surface)) {
         // Plain (non-persistent) scroll state: restoring a previous offset
@@ -136,11 +136,7 @@ fun WeeklyStatsScreen(
                             Text("Grey bars are last week, day by day",
                                 fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
                         }
-                        TextButton(onClick = { compare = !compare }) {
-                            Text(if (compare) "ON" else "OFF",
-                                color = if (compare) JupiterColors.Accent
-                                else JupiterColors.OnSurfaceVariant)
-                        }
+                        MoreSwitch(checked = compare, onChange = { compare = it })
                     }
                 }
                 Spacer(Modifier.height(10.dp))

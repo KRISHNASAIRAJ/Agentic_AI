@@ -328,8 +328,9 @@ internal fun predictForSide(
  * from the cycle remainder.
  */
 object PhaseEstimator {
-    /** Amber is fixed enough in practice; entered durations refine it. */
+    /** Fallback amber when the rider has not recorded an amber-to-red span. */
     const val AMBER_SEC = 3
+    private const val MAX_AMBER_SEC = 15
     private const val MIN_CYCLE = 20
     private const val MAX_CYCLE = 240
     private const val MIN_ANCHORS = 3
@@ -360,7 +361,7 @@ object PhaseEstimator {
         // double-count it). Amber samples present => the former style.
         val segCycleSec = if (greenDurSec.isNotEmpty() && redDurSec.isNotEmpty()) {
             val amberGap = if (samples.any { it.kind == TimingSample.Kind.AMBER_START }) {
-                AMBER_SEC
+                amberDurationsSec(samples)
             } else 0
             medianSec(greenDurSec) + amberGap + medianSec(redDurSec)
         } else null
@@ -400,7 +401,11 @@ object PhaseEstimator {
                 }
                 val greenOnsets = allAnchors + segStarts
                 val amberSpans = amberSpansSec(samples, greenOnsets, cycle)
-                val amber = AMBER_SEC
+                // Learn the amber/clearance span from recorded taps instead of
+                // assuming 3 s: at junctions with a long orange + all-red
+                // change-over, a fixed 3 s keeps the cycle right but pushes
+                // every approach's green/red countdown seconds out of sync.
+                val amber = amberDurationsSec(samples)
                 val waits = samples.filter { it.kind == TimingSample.Kind.RED_WAIT }
                     .map { it.waitMs / 1000.0 }
                 // Waits are uniform on [0, red], so the max is a low estimate;
@@ -441,6 +446,21 @@ object PhaseEstimator {
         // pass is the remaining signal. Genuinely adaptive signals with no
         // clean pass still return null from there and stay hidden.
         return estimateFromCycle(samples)
+    }
+
+    /**
+     * Median seconds from an amber tap to the red tap that ends it, or the
+     * fallback when no such pair was recorded.
+     */
+    internal fun amberDurationsSec(samples: List<TimingSample>): Int {
+        val reds = samples.filter { it.kind == TimingSample.Kind.RED_DURATION }
+        val spans = samples.filter { it.kind == TimingSample.Kind.AMBER_START }
+            .mapNotNull { amber ->
+                reds.firstOrNull { it.atMs - amber.atMs in 1_000L..(MAX_AMBER_SEC * 1000L) }
+                    ?.let { ((it.atMs - amber.atMs) / 1000L).toInt() }
+            }
+        return if (spans.isEmpty()) AMBER_SEC else spans.sorted()[spans.size / 2]
+            .coerceIn(2, MAX_AMBER_SEC)
     }
 
     /** Seconds from a green anchor to the amber that ends it. */
@@ -590,13 +610,13 @@ object PhaseEstimator {
                 abs(it.atMs - (g.atMs + g.durationMs)) <= 3_000L
             } ?: continue
             val r = reds.firstOrNull {
-                it.atMs - a.atMs in 2_000L..10_000L
+                it.atMs - a.atMs in 2_000L..(MAX_AMBER_SEC * 1000L)
             } ?: continue
             val greenSec = ((a.atMs - g.atMs) / 1000L).toInt()
             val amberSec = ((r.atMs - a.atMs) / 1000L).toInt()
             val redSec = (r.durationMs / 1000L).toInt()
             val cycleSec = greenSec + amberSec + redSec
-            if (greenSec !in 5..150 || amberSec !in 2..10 ||
+            if (greenSec !in 5..150 || amberSec !in 2..MAX_AMBER_SEC ||
                 redSec !in 5..180 || cycleSec !in MIN_CYCLE..MAX_CYCLE
             ) continue
             triples += CycleTriple(g.atMs, greenSec, amberSec, redSec)

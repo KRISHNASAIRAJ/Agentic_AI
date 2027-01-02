@@ -156,6 +156,8 @@ object ClusterRepository {
     private const val KEY_SPORTS_NOTIFICATIONS = "cluster_sports"
     private const val KEY_ILLUMINATION = "cluster_illumination"
     private const val KEY_BRIGHTNESS = "voice_brightness"
+    private const val KEY_BRIGHTNESS_AUTO = "brightness_auto"
+    private const val KEY_BRIGHTNESS_DIRTY = "brightness_dirty"
     private const val KEY_TSL = "cluster_tsl"
     private const val KEY_REGEN = "cluster_regen"
     private const val KEY_RIDE_MODE = "cluster_ride_mode"
@@ -198,21 +200,25 @@ object ClusterRepository {
         riderNameEnabled.value = p.getBoolean(KEY_RIDER_NAME_ON, true)
         weatherCity.value = p.getString(KEY_WEATHER_CITY, Cities.HYDERABAD.name)
             ?: Cities.HYDERABAD.name
+        val savedIllumination = p.getInt(KEY_ILLUMINATION, 0).takeIf { it in 1..5 }
+        val savedVoiceBrightness = p.getInt(KEY_BRIGHTNESS, 0).takeIf { it in 1..5 }
+        val savedBrightness = savedIllumination ?: savedVoiceBrightness ?: 3
         val applied = AppliedSettings(
-            illumination = p.getInt(KEY_ILLUMINATION, 2),
+            illumination = savedBrightness,
             tsl = p.getInt(KEY_TSL, 0),
             regen = p.getInt(KEY_REGEN, 0),
             rideMode = p.getInt(KEY_RIDE_MODE, 0),
         )
         appliedSettings.value = applied
         illumination.value = applied.illumination
+        brightness.value = applied.illumination
+        brightnessAuto.value = p.getBoolean(KEY_BRIGHTNESS_AUTO, false)
         tslSetting.value = applied.tsl
         regenSetting.value = applied.regen
         rideMode.value = applied.rideMode
         highSpeedAlert.value = p.getBoolean(KEY_SPEED_ALERT, false)
         highSpeedAlertSpeed.value = p.getInt(KEY_SPEED_ALERT_LIMIT, 60).coerceIn(40, 80)
         highSpeedAlertAuto.value = p.getBoolean(KEY_SPEED_ALERT_AUTO, true)
-        brightness.value = p.getInt(KEY_BRIGHTNESS, 3).coerceIn(2, 5)
     }
 
     val riderName = MutableStateFlow("Rider")
@@ -285,6 +291,8 @@ object ClusterRepository {
     val warmup = MutableStateFlow(WarmupState())
     // Rider preferences driven by voice commands.
     val brightness = MutableStateFlow(3)
+    /** Day/night schedule owns brightness while true; the slider stays manual otherwise. */
+    val brightnessAuto = MutableStateFlow(false)
     val autoSms = MutableStateFlow(false)
     val dnd = MutableStateFlow(false)
     val highSpeedAlert = MutableStateFlow(false)
@@ -295,20 +303,18 @@ object ClusterRepository {
     val roadSpeedLimitKmh = MutableStateFlow(0)
 
     /**
-     * Persist the speed-alert switch and write the threshold to the cluster's
-     * keepalive so the dash keeps the alert even with the phone disconnected.
-     * Turning it off writes 0 (no alert stored) and clears the phone flag.
+     * Persist the speed-alert switch. Detection and the short alert burst are
+     * owned by the app so the timing is exact and never fights navigation.
      */
     fun setHighSpeedAlert(enabled: Boolean) {
         highSpeedAlert.value = enabled
         prefs?.edit()?.putBoolean(KEY_SPEED_ALERT, enabled)
             ?.putLong(KEY_SPEED_ALERT_AT, System.currentTimeMillis())?.apply()
         if (!enabled) service?.clearSpeedAlert()
-        service?.refreshClusterSettings()
         service?.scheduleAppStateBackup()
     }
 
-    /** Persist the threshold (40-80 km/h) and update the cluster's saved limit. */
+    /** Persist the threshold (40-80 km/h) used by the app-side alert. */
     fun setHighSpeedAlertSpeed(limit: Int) {
         // The Jupiter 125 will not sustain more than 80 km/h, so higher limits
         // are meaningless. The slider moves one km/h at a time.
@@ -410,6 +416,8 @@ object ClusterRepository {
     val appliedSettings = MutableStateFlow(AppliedSettings())
     val selectedTrip = MutableStateFlow(0)
     val settingsStatus = MutableStateFlow("Nothing applied yet")
+    /** Brightness-only delivery state, kept separate from ride-mode status. */
+    val brightnessStatus = MutableStateFlow("")
     /** Feedback for the Find-tab Refresh location button. */
     val parkedStatus = MutableStateFlow("")
     val handshakeStatus = MutableStateFlow("Setup data not sent yet")
@@ -452,6 +460,8 @@ object ClusterRepository {
         appliedSettings.value = draft
         prefs?.edit()
             ?.putInt(KEY_ILLUMINATION, draft.illumination)
+            ?.putInt(KEY_BRIGHTNESS, draft.illumination)
+            ?.putBoolean(KEY_BRIGHTNESS_DIRTY, false)
             ?.putInt(KEY_TSL, draft.tsl)
             ?.putInt(KEY_REGEN, draft.regen)
             ?.putInt(KEY_RIDE_MODE, draft.rideMode)
@@ -474,29 +484,92 @@ object ClusterRepository {
         val next = AppliedSettings(
             illuminationLevel.coerceIn(1, 5), tslCode,
             regenLevel.coerceIn(0, 3), rideModeCode)
-        if (next == appliedSettings.value) return false
+        val changed = next != appliedSettings.value
         illumination.value = next.illumination
+        brightness.value = next.illumination
         tslSetting.value = next.tsl
         regenSetting.value = next.regen
         rideMode.value = next.rideMode
         appliedSettings.value = next
         prefs?.edit()
             ?.putInt(KEY_ILLUMINATION, next.illumination)
+            ?.putInt(KEY_BRIGHTNESS, next.illumination)
             ?.putInt(KEY_TSL, next.tsl)
             ?.putInt(KEY_REGEN, next.regen)
             ?.putInt(KEY_RIDE_MODE, next.rideMode)
             ?.apply()
-        return true
+        return changed
     }
 
-    fun setBrightness(level: Int) {
-        val next = level.coerceIn(2, 5)
-        brightness.value = next
-        // Persist + back up: voice brightness used to live only in memory,
-        // so every restart/update silently reset it to the default 3.
-        prefs?.edit()?.putInt(KEY_BRIGHTNESS, next)?.apply()
-        service?.sendBrightness(next)
+    /** Manual slider/voice change. Automation is turned off because the rider took control. */
+    fun setBrightnessLevel(level: Int, disableAutomation: Boolean = true) {
+        val next = level.coerceIn(1, 5)
+        if (disableAutomation && brightnessAuto.value) {
+            brightnessAuto.value = false
+            prefs?.edit()?.putBoolean(KEY_BRIGHTNESS_AUTO, false)?.apply()
+        }
+        persistBrightness(next, dirty = true)
+        brightnessStatus.value = "Sending"
+        service?.applyBrightnessLevel(next, automated = false)
         service?.scheduleAppStateBackup()
+    }
+
+    fun adjustBrightness(delta: Int) {
+        setBrightnessLevel(illumination.value + delta)
+    }
+
+    fun setBrightnessAuto(enabled: Boolean) {
+        if (brightnessAuto.value == enabled && !enabled) return
+        brightnessAuto.value = enabled
+        prefs?.edit()?.putBoolean(KEY_BRIGHTNESS_AUTO, enabled)?.apply()
+        if (enabled) {
+            val target = com.jupiterconnect.session.BrightnessSchedule.levelAt()
+            persistBrightness(target, dirty = true)
+            brightnessStatus.value = "Auto · sending"
+            service?.applyBrightnessLevel(target, automated = true)
+        } else {
+            brightnessStatus.value = "Manual"
+        }
+        service?.scheduleAppStateBackup()
+    }
+
+    /** Cloud restore updates the switch without immediately writing to the cluster. */
+    fun restoreBrightnessAuto(enabled: Boolean) {
+        brightnessAuto.value = enabled
+        prefs?.edit()?.putBoolean(KEY_BRIGHTNESS_AUTO, enabled)?.apply()
+    }
+
+    fun isBrightnessDirty(): Boolean =
+        prefs?.getBoolean(KEY_BRIGHTNESS_DIRTY, false) ?: false
+
+    fun setBrightnessDirty(dirty: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_BRIGHTNESS_DIRTY, dirty)?.apply()
+    }
+
+    /** Called by the service's lightweight schedule loop and after reconnect. */
+    fun syncAutomationBrightness(force: Boolean = false) {
+        if (!brightnessAuto.value) return
+        val target = com.jupiterconnect.session.BrightnessSchedule.levelAt()
+        val targetChanged = illumination.value != target || brightness.value != target
+        val dirty = isBrightnessDirty()
+        if (!force && !targetChanged && !dirty) return
+        if (targetChanged) {
+            persistBrightness(target, dirty = true)
+            service?.scheduleAppStateBackup()
+        }
+        // Dirty retries are BLE-only; do not trigger a cloud upload every 15 s.
+        service?.applyBrightnessLevel(target, automated = true)
+    }
+
+    private fun persistBrightness(level: Int, dirty: Boolean) {
+        val next = level.coerceIn(1, 5)
+        illumination.value = next
+        brightness.value = next
+        prefs?.edit()
+            ?.putInt(KEY_ILLUMINATION, next)
+            ?.putInt(KEY_BRIGHTNESS, next)
+            ?.putBoolean(KEY_BRIGHTNESS_DIRTY, dirty)
+            ?.apply()
     }
     // Recent live speeds for the speedometer graph (oldest first).
     val speedHistory = MutableStateFlow<List<Int>>(emptyList())
@@ -1012,6 +1085,7 @@ class ClusterService : Service() {
         // used to kill the app as soon as Bluetooth was off.
         // Keep rides, fuel logs and app state synced even with no bike linked.
         startRideSync()
+        startBrightnessAutomationLoop()
     }
 
     /**
@@ -1807,10 +1881,11 @@ class ClusterService : Service() {
     }
 
     /**
-     * Over-speed detection, mirroring TVS Connect: the phone watches the speed
-     * reported by the cluster, fires once when it crosses the limit, and only
-     * re-arms after the rider drops clearly below it. Genuine APK behaviour is
-     * `speed >= limit` with the flag reset below the limit (U368AlertHelper).
+     * Over-speed detection: one 3-4 s cluster burst when the rider crosses the
+     * limit, then silence until 20 s have passed while still at or above it.
+     * Below the limit the state re-arms (with a 2 s flicker debounce) so a
+     * later crossing alerts once. The keepalive never stores the limit on the
+     * dash, so no second cluster-native alert can toggle against navigation.
      */
     private fun checkSpeedAlert(t: Telemetry) {
         if (!t.connected || !ClusterRepository.highSpeedAlert.value) {
@@ -1818,20 +1893,16 @@ class ClusterService : Service() {
             return
         }
         val limit = effectiveSpeedLimit()
-        if (speedAlertActive) {
-            // One-shot: stay silent until the bike drops below the limit.
-            if (t.speedKmh < limit - SPEED_ALERT_HYSTERESIS) speedAlertActive = false
-            return
-        }
-        if (t.speedKmh <= 0 || t.speedKmh < limit) return
-        // Debounce BEFORE latching: a skipped frame must stay un-fired so the
-        // next frame can alert. Latching first silently swallowed a real
-        // re-crossing that happened within 2 s of the previous alert.
-        val now = System.currentTimeMillis()
-        if (now - lastSpeedAlertMs < 2_000L) return
-        speedAlertActive = true
-        lastSpeedAlertMs = now
-        fireSpeedAlert(t.speedKmh, limit)
+        val decision = com.jupiterconnect.session.SpeedAlertPolicy.evaluate(
+            active = speedAlertActive,
+            speedKmh = t.speedKmh,
+            limitKmh = limit,
+            nowMs = System.currentTimeMillis(),
+            lastAlertMs = lastSpeedAlertMs,
+        )
+        speedAlertActive = decision.active
+        lastSpeedAlertMs = decision.lastAlertMs
+        if (decision.fire) fireSpeedAlert(t.speedKmh, limit)
     }
 
     /** Optional haptic feedback; a missing permission must never crash BLE work. */
@@ -1850,11 +1921,8 @@ class ClusterService : Service() {
 
     /**
      * Fire the genuine TVS Connect over-speed alert: `5B 4C` "HIGH SPEED ALERT".
-     * The dash owns the warning once the limit has been stored in the keepalive,
-     * so it keeps working with the phone disconnected. The phone only adds a
-     * haptic and a status-bar notification as a backup. No 0x4C/0x53 message
-     * card is written here - that ad-hoc text was replacing the rider's own
-     * message rows and was never the cluster's alert screen.
+     * The app owns the 3-4 s burst and its 20 s repeat so navigation resumes
+     * cleanly between alerts. No 0x4C/0x53 message card is written here.
      */
     private fun fireSpeedAlert(speed: Int, limit: Int) {
         speedAlertJob?.cancel()
@@ -1888,9 +1956,10 @@ class ClusterService : Service() {
             "$speed >= $limit km/h", "5B 4C HIGH SPEED ALERT")
     }
 
-    /** Clear the one-shot flag and the phone notification; the dash owns its alert. */
+    /** Clear the active alert state and the phone notification. */
     fun clearSpeedAlert() {
         speedAlertActive = false
+        lastSpeedAlertMs = 0L
         speedAlertJob?.cancel()
         speedAlertJob = null
         // The row may still hold the alert text - let the bridge release it.
@@ -1910,6 +1979,7 @@ class ClusterService : Service() {
     fun testSpeedAlert() {
         val limit = effectiveSpeedLimit()
         speedAlertActive = true
+        lastSpeedAlertMs = System.currentTimeMillis()
         fireSpeedAlert(limit + 1, limit)
     }
 
@@ -2951,21 +3021,32 @@ class ClusterService : Service() {
         }
         com.jupiterconnect.sync.ParkingPhotoBackup.restore(
             applicationContext, token, state.optString("parking_photo_path", ""))
-        // Display settings, overspeed alert and voice brightness: same
-        // story - uploaded, never restored, so every update reset them to
-        // defaults and the next upload overwrote the cloud with defaults.
-        if (state.has("illumination")) {
-            val current = ClusterRepository.appliedSettings.value
-            // Restore the saved values for the UI only. Re-asserting them on the
-            // cluster wrote the illumination nibble (and reset the dash theme)
-            // after every update, so the write is gone - a chip or slider tap
-            // is the only thing that sends them now.
+        // Display settings are restored for the UI. Manual brightness is not
+        // replayed to the cluster on every sync; automation or an unsent change
+        // owns the next BLE write.
+        val currentDisplay = ClusterRepository.appliedSettings.value
+        val cloudIllumination = when {
+            state.has("illumination") ->
+                state.optInt("illumination", currentDisplay.illumination)
+            state.has("brightness") ->
+                state.optInt("brightness", currentDisplay.illumination)
+            else -> null
+        }
+        if (cloudIllumination != null) {
+            // Restore the saved values for the UI only. Re-asserting manual
+            // brightness on every cloud pull reset the dash theme; automation
+            // and an explicit dirty change are the only paths that send now.
             ClusterRepository.restoreDisplaySettings(
-                state.optInt("illumination", current.illumination),
-                state.optInt("tsl", current.tsl),
-                state.optInt("regen", current.regen),
-                state.optInt("ride_mode", current.rideMode),
+                cloudIllumination,
+                state.optInt("tsl", currentDisplay.tsl),
+                state.optInt("regen", currentDisplay.regen),
+                state.optInt("ride_mode", currentDisplay.rideMode),
             )
+        }
+        if (state.has("brightness_auto")) {
+            val autoBrightness = state.optBoolean("brightness_auto", false)
+            ClusterRepository.restoreBrightnessAuto(autoBrightness)
+            if (autoBrightness) ClusterRepository.syncAutomationBrightness(force = true)
         }
         // Overspeed settings are last-writer-wins by timestamp: a stale
         // cloud copy (e.g. the pre-fix default false, or a backup that
@@ -2989,9 +3070,6 @@ class ClusterService : Service() {
         } else {
             FrameLog.note(
                 "OVERSPEED cloud stale (cloudAt=$cloudSpeedAt localAt=$localSpeedAt) - keeping local")
-        }
-        if (state.has("brightness")) {
-            ClusterRepository.setBrightness(state.optInt("brightness", 3))
         }
         // Odometer round-trip: app-state carries it (uploaded every sync), so
         // restore it here — Home showed 0 km after an update until the bike
@@ -3168,20 +3246,118 @@ class ClusterService : Service() {
         }
     }
 
-    fun sendBrightness(level: Int) {
-        // Same vehicle-control frame as the Display slider (the old
-        // RideLink-style buildBrightnessFrame layout was inconsistent with
-        // this cluster and contributed to erratic brightness).
-        val lvl = level.coerceIn(1, 5)
-        if (lvl == lastVoiceBrightnessSent) return
-        lastVoiceBrightnessSent = lvl
+    /** Debounce/coalesce rapid brightness taps and schedule retries while linking. */
+    @Volatile private var brightnessApplyJob: Job? = null
+
+    fun applyBrightnessLevel(level: Int, automated: Boolean = false) {
+        val target = level.coerceIn(1, 5)
+        brightnessApplyJob?.cancel()
+        brightnessApplyJob = scope.launch {
+            if (!waitForBrightnessWriteReady(8_000L)) {
+                ClusterRepository.brightnessStatus.value = "Connect cluster"
+                FrameLog.note(
+                    "BRIGHTNESS pending level=$target automated=$automated - link not ready")
+                return@launch
+            }
+            // A short quiet period merges fast segment taps into one BLE burst.
+            delay(180L)
+            val before = ClusterRepository.telemetry.value.backlightMode
+            val primarySent = writeBrightnessVehicleControl(target)
+            // Give the 0x10 telemetry frame time to echo the new backlight nibble.
+            delay(900L)
+            val reported = ClusterRepository.telemetry.value.backlightMode
+            val confirmed = brightnessFeedbackConfirmed(reported, target, before)
+            var fallbackSent = false
+            if (!confirmed) {
+                fallbackSent = writeBrightnessRawVehicleData(target)
+                delay(250L)
+            }
+            val sent = primarySent || fallbackSent
+            if (sent) {
+                ClusterRepository.markSettingsApplied()
+                ClusterRepository.setBrightnessDirty(false)
+                ClusterRepository.brightnessStatus.value =
+                    if (automated) "Auto · level $target" else "Level $target sent"
+                FrameLog.note(
+                    "BRIGHTNESS applied level=$target automated=$automated " +
+                        "before=$before reported=$reported confirmed=$confirmed " +
+                        "primary=$primarySent fallback=$fallbackSent")
+            } else {
+                ClusterRepository.brightnessStatus.value = "Not sent · retry"
+                FrameLog.note(
+                    "BRIGHTNESS TX failed level=$target automated=$automated - remains pending")
+            }
+        }
+    }
+
+    private suspend fun waitForBrightnessWriteReady(timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (connectionEstablished && gatt != null && writeChar != null) return true
+            delay(200L)
+        }
+        return connectionEstablished && gatt != null && writeChar != null
+    }
+
+    private suspend fun writeBrightnessVehicleControl(level: Int): Boolean {
+        val frame = ClusterControlFrames.buildVehicleControlFrame(
+            illumination = level, tsl = 0)
+        val first = write(frame)
+        delay(120L)
+        val second = write(frame)
+        return first || second
+    }
+
+    private suspend fun writeBrightnessRawVehicleData(level: Int): Boolean {
+        val frame = ClusterControlFrames.buildSmartXonnectBrightnessFrame(level)
+        val first = write(frame)
+        delay(120L)
+        val second = write(frame)
+        FrameLog.note("BRIGHTNESS raw SmartXonnect fallback level=$level")
+        return first || second
+    }
+
+    private fun brightnessFeedbackConfirmed(
+        reported: Int,
+        level: Int,
+        before: Int,
+    ): Boolean {
+        if (reported <= 0) return false
+        // U566 vehicle-control bytes are 0x60..0xA0, whose high nibble is 6..10.
+        val u566Nibble = 5 + level.coerceIn(1, 5)
+        // Raw SmartXonnect vehicle data uses 2..5 directly.
+        val rawLevel = level
+        // U546 brightness-specific bytes map levels 1..4 to 0x20..0x50.
+        val u546Nibble = when (level) {
+            1 -> 2
+            2 -> 3
+            3 -> 4
+            else -> 5
+        }
+        return reported == u566Nibble || reported == rawLevel || reported == u546Nibble ||
+            (before > 0 && reported != before)
+    }
+
+    private fun startBrightnessAutomationLoop() {
+        // The repository owns the schedule decision; this loop only wakes it so
+        // an app left open across 6 AM/PM changes the dash without a restart.
         scope.launch {
-            val frame = ClusterControlFrames.buildVehicleControlFrame(
-                illumination = lvl, tsl = 0)
-            write(frame)
-            delay(150L)
-            write(frame)
-            FrameLog.note("VOICE BRIGHTNESS level $lvl -> vehicle control frame")
+            while (isActive) {
+                delay(15_000L)
+                runCatching { ClusterRepository.syncAutomationBrightness() }
+            }
+        }
+    }
+
+    private fun scheduleBrightnessOnConnect() {
+        scope.launch {
+            // Let service discovery, CCCD and the first telemetry frames settle.
+            delay(2_500L)
+            if (ClusterRepository.brightnessAuto.value) {
+                ClusterRepository.syncAutomationBrightness(force = true)
+            } else if (ClusterRepository.isBrightnessDirty()) {
+                applyBrightnessLevel(ClusterRepository.illumination.value, automated = false)
+            }
         }
     }
 
@@ -3329,8 +3505,6 @@ class ClusterService : Service() {
     @Volatile private var lastCarbonByte = 0
     /** Last carbon byte actually written to the dash (mid-ride change detection). */
     @Volatile private var lastCarbonSentByte = 0
-    /** Last voice-brightness level actually written (repeat-command dedupe). */
-    @Volatile private var lastVoiceBrightnessSent = 0
 
     private fun carbonClusterByte(): Int {
         val kg = RideStore.carbonSavedKg
@@ -4009,6 +4183,7 @@ class ClusterService : Service() {
             startTrafficBridge()
             startMediaKeyBridge()
             sendInitialClusterData()
+            scheduleBrightnessOnConnect()
         }
 
         /**
@@ -4122,17 +4297,16 @@ class ClusterService : Service() {
     /** Weather refresh runs off the keepalive loop (see startKeepalive). */
     private var weatherRefreshJob: kotlinx.coroutines.Job? = null
 
-    /** The limit stored on the cluster; 0 means the alert is disabled there. */
-    private fun currentOverspeedLimit(): Int =
-        if (ClusterRepository.highSpeedAlert.value) effectiveSpeedLimit() else 0
-
-    /** One keepalive with the current phone values and saved speed-alert limit. */
+    /**
+     * One keepalive with the current phone values. Byte 3 stays zero so the
+     * cluster never runs its own continuous alert alongside the app's timed
+     * 3-4 s burst.
+     */
     private suspend fun writeKeepalive(): Boolean = write(buildKeepalive(
             batteryPct = phoneBatteryPct(),
             signalBars = phoneSignalBars(),
             missedCalls = currentMissedCalls(),
             ambientTempC = clusterAmbientTempC(),
-            overspeedLimitKm = currentOverspeedLimit(),
         ))
 
     /** Push a changed speed-alert setting to the dash without waiting 2 s. */
@@ -4565,6 +4739,7 @@ class ClusterService : Service() {
         // account too: an update must never reset them to defaults (and
         // then upload those defaults over the cloud copy).
         o.put("brightness", ClusterRepository.brightness.value)
+        o.put("brightness_auto", ClusterRepository.brightnessAuto.value)
         val appliedNow = ClusterRepository.appliedSettings.value
         o.put("illumination", appliedNow.illumination)
         o.put("tsl", appliedNow.tsl)
@@ -6004,8 +6179,7 @@ class ClusterService : Service() {
         private const val NOTIF_SPEED_ALERT = 2
         private const val CHANNEL_SERVICE_REMINDER = "service_reminder"
         private const val NOTIF_SERVICE_REMINDER = 3
-        /** Prevent flicker at the limit: re-arm only a few km/h below it. */
-        private const val SPEED_ALERT_HYSTERESIS = 3
+        /** Alert burst timing lives in SpeedAlertPolicy so it can be unit tested. */
         // How long a caller card may own the dash waiting for its notification
         // to go away. Ringing calls end far sooner; this only bounds cards that
         // a VOIP app keeps alive for the whole call.

@@ -174,9 +174,10 @@ fun buildKeepalive(
     b[0] = 0x5B
     b[1] = OutboundId.MOBILE_DATA.toByte()
     // Byte 3 carries the over-speed threshold (TVS Connect BlePacketsProvider:
-    // 721-738). 0 means no alert stored on the cluster. The rider now asks for
-    // the limit to be saved on the dash itself, so it is written here only when
-    // the alert is explicitly enabled in Settings.
+    // 721-738). Leaving it at zero keeps detection app-side: storing a limit
+    // on the dash produced continuous cluster-native alerts that fought
+    // navigation, while Jupiter Connect shows one 3-4 s burst and repeats it
+    // every 20 s only while the rider remains above the limit.
     // Jupiter's enriched mobile-data layout: byte 2 packs cellular signal in
     // the high nibble and a phone-battery bucket (ceil(pct/25)) in the low
     // nibble. Leaving it zero made the cluster show "no signal / low battery".

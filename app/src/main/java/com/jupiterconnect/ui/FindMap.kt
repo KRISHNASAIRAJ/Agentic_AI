@@ -1,6 +1,11 @@
 package com.jupiterconnect.ui
 
+import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Point
 import android.net.Uri
 import android.view.MotionEvent
 import androidx.compose.foundation.background
@@ -37,13 +42,15 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jupiterconnect.session.ParkingSpot
 import com.jupiterconnect.travel.BackupStatus
+import com.jupiterconnect.travel.CoveredTrackFilter
 import com.jupiterconnect.travel.TravelTrack
 import com.jupiterconnect.ui.theme.JupiterColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
+import org.osmdroid.views.Projection
+import org.osmdroid.views.overlay.Overlay
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -112,6 +119,9 @@ internal fun FindMapCard(
     onIntensityChange: (Boolean) -> Unit,
     spot: ParkingSpot?,
     tracks: List<TravelTrack>,
+    centerLat: Double,
+    centerLng: Double,
+    loadingCovered: Boolean,
     fitToken: Int,
     modifier: Modifier = Modifier,
 ) {
@@ -119,7 +129,9 @@ internal fun FindMapCard(
     val lifecycle = LocalLifecycleOwner.current
     var map by remember { mutableStateOf<MapView?>(null) }
     val travelOverlay = remember { TravelOverlay(context) }
+    val locationOverlay = remember { CurrentLocationOverlay(context) }
     val pinOverlay = remember { ParkedPinOverlay(spot) }
+    val coveredCenter = remember(centerLat, centerLng) { GeoPoint(centerLat, centerLng) }
 
     DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -142,17 +154,31 @@ internal fun FindMapCard(
         map?.postInvalidate()
     }
 
-    LaunchedEffect(mode, fitToken, spot?.atMs, tracks.isNotEmpty()) {
+    LaunchedEffect(map, mode, fitToken, spot?.atMs, centerLat, centerLng) {
         val m = map ?: return@LaunchedEffect
         when (mode) {
             FindMapMode.PARKED -> {
                 val s = spot
                 if (s != null) {
-                    m.controller.setZoom(16.0)
-                    m.controller.animateTo(GeoPoint(s.lat, s.lng))
+                    m.post {
+                        runCatching {
+                            m.controller.setZoom(16.0)
+                            m.controller.animateTo(GeoPoint(s.lat, s.lng))
+                        }
+                    }
                 }
             }
-            FindMapMode.COVERED -> if (tracks.isNotEmpty()) fitTracks(m, tracks)
+            FindMapMode.COVERED -> {
+                // Covered opens as a close current-location map. The 30 km
+                // data filter supplies the roads; the camera must not fit the
+                // whole region and zoom out to city/state scale.
+                m.post {
+                    runCatching {
+                        m.controller.setZoom(CoveredTrackFilter.CAMERA_ZOOM)
+                        m.controller.animateTo(coveredCenter)
+                    }
+                }
+            }
         }
     }
 
@@ -190,6 +216,7 @@ internal fun FindMapCard(
                         false
                     }
                     overlays.add(travelOverlay)
+                    overlays.add(locationOverlay)
                     overlays.add(pinOverlay)
                     map = this
                 }
@@ -198,6 +225,8 @@ internal fun FindMapCard(
                 pinOverlay.setSpot(spot)
                 pinOverlay.setEnabled(mode == FindMapMode.PARKED)
                 travelOverlay.setEnabled(mode == FindMapMode.COVERED)
+                locationOverlay.setLocation(centerLat, centerLng)
+                locationOverlay.setEnabled(mode == FindMapMode.COVERED)
                 m.invalidate()
             },
         )
@@ -211,6 +240,18 @@ internal fun FindMapCard(
             ) {
                 MapMiniChip("Normal", !intensity) { onIntensityChange(false) }
                 MapMiniChip("Intensity", intensity) { onIntensityChange(true) }
+            }
+            if (!loadingCovered && tracks.isEmpty()) {
+                Text(
+                    "No car, bike or metro roads in this area",
+                    fontSize = 12.sp,
+                    color = androidx.compose.ui.graphics.Color.White,
+                    modifier = Modifier.align(Alignment.Center)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.8f))
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    maxLines = 1,
+                )
             }
         }
 
@@ -254,6 +295,7 @@ private fun MapMiniChip(text: String, selected: Boolean, onClick: () -> Unit) {
 internal fun CoveredMapCard(
     trackCount: Int,
     totalKm: Double,
+    pendingRoadMatch: Int,
     backup: BackupStatus,
     importStatus: String?,
     onImport: () -> Unit,
@@ -303,6 +345,19 @@ internal fun CoveredMapCard(
         Text("$routes routes", fontSize = 14.sp, color = JupiterColors.OnSurfaceVariant)
         Spacer(Modifier.height(10.dp))
         Text("Since 23 May 2026", fontSize = 14.sp, color = JupiterColors.OnSurfaceVariant)
+        Text(
+            "Car, bike and metro only · 30 km area",
+            fontSize = 12.sp,
+            color = JupiterColors.OnSurfaceVariant,
+        )
+        if (pendingRoadMatch > 0) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                "Snapping roads · $pendingRoadMatch left",
+                fontSize = 12.sp,
+                color = JupiterColors.Accent,
+            )
+        }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -339,20 +394,33 @@ private fun rememberNumberFormat(): NumberFormat = remember {
     NumberFormat.getNumberInstance(Locale.US)
 }
 
-private suspend fun fitTracks(map: MapView, tracks: List<TravelTrack>) {
-    if (tracks.isEmpty()) return
-    val box = withContext(Dispatchers.Default) {
-        var n = -90.0
-        var s = 90.0
-        var e = -180.0
-        var w = 180.0
-        for (t in tracks) {
-            n = maxOf(n, t.maxLat)
-            s = minOf(s, t.minLat)
-            e = maxOf(e, t.maxLng)
-            w = minOf(w, t.minLng)
-        }
-        if (n <= s || e <= w) null else BoundingBox(n, e, s, w)
-    } ?: return
-    map.post { runCatching { map.zoomToBoundingBox(box, true, 90) } }
+/** Current-location dot drawn above covered roads, never intercepting touches. */
+private class CurrentLocationOverlay(context: Context) : Overlay() {
+    private val density = context.resources.displayMetrics.density
+    private val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.FILL
+    }
+    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#EB0028")
+        style = Paint.Style.FILL
+    }
+    private val point = Point()
+    private var lat = CoveredTrackFilter.HYDERABAD_LAT
+    private var lng = CoveredTrackFilter.HYDERABAD_LNG
+
+    fun setLocation(newLat: Double, newLng: Double) {
+        lat = newLat
+        lng = newLng
+    }
+
+    override fun draw(canvas: Canvas, mapView: MapView, shadow: Boolean) {
+        if (shadow) return
+        val projection: Projection = mapView.projection
+        projection.toPixels(GeoPoint(lat, lng), point)
+        val x = point.x.toFloat()
+        val y = point.y.toFloat()
+        canvas.drawCircle(x, y, 10f * density, halo)
+        canvas.drawCircle(x, y, 6f * density, dot)
+    }
 }

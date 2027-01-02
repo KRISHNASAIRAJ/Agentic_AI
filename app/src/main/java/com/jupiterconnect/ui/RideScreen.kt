@@ -478,7 +478,7 @@ fun SpeedGauge(speedKmh: Int, live: Boolean, modifier: Modifier = Modifier) {
         Box(
             Modifier
                 .align(Alignment.CenterHorizontally)
-                .size(196.dp)
+                .size(164.dp)
                 .semantics {
                     contentDescription =
                         if (live) "Speed $speedKmh kilometres per hour" else "Speed unavailable"
@@ -486,7 +486,7 @@ fun SpeedGauge(speedKmh: Int, live: Boolean, modifier: Modifier = Modifier) {
             contentAlignment = Alignment.Center,
         ) {
             Canvas(Modifier.fillMaxSize()) {
-                val stroke = 12.dp.toPx()
+                val stroke = 10.dp.toPx()
                 val inset = stroke / 2
                 val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
                 val topLeft = Offset(inset, inset)
@@ -501,13 +501,13 @@ fun SpeedGauge(speedKmh: Int, live: Boolean, modifier: Modifier = Modifier) {
                 Text(
                     if (live) "$speedKmh" else "0",
                     style = TextStyle(
-                        fontSize = 46.sp, fontWeight = FontWeight.Medium,
+                        fontSize = 38.sp, fontWeight = FontWeight.Medium,
                         fontFeatureSettings = "tnum",
                     ),
                     color = if (live) Color.White else RideGrey,
                     maxLines = 1, softWrap = false,
                 )
-                Text("km/h", fontSize = 13.sp, color = RideGrey)
+                Text("km/h", fontSize = 12.sp, color = RideGrey)
             }
         }
     }

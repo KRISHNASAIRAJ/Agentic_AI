@@ -517,6 +517,19 @@ class SignalLearningTest {
     }
 
     @Test
+    fun green_tap_uses_learned_changeover_when_available() {
+        // A junction whose recorded amber + clearance is 10 s closes the
+        // previous green 10 s before the new green instead of 3 s.
+        val recs = mapOf(Side.EAST to SideRecording(SignalColor.GREEN, 10_000L))
+        val tap = recorderTap(recs, Side.NORTH, SignalColor.GREEN, 40_000L,
+            changeoverMs = 10_000L)
+        assertEquals(30_000L, tap.closed[0].endMs)
+        assertEquals(SignalColor.AMBER, tap.closed[1].recording.color)
+        assertEquals(30_000L, tap.closed[1].recording.startMs)
+        assertEquals(40_000L, tap.closed[1].endMs)
+    }
+
+    @Test
     fun green_tap_turns_an_amber_side_red() {
         val recs = mapOf(Side.EAST to SideRecording(SignalColor.AMBER, 37_000L))
         val tap = recorderTap(recs, Side.NORTH, SignalColor.GREEN, 40_000L)
@@ -729,5 +742,48 @@ class SignalLearningTest {
         assertNotNull(model)
         assertEquals(140, model!!.cycleSec)
         assertEquals(37, model.greenSec)
+    }
+
+    @Test
+    fun one_pass_learns_long_amber_instead_of_fixed_three_seconds() {
+        // 25 s green + 10 s amber/clearance + 65 s red = 100 s cycle.
+        val samples = listOf(
+            TimingSample(10_000L, TimingSample.Kind.GREEN_DURATION, durationMs = 25_000L),
+            TimingSample(35_000L, TimingSample.Kind.AMBER_START),
+            TimingSample(45_000L, TimingSample.Kind.RED_DURATION, durationMs = 65_000L),
+        )
+        val model = PhaseEstimator.estimate(samples)
+        assertNotNull(model)
+        assertEquals(100, model!!.cycleSec)
+        assertEquals(25, model.greenSec)
+        assertEquals(10, model.amberSec)
+        assertEquals(65, model.redSec)
+        // 30 s into the cycle: the real light is amber with 5 s to red,
+        // not still green as a hardcoded 3 s amber would predict.
+        assertEquals(Phase.AMBER, model.predict(40_000L).phase)
+        assertEquals(5, model.predict(40_000L).secondsLeft)
+    }
+
+    @Test
+    fun multi_pass_fit_learns_long_amber_and_keeps_cycle_aligned() {
+        val cycle = 100_000L
+        val samples = (0 until 3).flatMap { k ->
+            val t = 1_000_000L + k * cycle
+            listOf(
+                TimingSample(t, TimingSample.Kind.GREEN_DURATION, durationMs = 25_000L),
+                TimingSample(t + 25_000L, TimingSample.Kind.AMBER_START),
+                TimingSample(t + 35_000L, TimingSample.Kind.RED_DURATION, durationMs = 65_000L),
+            )
+        }
+        val model = PhaseEstimator.estimate(samples)
+        assertNotNull(model)
+        assertEquals(100, model!!.cycleSec)
+        assertEquals(25, model.greenSec)
+        assertEquals(10, model.amberSec)
+        assertEquals(65, model.redSec)
+        assertEquals(Phase.AMBER, model.predict(1_030_000L).phase)
+        assertEquals(5, model.predict(1_030_000L).secondsLeft)
+        assertEquals(Phase.GREEN, model.predict(1_100_000L).phase)
+        assertEquals(25, model.predict(1_100_000L).secondsLeft)
     }
 }

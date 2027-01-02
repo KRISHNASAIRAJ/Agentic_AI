@@ -470,6 +470,16 @@ object SignalRepository {
         _samples.value.filter { it.junctionId == junctionId }
 
     /**
+     * Learned amber/clearance span for a junction's recorder, in milliseconds.
+     * Uses the rider's recorded amber-to-red spans across all approaches so
+     * inferred change-overs match the real controller.
+     */
+    fun learnedChangeoverMs(junctionId: String): Long {
+        val timing = samplesFor(junctionId).mapNotNull { it.toTiming() }
+        return PhaseEstimator.amberDurationsSec(timing) * 1000L
+    }
+
+    /**
      * The learned model for one approach, using the current time-of-day
      * bucket when it has enough samples, else the whole day. Within a
      * bucket, weekday and weekend samples are kept apart once the matching
@@ -1027,6 +1037,7 @@ internal fun recorderTap(
     color: SignalColor,
     atMs: Long,
     missingSide: Side? = null,
+    changeoverMs: Long = AMBER_BEFORE_GREEN_MS,
 ): RecorderTapResult {
     val prev = recordings[side]
     if (prev?.color == color) return RecorderTapResult(recordings, emptyList())
@@ -1040,7 +1051,7 @@ internal fun recorderTap(
             when {
                 rec == null -> next[other] = SideRecording(SignalColor.RED, atMs)
                 rec.color == SignalColor.GREEN -> {
-                    val amberStart = maxOf(rec.startMs, atMs - AMBER_BEFORE_GREEN_MS)
+                    val amberStart = maxOf(rec.startMs, atMs - changeoverMs)
                     closed += ClosedRecording(other, rec, amberStart)
                     if (atMs - amberStart >= 1_000L) {
                         closed += ClosedRecording(

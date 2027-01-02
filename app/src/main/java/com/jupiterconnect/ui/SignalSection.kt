@@ -66,6 +66,7 @@ import com.jupiterconnect.session.SampleSource
 import com.jupiterconnect.session.Side
 import com.jupiterconnect.session.SideRecording
 import com.jupiterconnect.session.SignalColor
+import com.jupiterconnect.session.AMBER_BEFORE_GREEN_MS
 import com.jupiterconnect.session.SignalRepository
 import com.jupiterconnect.session.SignalSample
 import com.jupiterconnect.session.recorderTap
@@ -438,7 +439,8 @@ internal fun SignalDetailsContent(
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
-        SignalRecorder(shownSide, onRecorded, junction.missingSide)
+        SignalRecorder(shownSide, onRecorded, junction.missingSide,
+            SignalRepository.learnedChangeoverMs(junction.id))
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
@@ -585,7 +587,7 @@ data class RecordedSegment(val color: SignalColor, val startMs: Long, val durati
  */
 @Composable
 private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Unit,
-    missingSide: Side? = null) {
+    missingSide: Side? = null, changeoverMs: Long = AMBER_BEFORE_GREEN_MS) {
     var recs by remember { mutableStateOf<Map<Side, SideRecording>>(emptyMap()) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var cycleStep by remember { mutableStateOf<Int?>(null) }
@@ -657,7 +659,7 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
         // recorderTap closes this side's previous segment; for GREEN it also
         // turns every other side red (3 s before the tap is the previous
         // green side's amber change-over), saved via emit.
-        val result = recorderTap(recs, side, color, t, missingSide)
+        val result = recorderTap(recs, side, color, t, missingSide, changeoverMs)
         result.closed.forEach { emit(it.side, it.recording, it.endMs) }
         recs = result.recordings
     }

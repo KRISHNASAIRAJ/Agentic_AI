@@ -96,7 +96,7 @@ object ClusterControlFrames {
             this[6] = b(tsl)
             this[9] = b(c.get(Calendar.DAY_OF_MONTH))
             this[10] = b(c.get(Calendar.MONTH))
-            this[11] = b(c.get(Calendar.YEAR))
+            this[11] = b(c.get(Calendar.YEAR) % 100)
             this[12] = if (clearCallInfo) 1 else 1 // APK: 1 for Jupiter family
             this[13] = 1
         }
@@ -143,6 +143,38 @@ object ClusterControlFrames {
         }
     }
 
+    /**
+     * SmartXonnect vehicle-data brightness frame
+     * (N109U347N251DataSenderToCluster.onVehicleDataForU458).
+     *
+     * Unlike the U566 theme/illumination nibbles, byte 2 is the raw 2..5
+     * backlight level. Keep the full date/tail layout: the old all-zero
+     * minimal frame was observed as inconsistent on this cluster.
+     */
+    fun buildSmartXonnectBrightnessFrame(level: Int): ByteArray {
+        val v = level.coerceIn(2, 5)
+        val c = cal
+        return controlFrame(0xF1).apply {
+            this[2] = b(v)
+            this[3] = 0
+            this[4] = 0
+            this[5] = 0
+            this[6] = 0
+            this[7] = 0
+            this[8] = 0
+            this[9] = b(c.get(Calendar.DAY_OF_MONTH))
+            this[10] = b(c.get(Calendar.MONTH) + 1)
+            this[11] = b(c.get(Calendar.YEAR) % 100)
+            this[12] = 0
+            this[13] = 0
+            this[14] = 1
+            this[15] = 0
+            this[16] = 0
+            this[17] = 0
+            this[18] = 0
+        }
+    }
+
     /** 5A F2 regen level (BluetoothUtil.getRegenDataToWriteToU546Cluster:885). */
     fun buildRegenFrame(value: Int): ByteArray = controlFrame(0xF2).apply { this[5] = b(value) }
 
@@ -165,7 +197,7 @@ object ClusterControlFrames {
             this[6] = b(tsl)
             this[9] = b(c.get(Calendar.DAY_OF_MONTH))
             this[10] = b(c.get(Calendar.MONTH))
-            this[11] = b(c.get(Calendar.YEAR))
+            this[11] = b(c.get(Calendar.YEAR) % 100)
             this[12] = 1
             this[13] = 1
         }

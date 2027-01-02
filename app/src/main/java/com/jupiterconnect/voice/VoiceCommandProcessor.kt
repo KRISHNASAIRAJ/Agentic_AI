@@ -41,11 +41,11 @@ class VoiceCommandProcessor(private val context: Context) {
                 "Navigation resumed"
             }
             isBrightnessUp(text) -> {
-                ClusterRepository.setBrightness(ClusterRepository.brightness.value + 1)
+                ClusterRepository.adjustBrightness(1)
                 "Brightness increased"
             }
             isBrightnessDown(text) -> {
-                ClusterRepository.setBrightness(ClusterRepository.brightness.value - 1)
+                ClusterRepository.adjustBrightness(-1)
                 "Brightness decreased"
             }
             isVolumeUp(text) -> adjustVolume(AudioManager.ADJUST_RAISE, "Volume increased")

@@ -72,6 +72,7 @@ object CloudPrefs {
             val editor = prefs.edit()
             var changed = false
             fileJson.keys().forEach { key ->
+                if (key in DENY_KEYS) return@forEach
                 if (allow.isNotEmpty() && key !in allow) return@forEach
                 val wrapped = fileJson.optJSONObject(key) ?: return@forEach
                 val type = wrapped.optString("t")
@@ -118,7 +119,7 @@ object CloudPrefs {
         "live_speeds", "live_throttles",
         "nav_session_start_ms", "nav_session_eta_min",
         // Device-local connection and prompt state.
-        "user_disconnected", "battery_whitelist_prompted",
+        "user_disconnected", "battery_whitelist_prompted", "brightness_dirty",
         // Non-portable image/cache references.
         "photo_uri",
     )
