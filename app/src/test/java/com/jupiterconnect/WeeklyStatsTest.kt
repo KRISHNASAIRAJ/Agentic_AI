@@ -53,6 +53,8 @@ class WeeklyStatsTest {
         assertEquals(listOf(8.4f, 19.2f, 0f, 0f, 21.5f, 0f, 0f), stats.dailyKm)
         assertEquals(49.1f, stats.totalKm, 0.01f)
         assertEquals(4, stats.todayIndex) // Friday
+        assertEquals(4, stats.rideCount)
+        assertEquals(120L, stats.rideMinutes)
     }
 
     @Test
@@ -61,6 +63,8 @@ class WeeklyStatsTest {
         assertEquals(List(7) { 0f }, stats.dailyKm)
         assertEquals(0f, stats.totalKm, 0.001f)
         assertEquals(5, stats.todayIndex) // Saturday
+        assertEquals(0, stats.rideCount)
+        assertEquals(0L, stats.rideMinutes)
         assertEquals("0", formatWeeklyTotalKm(stats.totalKm))
     }
 
@@ -81,6 +85,9 @@ class WeeklyStatsTest {
         assertEquals(1f, stats.dailyKm[0], 0.001f)
         assertEquals(2f, stats.dailyKm[6], 0.001f)
         assertEquals(3f, stats.totalKm, 0.001f)
+        // Only the two in-week rides count toward the weekly screen totals.
+        assertEquals(2, stats.rideCount)
+        assertEquals(60L, stats.rideMinutes)
     }
 
     @Test

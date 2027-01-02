@@ -3,6 +3,7 @@
 import android.content.Context
 import com.jupiterconnect.BuildConfig
 import com.jupiterconnect.session.Ride
+import com.jupiterconnect.travel.TravelStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -119,6 +120,7 @@ object SupabaseClient {
 
     fun signOut() {
         prefs()?.edit()?.clear()?.apply()
+        TravelStore.clearAll()
     }
 
     /** Upload one ride; the (user, client_id) unique key makes retries safe. */
@@ -144,6 +146,33 @@ object SupabaseClient {
             put("speed_samples", speeds)
             put("throttle_samples", throttles)
             put("maps_eta_min", ride.mapsEtaMinutes)
+            put("trip_mileage_kmpl", ride.tripMileageKmpl)
+            put("overspeed_ms", ride.overspeedMs)
+            put("overspeed_max_kmh", ride.overspeedMaxKmh)
+            put("harsh_brake_count", ride.harshBrakeCount)
+            put("harsh_accel_count", ride.harshAccelCount)
+            put("eco_mode_ms", ride.ecoModeMs)
+            put("power_mode_ms", ride.powerModeMs)
+            put("cold_heavy_throttle_ms", ride.coldHeavyThrottleMs)
+            put("iss_ms", ride.issMs)
+            put("start_battery_min_v", ride.startBatteryMinV)
+            put("cruise_rpm_per_kmh", ride.cruiseRpmPerKmh)
+            put("zero_to_sixty_raw", ride.zeroToSixtyRaw)
+            put("max_engine_temp_c", ride.maxEngineTempC)
+            put("iss_stops", ride.issStops)
+            put("cluster_avg_speed_kmh", ride.clusterAvgSpeedKmh)
+            put("inj_vol_delta", ride.injVolDelta)
+            put("engine_run_delta", ride.engineRunDelta)
+            put("dist_trav_delta", ride.distTravDelta)
+            put("inj_time_max", ride.injTimeMax)
+            put("isg_blink_max", ride.isgBlinkMax)
+            put("ota_max", ride.otaMax)
+            put("from_lat", ride.fromLat.takeIf { it != 0.0 } ?: JSONObject.NULL)
+            put("from_lng", ride.fromLng.takeIf { it != 0.0 } ?: JSONObject.NULL)
+            put("from_place", ride.fromPlace.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            put("to_lat", ride.toLat.takeIf { it != 0.0 } ?: JSONObject.NULL)
+            put("to_lng", ride.toLng.takeIf { it != 0.0 } ?: JSONObject.NULL)
+            put("to_place", ride.toPlace.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
         }
         val response = request(
             // merge-duplicates alone updates only the primary key (`id`). This
@@ -261,9 +290,33 @@ object SupabaseClient {
                     speedSamples = intArray("speed_samples"),
                     throttleSamples = intArray("throttle_samples"),
                     mapsEtaMinutes = if (o.has("maps_eta_min")) o.optInt("maps_eta_min") else -1,
-                    // No cloud column yet: reads 0 (UI hides it) until one is
-                    // added; safe to read now so a future column just works.
                     tripMileageKmpl = o.optInt("trip_mileage_kmpl", 0),
+                    overspeedMs = o.optLong("overspeed_ms", 0L),
+                    overspeedMaxKmh = o.optInt("overspeed_max_kmh", 0),
+                    harshBrakeCount = o.optInt("harsh_brake_count", 0),
+                    harshAccelCount = o.optInt("harsh_accel_count", 0),
+                    ecoModeMs = o.optLong("eco_mode_ms", 0L),
+                    powerModeMs = o.optLong("power_mode_ms", 0L),
+                    coldHeavyThrottleMs = o.optLong("cold_heavy_throttle_ms", 0L),
+                    issMs = o.optLong("iss_ms", 0L),
+                    startBatteryMinV = o.optDouble("start_battery_min_v", 0.0),
+                    cruiseRpmPerKmh = o.optDouble("cruise_rpm_per_kmh", 0.0),
+                    zeroToSixtyRaw = o.optInt("zero_to_sixty_raw", 0),
+                    maxEngineTempC = o.optInt("max_engine_temp_c", 0),
+                    issStops = o.optInt("iss_stops", 0),
+                    clusterAvgSpeedKmh = o.optInt("cluster_avg_speed_kmh", 0),
+                    injVolDelta = o.optInt("inj_vol_delta", 0),
+                    engineRunDelta = o.optInt("engine_run_delta", 0),
+                    distTravDelta = o.optInt("dist_trav_delta", 0),
+                    injTimeMax = o.optInt("inj_time_max", 0),
+                    isgBlinkMax = o.optInt("isg_blink_max", 0),
+                    otaMax = o.optInt("ota_max", 0),
+                    fromLat = o.optDouble("from_lat", 0.0),
+                    fromLng = o.optDouble("from_lng", 0.0),
+                    fromPlace = o.optString("from_place", ""),
+                    toLat = o.optDouble("to_lat", 0.0),
+                    toLng = o.optDouble("to_lng", 0.0),
+                    toPlace = o.optString("to_place", ""),
                 )
             }.getOrNull()
         }
@@ -376,12 +429,48 @@ object SupabaseClient {
             } else null
         }
 
-    /** Read this user's single app-state document (settings + counters). */
+    /**
+     * Read this user's single app-state document (settings + counters).
+     * Null means the download FAILED (offline, token expired, table missing).
+     * When the query works but the rider has no row yet, an empty document is
+     * returned so the first-ever backup can still upload - returning null
+     * there used to hold every upload forever and nothing ever reached the
+     * cloud.
+     */
     suspend fun downloadAppState(token: String): JSONObject? = withContext(Dispatchers.IO) {
-        val rows = getTable("jc_app_state", "select=*&limit=1", token) ?: return@withContext null
-        val row = rows.optJSONObject(0) ?: return@withContext null
+        val rows = getTable("jc_app_state", "select=*&limit=1", token)
+            ?: return@withContext null
+        val row = rows.optJSONObject(0) ?: return@withContext JSONObject()
         // Unwrap `details`; tolerate flat rows written before this fix.
         row.optJSONObject("details") ?: row
+    }
+
+    /** Back up the 80x80 rider profile JPEG (base64) for reinstall / new phone. */
+    suspend fun uploadRiderPhoto(base64: String, token: String): String? =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().apply {
+                val uid = prefs()?.getString(KEY_USER, null)?.takeIf { it.isNotBlank() }
+                if (uid != null) put("user_id", uid)
+                put("data_base64", base64)
+                put("updated_at", java.time.OffsetDateTime.now(java.time.ZoneOffset.UTC)
+                    .format(java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME))
+            }
+            val response = request(
+                "$URL_BASE/rest/v1/jc_rider_photo?on_conflict=user_id", "POST", body,
+                authenticated = true, token = token,
+                prefer = "return=minimal,resolution=merge-duplicates",
+            )
+            if (response == null || response.has("error")) {
+                lastError?.let { "Rider photo upload failed: $it" }
+                    ?: "Rider photo upload failed"
+            } else null
+        }
+
+    /** Restore the rider profile JPEG (base64), or null when absent/failed. */
+    suspend fun downloadRiderPhoto(token: String): String? = withContext(Dispatchers.IO) {
+        val rows = getTable("jc_rider_photo", "select=data_base64&limit=1", token)
+            ?: return@withContext null
+        rows.optJSONObject(0)?.optString("data_base64", "")?.takeIf { it.isNotBlank() }
     }
 
     /**
@@ -406,22 +495,191 @@ object SupabaseClient {
             } else null
         }
 
-    /** Read the signal document back; null when offline or not created yet. */
+    /**
+     * Read the signal document back. Null means the download FAILED (offline,
+     * token expired, table missing) - callers must then hold any upload, or
+     * they would overwrite a cloud copy they never saw. When the query works
+     * but the rider has no row yet, an empty document is returned so the
+     * first-ever backup can still upload.
+     */
     suspend fun downloadSignalData(token: String): JSONObject? = withContext(Dispatchers.IO) {
         val rows = getTable("jc_signal_data", "select=*&limit=1", token)
             ?: return@withContext null
-        val row = rows.optJSONObject(0) ?: return@withContext null
+        val row = rows.optJSONObject(0) ?: return@withContext JSONObject()
         row.optJSONObject("details") ?: row
     }
 
+    /** Batched idempotent upsert of normalized travel polylines. */
+    suspend fun uploadTravelTracks(rows: JSONArray, token: String): String? =
+        withContext(Dispatchers.IO) {
+            if (rows.length() == 0) return@withContext null
+            val response = upsertRows("jc_travel_tracks", "user_id,client_id", rows, token)
+            if (response == null || response.has("error"))
+                lastError?.let { "Travel upload failed: $it" } ?: "Travel upload failed"
+            else null
+        }
+
+    suspend fun uploadTimelineImports(rows: JSONArray, token: String): String? =
+        withContext(Dispatchers.IO) {
+            if (rows.length() == 0) return@withContext null
+            val response = upsertRows("jc_timeline_imports", "user_id,file_hash", rows, token)
+            if (response == null || response.has("error"))
+                lastError?.let { "Timeline import upload failed: $it" }
+                    ?: "Timeline import upload failed"
+            else null
+        }
+
+    /** Downloads all travel rows in pages; null only on an HTTP/network failure. */
+    suspend fun downloadTravelTracks(token: String): JSONArray? = withContext(Dispatchers.IO) {
+        val out = JSONArray()
+        var offset = 0
+        while (true) {
+            val page = getTable(
+                "jc_travel_tracks",
+                "select=client_id,source,mode,started_at,ended_at,distance_m,point_count," +
+                    "path,min_lat,min_lng,max_lat,max_lng,import_hash&order=started_at.asc" +
+                    "&limit=400&offset=$offset",
+                token,
+            ) ?: return@withContext null
+            for (i in 0 until page.length()) out.put(page.optJSONObject(i))
+            if (page.length() < 400) break
+            offset += 400
+        }
+        out
+    }
+
+    suspend fun downloadTimelineImports(token: String): JSONArray? = withContext(Dispatchers.IO) {
+        val out = JSONArray()
+        var offset = 0
+        while (true) {
+            val page = getTable(
+                "jc_timeline_imports",
+                "select=file_hash,format,raw_storage_path,raw_bytes,raw_gzip_bytes," +
+                    "track_count,point_count,first_day,last_day,imported_at" +
+                    "&order=imported_at.desc&limit=200&offset=$offset",
+                token,
+            ) ?: return@withContext null
+            for (i in 0 until page.length()) out.put(page.optJSONObject(i))
+            if (page.length() < 200) break
+            offset += 200
+        }
+        out
+    }
+
+    /**
+     * Archive the original Timeline export gzipped in a private user folder.
+     * Returns the storage path on success and null on failure; [lastError] has
+     * the user-visible/debug reason for a null result.
+     */
+    suspend fun uploadRawTimeline(
+        fileName: String, gzipBytes: ByteArray, token: String,
+    ): String? = withContext(Dispatchers.IO) {
+        val uid = prefs()?.getString(KEY_USER, null)?.takeIf { it.isNotBlank() }
+            ?: run {
+                lastError = "Sign in to back up Timeline"
+                return@withContext null
+            }
+        val safeName = "timeline_" + fileName.filter { it.isLetterOrDigit() || it == '_' }.take(40) +
+            "_" + gzipBytes.size + ".json.gz"
+        val path = enc(uid) + "/" + enc(safeName)
+        val resp = storageRequest(
+            "POST", "object/jc-timeline-backups/$path", gzipBytes, "application/gzip", token,
+        )
+        if (resp == null) {
+            if (lastError.isNullOrBlank()) lastError = "Timeline file backup failed"
+            null
+        } else path
+    }
+
+    suspend fun downloadRawTimeline(storagePath: String, token: String): ByteArray? =
+        withContext(Dispatchers.IO) {
+            // uploadRawTimeline returns the already URL-encoded object path;
+            // encoding it again would turn %20 into %2520.
+            storageRequest("GET", "object/jc-timeline-backups/$storagePath", null, null, token)
+        }
+
+    /** Upload the parking photo to the owner's private Storage folder. */
+    suspend fun uploadParkingPhoto(
+        jpegBytes: ByteArray,
+        token: String,
+    ): String? = withContext(Dispatchers.IO) {
+        val uid = prefs()?.getString(KEY_USER, null)?.takeIf { it.isNotBlank() }
+            ?: return@withContext null
+        val path = enc(uid) + "/parking_${jpegBytes.size}.jpg"
+        val response = storageRequest(
+            "POST", "object/jc-parking-photos/$path",
+            jpegBytes, "image/jpeg", token,
+        )
+        if (response == null) null else path
+    }
+
+    suspend fun downloadParkingPhoto(storagePath: String, token: String): ByteArray? =
+        withContext(Dispatchers.IO) {
+            storageRequest("GET", "object/jc-parking-photos/$storagePath", null, null, token)
+        }
+
+    private fun enc(s: String): String =
+        java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
+
+    private fun storageRequest(
+        method: String,
+        suffix: String,
+        body: ByteArray?,
+        contentType: String?,
+        token: String,
+        retried: Boolean = false,
+    ): ByteArray? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = URL("$URL_BASE/storage/v1/$suffix").openConnection() as HttpURLConnection
+            conn.requestMethod = method
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 60_000
+            conn.setRequestProperty("apikey", ANON_KEY)
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            if (contentType != null) conn.setRequestProperty("Content-Type", contentType)
+            if (method == "POST") conn.setRequestProperty("x-upsert", "true")
+            if (body != null) {
+                conn.doOutput = true
+                conn.outputStream.use { it.write(body) }
+            }
+            val code = conn.responseCode
+            if (code == 401 && !retried) {
+                val fresh = refreshTokenBlocking()
+                if (fresh != null) return storageRequest(method, suffix, body, contentType, fresh, true)
+            }
+            if (code !in 200..299) {
+                val msg = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                lastError = "HTTP $code ${msg.take(90)}"
+                return null
+            }
+            lastError = null
+            if (method == "GET") conn.inputStream.use { it.readBytes() } else ByteArray(0)
+        } catch (e: Exception) {
+            lastError = "Offline: ${e.message?.take(60) ?: "no connection"}"
+            null
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+    }
+
+    /** Batched upsert onto an explicit unique key; safe to retry. */
+    private fun upsertRows(
+        table: String, onConflict: String, rows: JSONArray, token: String,
+    ): JSONObject? = requestArray(
+        "$URL_BASE/rest/v1/$table?on_conflict=$onConflict", rows, token,
+    )
+
     /** PostgREST accepts a JSON array for a batched upsert. */
-    private fun requestArray(urlString: String, array: JSONArray, token: String): JSONObject? {
+    private fun requestArray(
+        urlString: String, array: JSONArray, token: String, retried: Boolean = false,
+    ): JSONObject? {
         var conn: HttpURLConnection? = null
         return try {
             conn = URL(urlString).openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
             conn.connectTimeout = 10_000
-            conn.readTimeout = 15_000
+            conn.readTimeout = 45_000
             conn.setRequestProperty("apikey", ANON_KEY)
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("Accept", "application/json")
@@ -432,6 +690,10 @@ object SupabaseClient {
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code == 401 && !retried) {
+                val fresh = refreshTokenBlocking()
+                if (fresh != null) return requestArray(urlString, array, fresh, true)
+            }
             if (code !in 200..299) {
                 lastError = "HTTP $code ${text.take(90)}"
                 return JSONObject().put("error", code).put("msg", text.take(160))

@@ -74,8 +74,8 @@ import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SentimentSatisfied
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Traffic
-import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.AlertDialog
@@ -112,8 +112,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -132,6 +135,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jupiterconnect.BuildConfig
+import com.jupiterconnect.R
 import com.jupiterconnect.ui.theme.JupiterColors
 import com.jupiterconnect.protocol.ScannedDevice
 import com.jupiterconnect.session.CloudGarageStore
@@ -185,6 +189,7 @@ fun MoreScreenV2(
     onSync: () -> Unit,
     onTab: (Int) -> Unit,
     onRequestPermissions: () -> Unit = {},
+    onDrivingModeNeeded: () -> Unit = {},
 ) {
     var route by remember { mutableStateOf(MoreRoute.Main) }
     BackHandler(enabled = route != MoreRoute.Main) { route = MoreRoute.Main }
@@ -223,6 +228,7 @@ fun MoreScreenV2(
                     email = email,
                     onSignOut = onSignOut,
                     onRoute = { route = it },
+                    onDrivingModeNeeded = onDrivingModeNeeded,
                 )
                 MoreRoute.ClusterDisplay -> MoreSubScreen(
                     "CLUSTER DISPLAY", "Display", { route = MoreRoute.Main }) {
@@ -277,17 +283,24 @@ private fun MoreSubScreen(
             Modifier.fillMaxWidth().padding(bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // 48dp touch target around the 36dp visual circle.
             Box(
                 Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(MoreBg)
-                    .border(0.5.dp, MoreBorder, CircleShape)
+                    .size(48.dp)
                     .clickable(onClick = onBack),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back",
-                    Modifier.size(18.dp), JupiterColors.OnSurface)
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(MoreBg)
+                        .border(0.5.dp, MoreBorder, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back",
+                        Modifier.size(18.dp), JupiterColors.OnSurface)
+                }
             }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(kicker, fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey,
@@ -296,7 +309,7 @@ private fun MoreSubScreen(
                 Text(title, fontSize = 22.sp, fontWeight = FontWeight.Medium,
                     color = Color.White, maxLines = 1)
             }
-            Spacer(Modifier.size(36.dp))
+            Spacer(Modifier.size(48.dp))
         }
         content()
     }
@@ -307,7 +320,7 @@ private fun MoreSubScreen(
  * dark grey when off, white thumb sliding between the edges.
  */
 @Composable
-private fun MoreSwitch(
+internal fun MoreSwitch(
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     enabled: Boolean = true,
@@ -317,27 +330,35 @@ private fun MoreSwitch(
         animationSpec = tween(200, easing = FastOutSlowInEasing),
         label = "moreSwitch",
     )
+    // 48dp tall touch area; the visible track stays 44x26, centred in it.
     Box(
         Modifier
-            .width(44.dp)
-            .height(26.dp)
-            .clip(RoundedCornerShape(50.dp))
-            .background(if (checked) MoreRed else MoreBorder)
-            .alpha(if (enabled) 1f else 0.38f)
+            .width(52.dp)
+            .height(48.dp)
             .clickable(role = Role.Switch, enabled = enabled) { onChange(!checked) }
             .semantics {
                 role = Role.Switch
                 stateDescription = if (checked) "On" else "Off"
             },
+        contentAlignment = Alignment.Center,
     ) {
         Box(
             Modifier
-                .offset { IntOffset(thumbX.dp.roundToPx(), 0) }
-                .size(20.dp)
-                .align(Alignment.CenterStart)
-                .clip(CircleShape)
-                .background(Color.White),
-        )
+                .width(44.dp)
+                .height(26.dp)
+                .clip(RoundedCornerShape(50.dp))
+                .background(if (checked) MoreRed else MoreBorder)
+                .alpha(if (enabled) 1f else 0.38f),
+        ) {
+            Box(
+                Modifier
+                    .offset { IntOffset(thumbX.dp.roundToPx(), 0) }
+                    .size(20.dp)
+                    .align(Alignment.CenterStart)
+                    .clip(CircleShape)
+                    .background(Color.White),
+            )
+        }
     }
 }
 
@@ -355,7 +376,7 @@ private fun requestIgnoreBatteryOptimizations(context: Context) {
     }
 }
 
-/** 42dp pill button: filled red, or red outline with red text. */
+/** 48dp pill button: filled red, or red outline with red text. */
 @Composable
 private fun MorePillButton(
     label: String,
@@ -367,7 +388,7 @@ private fun MorePillButton(
     val fg = if (filled) Color.White else MoreRed
     Row(
         modifier
-            .height(42.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(50.dp))
             .background(if (filled) MoreRed else Color.Transparent)
             .then(if (!filled) Modifier.border(1.dp, MoreRed, RoundedCornerShape(50.dp)) else Modifier)
@@ -393,7 +414,7 @@ private fun SegmentChip(
 ) {
     Box(
         modifier
-            .height(40.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(50.dp))
             .background(if (selected) MoreRedTint else MoreChipBg)
             .border(1.dp, if (selected) MoreRed else MoreBorder, RoundedCornerShape(50.dp))
@@ -413,6 +434,32 @@ private fun SettingsSwitchRow(
     subtitle: String?,
     checked: Boolean,
     enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    SettingsSwitchRowImpl(
+        rememberVectorPainter(icon), title, subtitle, checked, enabled, onChange)
+}
+
+/** Painter overload, for drawable glyphs like the shared scooty vector. */
+@Composable
+private fun SettingsSwitchRow(
+    icon: Painter,
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    SettingsSwitchRowImpl(icon, title, subtitle, checked, enabled, onChange)
+}
+
+@Composable
+private fun SettingsSwitchRowImpl(
+    icon: Painter,
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    enabled: Boolean,
     onChange: (Boolean) -> Unit,
 ) {
     Row(
@@ -478,12 +525,14 @@ private fun MoreMain(
     email: String?,
     onSignOut: () -> Unit,
     onRoute: (MoreRoute) -> Unit,
+    onDrivingModeNeeded: () -> Unit = {},
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ProfileCard(email, onRoute)
         ClusterCard(
             devices, rememberedAddress, bluetoothOn, bleReady,
             onEnableBluetooth, onScan, onConnect, onForget,
+            onDrivingModeNeeded,
         )
         QuickToggles(phoneMirroring, onPhoneMirroring, mirroring, onMirroring)
         SettingsListCard(
@@ -550,6 +599,7 @@ private fun ClusterCard(
     onScan: () -> Unit,
     onConnect: (String) -> Unit,
     onForget: () -> Unit,
+    onDrivingModeNeeded: () -> Unit = {},
 ) {
     var connectResult by remember { mutableStateOf("") }
     var showSheet by remember { mutableStateOf(false) }
@@ -558,7 +608,12 @@ private fun ClusterCard(
     val scanning by ClusterRepository.scanning.collectAsState()
     // Once the link is up the sheet has done its job; back also dismisses it.
     LaunchedEffect(link.connected) {
-        if (link.connected) showSheet = false
+        if (link.connected) {
+            showSheet = false
+            // Clear the tapped "Connecting to..." result or it sticks on
+            // the card forever after a successful link-up.
+            connectResult = ""
+        }
     }
     androidx.activity.compose.BackHandler(enabled = showSheet) { showSheet = false }
     val visibleDevices = if (bluetoothOn) devices else emptyList()
@@ -566,7 +621,13 @@ private fun ClusterCard(
         connectResult = when {
             !bleReady -> "Grant Bluetooth permissions first (More → Settings)"
             !bluetoothOn -> "Turn on Bluetooth first"
-            !driving -> "Turn on Driving mode (bike icon on Home) first"
+            !driving -> {
+                // No grey fine print: a short popup explains, then hands
+                // over to Home where the driving-mode bike icon lives.
+                showSheet = false
+                onDrivingModeNeeded()
+                ""
+            }
             address == null -> "No device remembered"
             else -> {
                 onConnect(address)
@@ -958,7 +1019,7 @@ private fun LogoutButton(onSignOut: () -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
-            .height(46.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(50.dp))
             .border(1.dp, MoreRed, RoundedCornerShape(50.dp))
             .clickable { showDialog = true },
@@ -997,18 +1058,86 @@ private fun LogoutButton(onSignOut: () -> Unit) {
 @Composable
 private fun DisplaySubScreen() {
     val illumination by ClusterRepository.illumination.collectAsState()
+    val brightnessAuto by ClusterRepository.brightnessAuto.collectAsState()
+    val brightnessStatus by ClusterRepository.brightnessStatus.collectAsState()
     val mode by ClusterRepository.rideMode.collectAsState()
     val status by ClusterRepository.settingsStatus.collectAsState()
     val tripA by RideStore.tripA.collectAsState()
     val tripB by RideStore.tripB.collectAsState()
+    val telemetry by ClusterRepository.telemetry.collectAsState()
+    // Raw cluster-reported values, shown only when the dash actually reports
+    // them (0 = never seen on this bike). Backlight is the raw high-nibble
+    // value, not the 1-5 slider above — its scale is calibrated from the
+    // per-ride METRICS frame-log line.
+    val clusterInfo = buildList {
+        if (telemetry.softwareVersion > 0 || telemetry.vehicleModel > 0 ||
+            telemetry.backlightMode > 0
+        ) {
+            if (telemetry.clusterTheme in 0..3) {
+                add("Theme" to "${telemetry.clusterTheme + 1} of 4")
+            }
+            if (telemetry.softwareVersion > 0) {
+                add("Software" to "${telemetry.softwareVersion}")
+            }
+            if (telemetry.vehicleModel > 0) {
+                add("Model" to "${telemetry.vehicleModel}")
+            }
+            if (telemetry.backlightMode > 0) {
+                add("Dash brightness" to "${telemetry.backlightMode}")
+            }
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         MoreCard(Modifier.fillMaxWidth()) {
             Text("BRIGHTNESS", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
-            Spacer(Modifier.height(10.dp))
-            BrightnessSegments(illumination)
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Rounded.BrightnessHigh,
+                    contentDescription = null,
+                    tint = MoreRed,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "Auto brightness",
+                    fontSize = 14.sp,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f),
+                )
+                MoreSwitch(
+                    checked = brightnessAuto,
+                    onChange = { ClusterRepository.setBrightnessAuto(it) },
+                )
+            }
             Spacer(Modifier.height(8.dp))
-            Text("Level $illumination of 5", Modifier.fillMaxWidth(), fontSize = 12.sp,
-                color = MoreGrey, textAlign = TextAlign.End)
+            BrightnessSegments(illumination, enabled = !brightnessAuto)
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    when {
+                        brightnessStatus.isNotBlank() -> brightnessStatus
+                        brightnessAuto -> "6 AM – 6 PM"
+                        else -> ""
+                    },
+                    fontSize = 11.sp,
+                    color = MoreGrey,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    if (brightnessAuto) "Day 5 · Night 3"
+                    else "Level $illumination of 5",
+                    fontSize = 12.sp,
+                    color = MoreGrey,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                )
+            }
         }
         MoreCard(Modifier.fillMaxWidth()) {
             Text("RIDE MODE", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
@@ -1042,6 +1171,24 @@ private fun DisplaySubScreen() {
                 TripTile("Trip B", Modifier.weight(1f), tripB,
                     onShow = { ClusterRepository.sendTrip(1, false) },
                     onReset = { ClusterRepository.sendTrip(1, true) })
+            }
+        }
+        if (clusterInfo.isNotEmpty()) {
+            MoreCard(Modifier.fillMaxWidth()) {
+                Text("CLUSTER", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+                Spacer(Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    clusterInfo.forEach { (label, value) ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(label, Modifier.weight(1f), fontSize = 13.sp, color = MoreGrey)
+                            Text(value, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                                color = Color.White)
+                        }
+                    }
+                }
             }
         }
     }
@@ -1151,7 +1298,7 @@ private fun NotificationsSubScreen(
             SettingsSwitchRow(Icons.Rounded.EmojiEvents, "Sports", null,
                 sports, othersEnabled) { ClusterRepository.setSportsNotifications(it) }
             SettingsDivider()
-            SettingsSwitchRow(Icons.Rounded.TwoWheeler, "Ride coach comments",
+            SettingsSwitchRow(painterResource(R.drawable.ic_scooter), "Ride coach comments",
                 "Tips on ride cards and the latest fuel fill",
                 coachOn, othersEnabled) { ClusterRepository.setCoachComments(it) }
         }
@@ -1163,14 +1310,17 @@ private fun NotificationsSubScreen(
 private fun SpeedAlertSubScreen() {
     val alert by ClusterRepository.highSpeedAlert.collectAsState()
     val limit by ClusterRepository.highSpeedAlertSpeed.collectAsState()
-    val link by ClusterRepository.telemetry.collectAsState()
+    val auto by ClusterRepository.highSpeedAlertAuto.collectAsState()
+    val road by ClusterRepository.roadSpeedLimitKmh.collectAsState()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         MoreCard(Modifier.fillMaxWidth()) {
+            val effective = if (auto && road > 0) road.coerceIn(20, 80) else limit
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("ALERT AT", fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
+                Text(if (auto) "ALERT AT · AUTO" else "ALERT AT",
+                    fontSize = 11.sp, letterSpacing = 1.sp, color = MoreGrey)
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text("$limit", fontSize = 48.sp, fontWeight = FontWeight.Medium,
+                    Text("$effective", fontSize = 48.sp, fontWeight = FontWeight.Medium,
                         color = Color.White, maxLines = 1, softWrap = false,
                         style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"))
                     Spacer(Modifier.width(4.dp))
@@ -1178,7 +1328,13 @@ private fun SpeedAlertSubScreen() {
                         modifier = Modifier.padding(bottom = 8.dp))
                 }
                 Spacer(Modifier.height(4.dp))
-                Text("Shown on the cluster dash only", fontSize = 12.sp, color = MoreGrey)
+                Text(
+                    when {
+                        !auto -> "Shown on the cluster dash only"
+                        road > 0 -> "Road limit · shown on the dash"
+                        else -> "Auto · waiting for road data, using fallback"
+                    },
+                    fontSize = 12.sp, color = MoreGrey)
             }
             Spacer(Modifier.height(14.dp))
             Slider(
@@ -1206,34 +1362,18 @@ private fun SpeedAlertSubScreen() {
                 Text("60", fontSize = 11.sp, color = MoreGrey)
                 Text("80", fontSize = 11.sp, color = MoreGrey)
             }
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(40, 50, 60, 70, 80).forEach { v ->
-                    SegmentChip("$v", limit == v, Modifier.weight(1f)) {
-                        ClusterRepository.setHighSpeedAlertSpeed(v)
-                    }
-                }
-            }
         }
         MoreCard(Modifier.fillMaxWidth(), padding = 0.dp) {
             Box(Modifier.padding(horizontal = 14.dp)) {
-                SettingsSwitchRow(Icons.Rounded.Speed, "Enable speed alerts", null, alert) {
-                    ClusterRepository.setHighSpeedAlert(it)
+                Column {
+                    SettingsSwitchRow(Icons.Rounded.Map, "Auto from road", null, auto) {
+                        ClusterRepository.setHighSpeedAlertAuto(it)
+                    }
+                    SettingsDivider()
+                    SettingsSwitchRow(Icons.Rounded.Speed, "Enable speed alerts", null, alert) {
+                        ClusterRepository.setHighSpeedAlert(it)
+                    }
                 }
-            }
-        }
-        if (!link.connected) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MoreChipBg)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.Info, null, Modifier.size(16.dp), MoreGrey)
-                Spacer(Modifier.width(8.dp))
-                Text("Applies when the cluster connects", fontSize = 12.sp, color = MoreGrey)
             }
         }
     }
@@ -1701,7 +1841,8 @@ private fun CloudSyncSubScreen(
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(
-                        Modifier.clickable { expanded = !expanded },
+                        Modifier.heightIn(min = 48.dp)
+                            .clickable { expanded = !expanded },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Details", fontSize = 13.sp, color = MoreRed)

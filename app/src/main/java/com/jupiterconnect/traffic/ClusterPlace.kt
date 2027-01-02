@@ -11,9 +11,13 @@ package com.jupiterconnect.traffic
  */
 object ClusterPlace {
     fun label(reversedName: String?, fallbackCity: String?): String {
+        // The digit guard must match buildLocationFrame's: a name it would
+        // blank (coordinates, plot-number strings) must fall back to the
+        // city here, or the weather place row goes out empty.
         reversedName?.trim()
             ?.takeIf { it.isNotBlank() && it.any(Char::isLetter) &&
-                !com.jupiterconnect.protocol.isPlusCodeText(it) }?.let { return it }
+                !com.jupiterconnect.protocol.isPlusCodeText(it) &&
+                !com.jupiterconnect.protocol.isCoordinateLikeText(it) }?.let { return it }
         fallbackCity?.trim()?.takeIf { it.isNotBlank() && it.any(Char::isLetter) }?.let { return it }
         return ""
     }

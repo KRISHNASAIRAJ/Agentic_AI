@@ -163,7 +163,7 @@ object RideCommentaryEngine {
         // Idling waste: engine-on time at zero speed only. ISS time is engine
         // off, so it must not be blamed on the rider (money with a real price).
         val durationMs = (ride.durationMin * 60_000L).coerceAtLeast(1L)
-        val engineOnIdleMs = (ride.idleMs - ride.issMs).coerceAtLeast(0L)
+        val engineOnIdleMs = ride.engineOnIdleMs
         val idleShare = engineOnIdleMs.toDouble() / durationMs
         val idleMin = engineOnIdleMs / 60_000L
         if (idleShare >= 0.25 && idleMin >= 3) {
@@ -391,8 +391,8 @@ object RideCommentaryEngine {
                             it.tripMileageKmpl * it.distanceKm } / calibKm
                         val diffPct = (clusterAvg - mileage) / mileage * 100.0
                         if (abs(diffPct) >= 5.0) {
-                            clusterNote = "Your scooter showed %.1f km/L, fills measure " +
-                                "%.1f km/L — trust the fill number."
+                            clusterNote = ("Your scooter showed %.1f km/L, fills measure " +
+                                "%.1f km/L — trust the fill number.")
                                 .format(clusterAvg, mileage)
                         }
                     }

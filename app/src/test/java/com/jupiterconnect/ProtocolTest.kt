@@ -2,10 +2,12 @@ package com.jupiterconnect
 
 import com.jupiterconnect.nav.NavInstruction
 import com.jupiterconnect.nav.NavParsing
+import com.jupiterconnect.nav.RoundaboutAlternator
 import com.jupiterconnect.profile.ClusterImageTransfer
 import com.jupiterconnect.session.ColdStartTracker
 import com.jupiterconnect.session.FuelFill
 import com.jupiterconnect.session.RideAnalytics
+import com.jupiterconnect.session.RideStore
 import com.jupiterconnect.session.SpeedFusion
 import com.jupiterconnect.session.Ride
 import com.jupiterconnect.session.WarmupPhase
@@ -91,6 +93,10 @@ class ProtocolTest {
         assertEquals("Hyderabad", ClusterPlace.label("17.43159, 78.48670", "Hyderabad"))
         // A geocoder feature name that is a Maps plus code falls back too.
         assertEquals("Hyderabad", ClusterPlace.label("Q8CJP8+X6", "Hyderabad"))
+        // Digit-heavy names (plot/house numbers) must fall back here too:
+        // buildLocationFrame blanks them, so accepting one left the
+        // weather place row empty ("sometimes no location name").
+        assertEquals("Hyderabad", ClusterPlace.label("Plot 1234 Enclave", "Hyderabad"))
         assertEquals("", ClusterPlace.label(null, null))
     }
 
@@ -377,6 +383,36 @@ class ProtocolTest {
         val plain = NavParsing.parse("At the roundabout", "", "", "")
         assertEquals(NavInstruction.ROUNDABOUT, plain.pictogram)
         assertEquals("At the roundabout", plain.maneuver)
+    }
+
+    @Test
+    fun roundabout_exit_line_always_shows_the_exit_number() {
+        val alt = RoundaboutAlternator()
+        val exit = "EXIT 2 - MG Road"
+        // Swaps between the exit line and "AT ROUNDABOUT 2" every 2.5 s, but
+        // BOTH phases carry the exit number so it is never hidden.
+        assertEquals(exit, alt.shownLine(exit, 0L))
+        assertEquals(exit, alt.shownLine(exit, 1_500L))
+        assertEquals("AT ROUNDABOUT 2", alt.shownLine(exit, 2_600L))
+        assertEquals("AT ROUNDABOUT 2", alt.shownLine(exit, 4_000L))
+        assertEquals(exit, alt.shownLine(exit, 5_200L))
+        assertEquals("Turn left onto Ring Rd", alt.shownLine("Turn left onto Ring Rd", 5_500L))
+        assertEquals("EXIT 3", alt.shownLine("EXIT 3", 10_000L))
+        assertEquals("AT ROUNDABOUT 3", alt.shownLine("EXIT 3", 12_600L))
+        assertTrue(RoundaboutAlternator.isExitLine("EXIT 12"))
+        assertTrue(!RoundaboutAlternator.isExitLine("EXIT"))
+        assertTrue(!RoundaboutAlternator.isExitLine("Take exit 2"))
+    }
+
+    @Test
+    fun roundabout_exit_split_across_notification_fields_is_found() {
+        // Maps sometimes puts "Roundabout" in the title and "Take exit 2"
+        // in the text/bigText field.
+        assertEquals(2, NavParsing.roundaboutExit("Roundabout", "Take exit 2", "", ""))
+        val parsed = NavParsing.parse("Roundabout", "Take exit 2 onto Ring Rd", "", "")
+        assertEquals("EXIT 2 - Ring Rd", parsed.maneuver)
+        // Highway exits still do not count as roundabouts.
+        assertEquals(-1, NavParsing.roundaboutExit("Merge", "Take exit 2 towards Airport", "", ""))
     }
 
     @Test
@@ -750,6 +786,13 @@ class ProtocolTest {
         assertEquals(WarmupPhase.WARMING, tracker.update(base.copy(engineTempC = 32)).phase)
 
         now += 70_000L
+        // First frame at/above target only opens the confirm window: one
+        // hot frame (glitch/stale merged reading) must not latch 100%.
+        val confirming = tracker.update(base.copy(engineTempC = 60))
+        assertNotEquals(WarmupPhase.READY, confirming.phase)
+        assertEquals(99, confirming.progress)
+
+        now += 16_000L
         val ready = tracker.update(base.copy(engineTempC = 60))
         assertEquals(WarmupPhase.READY, ready.phase)
         assertEquals(57, ready.targetC) // fixed warm-up target
@@ -821,9 +864,103 @@ class ProtocolTest {
         assertTrue(warming.engineTempC < warming.targetC)
 
         now += 90_000L
+        // At target for the first frame: still confirming, not yet READY.
+        assertNotEquals(WarmupPhase.READY, tracker.update(base.copy(engineTempC = 57)).phase)
+        now += 16_000L
         val ready = tracker.update(base.copy(engineTempC = 57))
         assertEquals(WarmupPhase.READY, ready.phase)
         assertEquals(57, ready.targetC)
+    }
+
+    @Test
+    fun restart_mid_warmup_does_not_show_100_percent_below_target() {
+        // Rider installs an update (service restarts) while warming: the
+        // new tracker seeds lastRunMs only minutes old. It used to keep its
+        // initial READY phase, never start a session, and show 100% with
+        // target 0 at a cold 41°C.
+        var now = 1_000_000L
+        val tracker = ColdStartTracker { now }
+        tracker.setLastRunMs(now - 120_000L)
+        val state = tracker.update(
+            com.jupiterconnect.protocol.Telemetry(
+                rpm = 1200, speedKmh = 0, intakeTempC = 25, engineTempC = 41,
+            ))
+        assertNotEquals(WarmupPhase.READY, state.phase)
+        assertEquals(57, state.targetC)
+        assertEquals(41, state.startTemp)
+        assertEquals(0, state.progress)
+        assertTrue(state.engineTempC < state.targetC)
+    }
+
+    @Test
+    fun stale_hot_first_frame_does_not_latch_ready_on_a_cold_engine() {
+        // Just after connect, merged telemetry still carries yesterday's hot
+        // engineTemp until the first real ENGINE frame lands. That used to
+        // latch a session READY (and complete today); when the true cold
+        // reading arrived the card stayed at 100% below target.
+        var now = 1_000_000L
+        val tracker = ColdStartTracker { now }
+        val base = com.jupiterconnect.protocol.Telemetry(
+            rpm = 1200, speedKmh = 0, intakeTempC = 24, engineTempC = 75,
+        )
+        assertEquals(WarmupPhase.READY, tracker.update(base).phase) // stale hot
+
+        now += 2_000L
+        val live = tracker.update(base.copy(engineTempC = 27))
+        assertNotEquals(WarmupPhase.READY, live.phase)
+        assertEquals(27, live.startTemp) // re-anchored at the true cold temp
+        assertEquals(0, live.progress)
+        assertTrue(live.completedDay.isBlank())
+
+        now += 60_000L
+        val warming = tracker.update(base.copy(engineTempC = 42))
+        assertNotEquals(WarmupPhase.READY, warming.phase)
+        assertEquals(50, warming.progress) // (42-27)*100/(57-27)
+    }
+
+    @Test
+    fun cooled_after_ready_drops_below_100_and_recovers_at_target() {
+        var now = 1_000_000L
+        val tracker = ColdStartTracker { now }
+        val base = com.jupiterconnect.protocol.Telemetry(
+            rpm = 1200, speedKmh = 0, intakeTempC = 22, engineTempC = 26,
+        )
+        tracker.update(base)
+        now += 120_000L
+        tracker.update(base.copy(engineTempC = 57)) // opens confirm window
+        now += 16_000L
+        assertEquals(WarmupPhase.READY, tracker.update(base.copy(engineTempC = 57)).phase)
+
+        // Same session, temperature falls back below target: READY must
+        // un-latch and progress must reflect the original 26->57 anchor.
+        now += 30_000L
+        val cooled = tracker.update(base.copy(engineTempC = 50))
+        assertNotEquals(WarmupPhase.READY, cooled.phase)
+        assertEquals(77, cooled.progress) // (50-26)*100/(57-26)
+
+        now += 60_000L
+        tracker.update(base.copy(engineTempC = 57))
+        now += 16_000L
+        assertEquals(WarmupPhase.READY, tracker.update(base.copy(engineTempC = 57)).phase)
+    }
+
+    @Test
+    fun single_spiked_hot_frame_does_not_latch_ready() {
+        var now = 1_000_000L
+        val tracker = ColdStartTracker { now }
+        val base = com.jupiterconnect.protocol.Telemetry(
+            rpm = 1200, speedKmh = 0, intakeTempC = 22, engineTempC = 26,
+        )
+        tracker.update(base)
+        now += 60_000L
+        tracker.update(base.copy(engineTempC = 40))
+        now += 1_000L
+        val spike = tracker.update(base.copy(engineTempC = 85))
+        assertNotEquals(WarmupPhase.READY, spike.phase)
+        now += 1_000L
+        val after = tracker.update(base.copy(engineTempC = 41))
+        assertNotEquals(WarmupPhase.READY, after.phase)
+        assertTrue(after.progress < 100)
     }
 
     @Test
@@ -835,6 +972,8 @@ class ProtocolTest {
         )
         first.update(base)
         now += 120_000L
+        first.update(base.copy(engineTempC = 57)) // opens confirm window
+        now += 16_000L
         val done = first.update(base.copy(engineTempC = 57))
         assertEquals(WarmupPhase.READY, done.phase)
         assertTrue(done.completedDay.isNotBlank())
@@ -871,6 +1010,8 @@ class ProtocolTest {
         )
         first.update(base)
         now += 120_000L
+        first.update(base.copy(engineTempC = 57)) // opens confirm window
+        now += 16_000L
         val doneDay = first.update(base.copy(engineTempC = 57)).completedDay
         assertTrue(doneDay.isNotBlank())
 
@@ -896,7 +1037,7 @@ class ProtocolTest {
     }
 
     @Test
-    fun personal_eta_uses_median_and_needs_enough_rides() {
+    fun personal_eta_uses_median_from_first_valid_ride() {
         fun ride(minutes: Long) = Ride(
             startedAt = 1_000L, endedAt = 1_000L + minutes * 60_000L,
             distanceKm = 5.0, avgSpeedKmh = 20.0, topSpeedKmh = 50,
@@ -905,7 +1046,8 @@ class ProtocolTest {
         val rides = listOf(12L, 12L, 12L, 12L, 12L, 40L).map { ride(it) }
         assertEquals(1.2, RideAnalytics.etaFactor(rides), 0.001)
         assertEquals(12, RideAnalytics.adjustedEta(10, 1.2))
-        assertEquals(1.0, RideAnalytics.etaFactor(rides.take(3)), 0.001)
+        assertEquals(1.2, RideAnalytics.etaFactor(rides.take(3)), 0.001)
+        assertEquals(1.0, RideAnalytics.etaFactor(emptyList()), 0.001)
     }
 
     @Test
@@ -962,6 +1104,8 @@ class ProtocolTest {
 
     @Test
     fun personal_eta_uses_navigation_sessions_and_stays_bounded() {
+        // The first valid route starts personalisation immediately.
+        assertEquals(1.2, RideAnalytics.personalEtaFactor(listOf(25 to 30), emptyList()), 0.001)
         // Five real routes where Maps is consistently 20% optimistic.
         val sessions = List(5) { 25 to 30 }
         assertEquals(1.2, RideAnalytics.personalEtaFactor(sessions, emptyList()), 0.001)
@@ -978,6 +1122,83 @@ class ProtocolTest {
                 durationMin = 30, mapsEtaMinutes = 30)
         }
         assertEquals(1.0, RideAnalytics.personalEtaFactor(emptyList(), rides), 0.001)
+    }
+
+    @Test
+    fun eta_calibration_count_matches_the_factor_source() {
+        fun ride(eta: Int, minutes: Long) = Ride(
+            startedAt = 0L, endedAt = minutes * 60_000L, distanceKm = 5.0,
+            avgSpeedKmh = 20.0, topSpeedKmh = 50, durationMin = minutes,
+            mapsEtaMinutes = eta,
+        )
+        // No sessions yet: the card must count the cloud-backed ride samples,
+        // not sit at "0 of 5" while rides are already calibrating.
+        val rides = listOf(ride(10, 12), ride(20, 25), ride(-1, 30), ride(15, 0))
+        assertEquals(2, RideAnalytics.etaCalibrationCount(emptyList(), rides))
+        // Once sessions reach the minimum they are the count (and the source).
+        val sessions = List(6) { 25 to 30 }
+        assertEquals(6, RideAnalytics.etaCalibrationCount(sessions, rides))
+    }
+
+    @Test
+    fun nav_session_sample_rejects_previews_and_stale_sessions() {
+        val start = 1_000_000L
+        assertEquals(25 to 30, RideAnalytics.navSessionSample(25, start, start + 30 * 60_000L))
+        // Route preview cancelled after a minute: not a sample.
+        assertEquals(null, RideAnalytics.navSessionSample(25, start, start + 60_000L))
+        // Session persisted across days (stale mirror): not a sample.
+        assertEquals(null, RideAnalytics.navSessionSample(25, start, start + 26 * 3_600_000L))
+        assertEquals(null, RideAnalytics.navSessionSample(0, start, start + 30 * 60_000L))
+        assertEquals(null, RideAnalytics.navSessionSample(25, 0L, start + 30 * 60_000L))
+    }
+
+    @Test
+    fun effective_range_counts_down_from_last_shown_when_cluster_blanks() {
+        // Cluster live value always wins.
+        assertEquals(91, RideAnalytics.effectiveRangeKm(91, 84, 1000.0, 1005.0))
+        // Cluster `--` (0): last shown 84 minus 7 km ridden = 77.
+        assertEquals(77, RideAnalytics.effectiveRangeKm(0, 84, 1000.0, 1007.0))
+        // No kilometres ridden yet: the base itself.
+        assertEquals(84, RideAnalytics.effectiveRangeKm(0, 84, 1000.0, 1000.0))
+        // Overshot the base: clamps at 0, never negative.
+        assertEquals(0, RideAnalytics.effectiveRangeKm(0, 12, 1000.0, 1030.0))
+        // No base anchored yet: nothing to show.
+        assertEquals(0, RideAnalytics.effectiveRangeKm(0, 0, 1000.0, 1007.0))
+        // Odometer behind the anchor (adopted/reset oddities): keep the base.
+        assertEquals(84, RideAnalytics.effectiveRangeKm(0, 84, 1000.0, 990.0))
+    }
+
+    @Test
+    fun full_tank_range_uses_recent_fill_averages() {
+        fun fill(no: Int, date: String, km: Double, litres: Double) = FuelFill(
+            no, date, 0.0, km, litres, 10_000L,
+            if (litres > 0) km / litres else 0.0, "")
+        val fills = listOf(
+            fill(1, "2026-09-01", 240.0, 5.0),   // 48 km/L, outside last 5 usable? included below
+            fill(2, "2026-10-01", 250.0, 5.0),   // 50
+            fill(3, "2026-11-01", 0.0, 0.0),     // unusable, skipped
+            fill(4, "2026-11-15", 270.0, 5.0),   // 54
+            fill(5, "2026-12-01", 260.0, 5.0),   // 52
+        )
+        // Weighted over the usable fills: (240+250+270+260) / 20 L = 51 km/L.
+        assertEquals(51.0, RideAnalytics.recentFillAvgKmpl(fills), 0.001)
+        // Full 5.1 L tank at that average.
+        assertEquals(260, RideAnalytics.fullTankRangeKm(51.0))
+        assertEquals(0, RideAnalytics.fullTankRangeKm(0.0))
+        assertEquals(0.0, RideAnalytics.recentFillAvgKmpl(emptyList()), 0.001)
+    }
+
+    @Test
+    fun nav_eta_samples_string_round_trips_for_cloud_backup() {
+        val samples = listOf(25 to 30, 10 to 12, 40 to 38)
+        assertEquals(
+            samples,
+            RideStore.parseNavEtaSamples(RideStore.serializeNavEtaSamples(samples)))
+        assertTrue(RideStore.parseNavEtaSamples("").isEmpty())
+        // Junk segments (old corrupt writes) are dropped, valid ones survive.
+        assertEquals(
+            listOf(25 to 30),
+            RideStore.parseNavEtaSamples("junk,25:30,0:5,7:0,9"))
     }
 
     @Test

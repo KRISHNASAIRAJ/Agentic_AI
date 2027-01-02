@@ -62,10 +62,10 @@ turning the scanner off — but ADB is preferred since nothing is disabled.
 
 This always means the APK being tapped is not the same app that is installed:
 
-- **GitHub Actions artifact (`app-debug.zip`)** — CI has no project keystore, so
-  `assembleDebug` uses Android's *default debug key*. Its signature differs from
-  the installed app (`cf9d3353…`), so Android refuses the update. Never install
-  the CI zip; use the locally signed `JupiterConnect.apk` instead.
+- **GitHub Actions artifact (`app-release.zip`)** — CI has no project keystore, so
+  `assembleRelease` falls back to Android's *default debug key*. Its signature
+  differs from the installed app (`cf9d3353…`), so Android refuses the update.
+  Never install the CI zip; use the locally signed `JupiterConnect.apk` instead.
 - **APK opened from inside the ZIP preview** — extract it to a real file first,
   then tap the `.apk` from the Files app.
 - **Uninstall/reinstall to get around either of the above** — that wipes local

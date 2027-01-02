@@ -4,6 +4,55 @@ Working plan for the Android BLE companion to the 2026 TVS Jupiter 125
 SmartXonnect cluster. This file is the source of truth for what is shipped and
 what is deferred.
 
+## Current major-update WIP — read first
+
+**Detailed compaction handoff and task plan:
+[`docs/MAJOR_UPDATE_PLAN_2026-12-31.md`](docs/MAJOR_UPDATE_PLAN_2026-12-31.md).**
+
+Branch `stable-b71e4ad-single-green` has commit `87c8f22` pushed and green at
+256 tests, plus **uncommitted** work for:
+
+- Google Timeline import (`semanticSegments` / legacy Takeout), cutoff 23 May
+  2026 IST, all movement types;
+- Find-screen Parked/Covered map toggle, Normal/Intensity red-road rendering,
+  finger-only OSMDroid gestures;
+- live Jupiter GPS trace recording into SQLite;
+- `jc_travel_tracks` / `jc_timeline_imports` cloud sync and gzipped raw Timeline
+  backup in private Supabase Storage (`0005_jc_travel.sql`);
+- initial travel map overlays and Compose map card.
+
+That WIP has now been wired into `FindScreen`, `MainActivity`, and
+`ClusterService`; the known compile failures are fixed. The implementation also
+includes the cloud-completeness, navigation, card-ownership, signal, Google-only
+traffic, speed-limit and ride-place work below. Migrations `0004`, `0005`, and
+`0006` were applied to project `rkmouoglorsnijmemmcd` and verified. The final
+local gate (`testDebugUnitTest`, `lintDebug`, `assembleRelease`) is green;
+on-device ride/map verification remains pending.
+
+The rider-reported cluster fixes were implemented in this order:
+
+1. **Cloud completeness first:** upload/restore every ride metric (many `Ride`
+   fields are local-only today), all settings toggles, parking note/reminder/photo,
+   signal movement fields, travel data and raw Timeline; add migration `0006`.
+2. **Navigation reliability:** exact sub-50 m countdown/dead reckoning, immediate
+   U-turn/next-maneuver reset, non-empty page swapping for long text, no repeated
+   blank-frame flicker, bridge watchdog/restore after BLE/notification reposts.
+3. **Card ownership:** overspeed alert must not leave the map ETA/distance bar or
+   old text visible; incoming calls use the bottom caller card without writing the
+   nav text row; cricket gets the correct match label and never overlaps nav.
+4. **Movement-aware signals:** free-left uses the straight phase/no left countdown;
+   right/left turns use movement-specific models; passed junctions stay hidden and
+   do not reappear around 500 m.
+5. **Google-only traffic:** parse traffic delay/length/incident data from Google
+   Maps notifications/extras (and optionally a read-only accessibility reader);
+   do not add third-party traffic providers. Improve OSM static speed-limit
+   matching so 40 km/h roads alert at 40.
+6. **Ride from/to:** capture and reverse-geocode start/end coordinates, store them
+   on `Ride`, and sync them in the ride cloud row.
+
+Final gate remains `:app:testDebugUnitTest :app:lintDebug :app:assembleRelease`,
+then commit/push and open the PR (GitHub API auth was returning 401).
+
 ## Shipped
 
 - BLE scan/connect to the cluster, foreground service with a 2-second keepalive.

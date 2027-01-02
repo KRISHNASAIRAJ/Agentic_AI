@@ -40,6 +40,10 @@ class VoiceAssistantBridge(private val context: Context) {
     private var primed = false
     // Official receivers latch voice for 5 s after one invocation.
     private var lastVoiceLaunchMs = 0L
+    // One frame with action 4 is not enough: a single glitched byte used to
+    // open the mic (and then read out whatever it misheard). The level is
+    // held across frames, so require one confirmation frame.
+    private var voiceHold = 0
 
     /**
      * The cluster reports handlebar switch actions in 0x10 byte 12:
@@ -56,15 +60,20 @@ class VoiceAssistantBridge(private val context: Context) {
         // The handlebar voice button (action 4) is the only trigger, exactly
         // as in TVS Connect (with its 5 s re-invocation latch).
         val now = System.currentTimeMillis()
-        if (action == VOICE_ACTION && lastAction != VOICE_ACTION &&
-            now - lastVoiceLaunchMs > 5_000L
-        ) {
-            lastVoiceLaunchMs = now
-            launches++
-            val note = "VOICE button #$launches (0x10 byte12=$action)"
-            FrameLog.note(note)
-            ClusterRepository.voiceDebug.value = note
-            launch()
+        if (action == VOICE_ACTION && lastAction != VOICE_ACTION) {
+            voiceHold = 1
+        } else if (action == VOICE_ACTION && voiceHold > 0) {
+            voiceHold = 0
+            if (now - lastVoiceLaunchMs > 5_000L) {
+                lastVoiceLaunchMs = now
+                launches++
+                val note = "VOICE button #$launches (0x10 byte12=$action)"
+                FrameLog.note(note)
+                ClusterRepository.voiceDebug.value = note
+                launch()
+            }
+        } else if (action != VOICE_ACTION) {
+            voiceHold = 0
         }
         if (action >= 0 && action != lastAction && action != VOICE_ACTION) {
             ClusterRepository.voiceDebug.value = "Switch action $action (voice=4)"

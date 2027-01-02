@@ -58,6 +58,7 @@ import com.jupiterconnect.protocol.OutboundId
 import com.jupiterconnect.protocol.ScannedDevice
 import com.jupiterconnect.protocol.Telemetry
 import com.jupiterconnect.session.CloudGarageStore
+import com.jupiterconnect.session.ColdStartStore
 import com.jupiterconnect.session.EcoSaverStore
 import com.jupiterconnect.session.ColdStartTracker
 import com.jupiterconnect.session.DeviceMemory
@@ -73,11 +74,17 @@ import com.jupiterconnect.session.serviceReminderMilestones
 import com.jupiterconnect.session.monthlyDistanceKm
 import com.jupiterconnect.session.WarmupPhase
 import com.jupiterconnect.session.WarmupState
+import com.jupiterconnect.session.SignalCardPlan
 import com.jupiterconnect.session.SignalFix
+import com.jupiterconnect.session.SignalJunctionSelector
 import com.jupiterconnect.session.SignalRepository
+import com.jupiterconnect.session.SignalSnapshot
 import com.jupiterconnect.session.StopTracker
 import com.jupiterconnect.session.Side
-import com.jupiterconnect.session.Phase
+import com.jupiterconnect.session.predictForSide
+import com.jupiterconnect.session.distanceM
+import com.jupiterconnect.session.Junction
+import com.jupiterconnect.session.Movement
 import com.jupiterconnect.sync.SupabaseClient
 import com.jupiterconnect.sync.shouldReportOdo
 import com.jupiterconnect.widget.WidgetUpdater
@@ -85,6 +92,7 @@ import com.jupiterconnect.nav.NavInstruction
 import com.jupiterconnect.profile.ClusterImageTransfer
 import com.jupiterconnect.protocol.buildKeepalive
 import com.jupiterconnect.protocol.buildLocationFrame
+import com.jupiterconnect.protocol.isCoordinateLikeText
 import com.jupiterconnect.protocol.isPlusCodeText
 import com.jupiterconnect.protocol.buildNavControl
 import com.jupiterconnect.protocol.buildScreenSwitch
@@ -98,6 +106,7 @@ import com.jupiterconnect.protocol.decodeFrame
 import com.jupiterconnect.session.RideStore
 import com.jupiterconnect.traffic.Cities
 import com.jupiterconnect.traffic.LocationEvidence
+import com.jupiterconnect.traffic.RoadSpeedLimit
 import com.jupiterconnect.traffic.WeatherLocationPicker
 import com.jupiterconnect.traffic.ClusterPlace
 import com.jupiterconnect.traffic.TrafficClient
@@ -127,6 +136,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -146,11 +156,14 @@ object ClusterRepository {
     private const val KEY_SPORTS_NOTIFICATIONS = "cluster_sports"
     private const val KEY_ILLUMINATION = "cluster_illumination"
     private const val KEY_BRIGHTNESS = "voice_brightness"
+    private const val KEY_BRIGHTNESS_AUTO = "brightness_auto"
+    private const val KEY_BRIGHTNESS_DIRTY = "brightness_dirty"
     private const val KEY_TSL = "cluster_tsl"
     private const val KEY_REGEN = "cluster_regen"
     private const val KEY_RIDE_MODE = "cluster_ride_mode"
     private const val KEY_SPEED_ALERT = "high_speed_alert"
     private const val KEY_SPEED_ALERT_LIMIT = "high_speed_alert_limit"
+    private const val KEY_SPEED_ALERT_AUTO = "high_speed_alert_auto"
     /** Last local change time (ms) for overspeed settings - cloud LWW guard. */
     private const val KEY_SPEED_ALERT_AT = "high_speed_alert_at"
     private const val KEY_DRIVING_MODE = "driving_mode"
@@ -165,43 +178,47 @@ object ClusterRepository {
         appContext = context.applicationContext
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         EcoSaverStore.init(context)
-        // Load the persisted toggle here too, so the first composition and the
-        // resume path agree with the service before it is created.
-        drivingMode.value = prefs?.getBoolean(KEY_DRIVING_MODE, false) ?: false
-        // Cloud sync is ON by default; once signed in everything syncs
-        // automatically and whenever the app is opened.
-        autoSyncEnabled.value = prefs?.getBoolean(KEY_AUTO_SYNC, true) ?: true
-        trafficEnabled.value = prefs?.getBoolean(KEY_TRAFFIC_ENABLED, true) ?: true
-        clusterDnd.value = prefs?.getBoolean(KEY_CLUSTER_DND, false) ?: false
-        whatsappNotifications.value = prefs?.getBoolean(KEY_WHATSAPP_NOTIFICATIONS, true) ?: true
-        instagramNotifications.value = prefs?.getBoolean(KEY_INSTAGRAM_NOTIFICATIONS, true) ?: true
-        weatherNotifications.value = prefs?.getBoolean(KEY_WEATHER_NOTIFICATIONS, true) ?: true
-        sportsNotifications.value = prefs?.getBoolean(KEY_SPORTS_NOTIFICATIONS, true) ?: true
-        coachComments.value = prefs?.getBoolean(KEY_COACH_COMMENTS, true) ?: true
+        reloadSettings()
         FeatureVerification.init(context)
-        riderName.value = prefs?.getString(KEY_RIDER_NAME, "Rider") ?: "Rider"
-        riderNameEnabled.value = prefs?.getBoolean(KEY_RIDER_NAME_ON, true) ?: true
-        weatherCity.value = prefs?.getString(KEY_WEATHER_CITY, Cities.HYDERABAD.name)
+        ClusterImageTransfer.restore(context)
+        riderPhotoReady.value = ClusterImageTransfer.hasImage
+    }
+
+    /** Re-reads settings after a cloud prefs-bundle restore. */
+    fun reloadSettings() {
+        val p = prefs ?: return
+        drivingMode.value = p.getBoolean(KEY_DRIVING_MODE, false)
+        autoSyncEnabled.value = p.getBoolean(KEY_AUTO_SYNC, true)
+        trafficEnabled.value = p.getBoolean(KEY_TRAFFIC_ENABLED, true)
+        clusterDnd.value = p.getBoolean(KEY_CLUSTER_DND, false)
+        whatsappNotifications.value = p.getBoolean(KEY_WHATSAPP_NOTIFICATIONS, true)
+        instagramNotifications.value = p.getBoolean(KEY_INSTAGRAM_NOTIFICATIONS, true)
+        weatherNotifications.value = p.getBoolean(KEY_WEATHER_NOTIFICATIONS, true)
+        sportsNotifications.value = p.getBoolean(KEY_SPORTS_NOTIFICATIONS, true)
+        coachComments.value = p.getBoolean(KEY_COACH_COMMENTS, true)
+        riderName.value = p.getString(KEY_RIDER_NAME, "Rider") ?: "Rider"
+        riderNameEnabled.value = p.getBoolean(KEY_RIDER_NAME_ON, true)
+        weatherCity.value = p.getString(KEY_WEATHER_CITY, Cities.HYDERABAD.name)
             ?: Cities.HYDERABAD.name
+        val savedIllumination = p.getInt(KEY_ILLUMINATION, 0).takeIf { it in 1..5 }
+        val savedVoiceBrightness = p.getInt(KEY_BRIGHTNESS, 0).takeIf { it in 1..5 }
+        val savedBrightness = savedIllumination ?: savedVoiceBrightness ?: 3
         val applied = AppliedSettings(
-            illumination = prefs?.getInt(KEY_ILLUMINATION, 2) ?: 2,
-            tsl = prefs?.getInt(KEY_TSL, 0) ?: 0,
-            regen = prefs?.getInt(KEY_REGEN, 0) ?: 0,
-            rideMode = prefs?.getInt(KEY_RIDE_MODE, 0) ?: 0,
+            illumination = savedBrightness,
+            tsl = p.getInt(KEY_TSL, 0),
+            regen = p.getInt(KEY_REGEN, 0),
+            rideMode = p.getInt(KEY_RIDE_MODE, 0),
         )
         appliedSettings.value = applied
-        // The draft starts equal to what was last applied: no phantom "unsaved"
-        // state, and never a chip selection that silently changes the cluster.
         illumination.value = applied.illumination
+        brightness.value = applied.illumination
+        brightnessAuto.value = p.getBoolean(KEY_BRIGHTNESS_AUTO, false)
         tslSetting.value = applied.tsl
         regenSetting.value = applied.regen
         rideMode.value = applied.rideMode
-        highSpeedAlert.value = prefs?.getBoolean(KEY_SPEED_ALERT, false) ?: false
-        highSpeedAlertSpeed.value = (prefs?.getInt(KEY_SPEED_ALERT_LIMIT, 60) ?: 60).coerceIn(40, 80)
-        brightness.value = (prefs?.getInt(KEY_BRIGHTNESS, 3) ?: 3).coerceIn(2, 5)
-        drivingMode.value = prefs?.getBoolean(KEY_DRIVING_MODE, false) ?: false
-        ClusterImageTransfer.restore(context)
-        riderPhotoReady.value = ClusterImageTransfer.hasImage
+        highSpeedAlert.value = p.getBoolean(KEY_SPEED_ALERT, false)
+        highSpeedAlertSpeed.value = p.getInt(KEY_SPEED_ALERT_LIMIT, 60).coerceIn(40, 80)
+        highSpeedAlertAuto.value = p.getBoolean(KEY_SPEED_ALERT_AUTO, true)
     }
 
     val riderName = MutableStateFlow("Rider")
@@ -224,6 +241,9 @@ object ClusterRepository {
 
     /** Manual Sync button + sync-on-open: run one pass now. */
     fun requestSyncNow() = service?.requestSyncNow()
+
+    /** New signal sample(s) found: back them up to the cloud promptly. */
+    fun requestSignalBackup() = service?.scheduleSignalBackup()
     /**
      * One weather reading for the whole app. The dash's ambient byte and the
      * weather screen text both read this object, so they can never disagree.
@@ -238,6 +258,7 @@ object ClusterRepository {
         if (ready) riderPhotoVersion.value += 1
         // A newly prepared photo is announced immediately; no manual button.
         sendRiderGreeting()
+        if (ready) service?.backupRiderPhoto()
     }
 
     fun setRiderName(value: String) {
@@ -270,26 +291,30 @@ object ClusterRepository {
     val warmup = MutableStateFlow(WarmupState())
     // Rider preferences driven by voice commands.
     val brightness = MutableStateFlow(3)
+    /** Day/night schedule owns brightness while true; the slider stays manual otherwise. */
+    val brightnessAuto = MutableStateFlow(false)
     val autoSms = MutableStateFlow(false)
     val dnd = MutableStateFlow(false)
     val highSpeedAlert = MutableStateFlow(false)
     val highSpeedAlertSpeed = MutableStateFlow(60)
+    /** Follow the road's OSM maxspeed instead of the fixed slider limit. */
+    val highSpeedAlertAuto = MutableStateFlow(true)
+    /** Limit of the road under the rider, 0 while unknown (kept in memory). */
+    val roadSpeedLimitKmh = MutableStateFlow(0)
 
     /**
-     * Persist the speed-alert switch and write the threshold to the cluster's
-     * keepalive so the dash keeps the alert even with the phone disconnected.
-     * Turning it off writes 0 (no alert stored) and clears the phone flag.
+     * Persist the speed-alert switch. Detection and the short alert burst are
+     * owned by the app so the timing is exact and never fights navigation.
      */
     fun setHighSpeedAlert(enabled: Boolean) {
         highSpeedAlert.value = enabled
         prefs?.edit()?.putBoolean(KEY_SPEED_ALERT, enabled)
             ?.putLong(KEY_SPEED_ALERT_AT, System.currentTimeMillis())?.apply()
         if (!enabled) service?.clearSpeedAlert()
-        service?.refreshClusterSettings()
         service?.scheduleAppStateBackup()
     }
 
-    /** Persist the threshold (40-80 km/h) and update the cluster's saved limit. */
+    /** Persist the threshold (40-80 km/h) used by the app-side alert. */
     fun setHighSpeedAlertSpeed(limit: Int) {
         // The Jupiter 125 will not sustain more than 80 km/h, so higher limits
         // are meaningless. The slider moves one km/h at a time.
@@ -305,6 +330,16 @@ object ClusterRepository {
 
     /** Fire one alert now, for the "Test" button in Settings. */
     fun testSpeedAlert() = service?.testSpeedAlert()
+
+    /** Follow the road's own limit, or fall back to the slider limit. */
+    fun setHighSpeedAlertAuto(enabled: Boolean) {
+        highSpeedAlertAuto.value = enabled
+        prefs?.edit()?.putBoolean(KEY_SPEED_ALERT_AUTO, enabled)
+            ?.putLong(KEY_SPEED_ALERT_AT, System.currentTimeMillis())?.apply()
+        service?.refreshClusterSettings()
+        service?.rearmSpeedAlert()
+        service?.scheduleAppStateBackup()
+    }
 
     /** When overspeed settings were last changed on THIS device (0 = never). */
     fun speedAlertLocalAt(): Long = prefs?.getLong(KEY_SPEED_ALERT_AT, 0L) ?: 0L
@@ -381,6 +416,8 @@ object ClusterRepository {
     val appliedSettings = MutableStateFlow(AppliedSettings())
     val selectedTrip = MutableStateFlow(0)
     val settingsStatus = MutableStateFlow("Nothing applied yet")
+    /** Brightness-only delivery state, kept separate from ride-mode status. */
+    val brightnessStatus = MutableStateFlow("")
     /** Feedback for the Find-tab Refresh location button. */
     val parkedStatus = MutableStateFlow("")
     val handshakeStatus = MutableStateFlow("Setup data not sent yet")
@@ -423,6 +460,8 @@ object ClusterRepository {
         appliedSettings.value = draft
         prefs?.edit()
             ?.putInt(KEY_ILLUMINATION, draft.illumination)
+            ?.putInt(KEY_BRIGHTNESS, draft.illumination)
+            ?.putBoolean(KEY_BRIGHTNESS_DIRTY, false)
             ?.putInt(KEY_TSL, draft.tsl)
             ?.putInt(KEY_REGEN, draft.regen)
             ?.putInt(KEY_RIDE_MODE, draft.rideMode)
@@ -445,29 +484,92 @@ object ClusterRepository {
         val next = AppliedSettings(
             illuminationLevel.coerceIn(1, 5), tslCode,
             regenLevel.coerceIn(0, 3), rideModeCode)
-        if (next == appliedSettings.value) return false
+        val changed = next != appliedSettings.value
         illumination.value = next.illumination
+        brightness.value = next.illumination
         tslSetting.value = next.tsl
         regenSetting.value = next.regen
         rideMode.value = next.rideMode
         appliedSettings.value = next
         prefs?.edit()
             ?.putInt(KEY_ILLUMINATION, next.illumination)
+            ?.putInt(KEY_BRIGHTNESS, next.illumination)
             ?.putInt(KEY_TSL, next.tsl)
             ?.putInt(KEY_REGEN, next.regen)
             ?.putInt(KEY_RIDE_MODE, next.rideMode)
             ?.apply()
-        return true
+        return changed
     }
 
-    fun setBrightness(level: Int) {
-        val next = level.coerceIn(2, 5)
-        brightness.value = next
-        // Persist + back up: voice brightness used to live only in memory,
-        // so every restart/update silently reset it to the default 3.
-        prefs?.edit()?.putInt(KEY_BRIGHTNESS, next)?.apply()
-        service?.sendBrightness(next)
+    /** Manual slider/voice change. Automation is turned off because the rider took control. */
+    fun setBrightnessLevel(level: Int, disableAutomation: Boolean = true) {
+        val next = level.coerceIn(1, 5)
+        if (disableAutomation && brightnessAuto.value) {
+            brightnessAuto.value = false
+            prefs?.edit()?.putBoolean(KEY_BRIGHTNESS_AUTO, false)?.apply()
+        }
+        persistBrightness(next, dirty = true)
+        brightnessStatus.value = "Sending"
+        service?.applyBrightnessLevel(next, automated = false)
         service?.scheduleAppStateBackup()
+    }
+
+    fun adjustBrightness(delta: Int) {
+        setBrightnessLevel(illumination.value + delta)
+    }
+
+    fun setBrightnessAuto(enabled: Boolean) {
+        if (brightnessAuto.value == enabled && !enabled) return
+        brightnessAuto.value = enabled
+        prefs?.edit()?.putBoolean(KEY_BRIGHTNESS_AUTO, enabled)?.apply()
+        if (enabled) {
+            val target = com.jupiterconnect.session.BrightnessSchedule.levelAt()
+            persistBrightness(target, dirty = true)
+            brightnessStatus.value = "Auto · sending"
+            service?.applyBrightnessLevel(target, automated = true)
+        } else {
+            brightnessStatus.value = "Manual"
+        }
+        service?.scheduleAppStateBackup()
+    }
+
+    /** Cloud restore updates the switch without immediately writing to the cluster. */
+    fun restoreBrightnessAuto(enabled: Boolean) {
+        brightnessAuto.value = enabled
+        prefs?.edit()?.putBoolean(KEY_BRIGHTNESS_AUTO, enabled)?.apply()
+    }
+
+    fun isBrightnessDirty(): Boolean =
+        prefs?.getBoolean(KEY_BRIGHTNESS_DIRTY, false) ?: false
+
+    fun setBrightnessDirty(dirty: Boolean) {
+        prefs?.edit()?.putBoolean(KEY_BRIGHTNESS_DIRTY, dirty)?.apply()
+    }
+
+    /** Called by the service's lightweight schedule loop and after reconnect. */
+    fun syncAutomationBrightness(force: Boolean = false) {
+        if (!brightnessAuto.value) return
+        val target = com.jupiterconnect.session.BrightnessSchedule.levelAt()
+        val targetChanged = illumination.value != target || brightness.value != target
+        val dirty = isBrightnessDirty()
+        if (!force && !targetChanged && !dirty) return
+        if (targetChanged) {
+            persistBrightness(target, dirty = true)
+            service?.scheduleAppStateBackup()
+        }
+        // Dirty retries are BLE-only; do not trigger a cloud upload every 15 s.
+        service?.applyBrightnessLevel(target, automated = true)
+    }
+
+    private fun persistBrightness(level: Int, dirty: Boolean) {
+        val next = level.coerceIn(1, 5)
+        illumination.value = next
+        brightness.value = next
+        prefs?.edit()
+            ?.putInt(KEY_ILLUMINATION, next)
+            ?.putInt(KEY_BRIGHTNESS, next)
+            ?.putBoolean(KEY_BRIGHTNESS_DIRTY, dirty)
+            ?.apply()
     }
     // Recent live speeds for the speedometer graph (oldest first).
     val speedHistory = MutableStateFlow<List<Int>>(emptyList())
@@ -522,6 +624,8 @@ object ClusterRepository {
     fun disconnect() = service?.disconnectNow()
     /** Manually re-capture the parking spot (Find tab). */
     fun refreshParkedLocation() = service?.refreshParkedLocation()
+    /** Push a user-initiated parking/settings change to the cloud immediately. */
+    fun requestAppStateBackup() = service?.scheduleAppStateBackup()
     /** Caller/message mirroring is independent of turn-by-turn mirroring. */
     val phoneMirroring = MutableStateFlow(true)
     /**
@@ -681,19 +785,22 @@ class ClusterService : Service() {
     // so create the bridge in onCreate once the Service has a real Context.
     private lateinit var voiceBridge: VoiceAssistantBridge
     private val coldStartTracker = ColdStartTracker(
-        completedDayProvider = { RideStore.warmupCompletedDay })
+        completedDayProvider = { RideStore.warmupCompletedDay },
+        onColdStart = { startTemp, ambient, target, atMs ->
+            ColdStartStore.recordStart(startTemp, ambient, target, atMs)
+        },
+    )
     /** Set at 100% warm-up; cleared only after the dash actually shows it. */
     @Volatile private var warmupReadyPending = false
     private val writeLock = Mutex()
     /** Serialises ride uploads from the sync loop and from a ride ending. */
     private val rideUploadLock = Mutex()
     private val main = Handler(Looper.getMainLooper())
-    // Last APPLIED settings are re-sent once when the ignition comes on. A
-    // chip tap never writes to the cluster; only the Apply button does. Reset
-    // on every ignition-off edge.
+    // Last ignition state seen on a real 0x10 frame; other frame types reuse
+    // the merged snapshot.
     @Volatile private var lastIgnitionOn = false
-    @Volatile private var settingsAppliedThisIgnition = false
     private var lastEcoFrameAtMs = 0L
+    private var lastLoggedEconomy = -1
     private var wasEcoMode = false
     // True once this link has written the saved settings. A reconnect then
     // leaves the dash alone instead of re-writing the same frames and changing
@@ -752,6 +859,7 @@ class ClusterService : Service() {
     @Volatile private var lastAddress: String? = null
     private var keepaliveJob: Job? = null
     private var navJob: Job? = null
+    @Volatile private var lastNavControlAtMs = 0L
     private var trafficJob: Job? = null
     private var mediaKeyJob: Job? = null
     private var phoneEventJob: Job? = null
@@ -761,8 +869,13 @@ class ClusterService : Service() {
     /** Signal learning cloud sync: pull once per session, push only on change. */
     private var signalRestored = false
     private var lastSignalUploadVersion = -1L
+    /** Debounced prompt signal backup (new taps/stops/clears), see below. */
+    private var signalBackupJob: Job? = null
+    private val signalUploadLock = Mutex()
     /** True once the account app-state has been pulled this process. */
     @Volatile private var accountStateRestored = false
+    /** The generic prefs bundle is applied once, before explicit LWW fields. */
+    @Volatile private var prefsBundleRestored = false
     /** Repeated Sync taps inside this window reuse the pass already starting. */
     private var lastManualSyncMs = 0L
     /** Single-flight odometer backup so a burst of frames cannot queue uploads. */
@@ -849,6 +962,12 @@ class ClusterService : Service() {
     @Volatile private var navRowDirty = true
     // True only during the short over-speed alert burst that owns the dash.
     @Volatile private var speedAlertBurst = false
+    /** Last ~110 m cell looked up for the road limit (empty = none yet). */
+    @Volatile private var roadLimitKey = ""
+    private var lastRoadLimitKmh = 0
+    private var lastRoadLimitAtMs = 0L
+    private var lastRoadLimitAttemptMs = 0L
+    private var failedRoadLimitKey = ""
     private var lastNotificationKey = ""
     /** True only after a successful startForeground(), so we never stop one we never started. */
     @Volatile private var foregroundActive = false
@@ -878,11 +997,24 @@ class ClusterService : Service() {
     private var lastSignalText = ""
     private var lastSignalWriteAt = 0L
     private var signalWasShown = false
-    // Countdown rows on the theme screen (no navigation).
-    private var themeSignalShown = false
-    private var lastThemeSignalText = ""
-    private var lastThemeSignalWriteAt = 0L
-    private var themeSignalJunctionId = ""
+    // Countdown card with no navigation: the message-card pair (0x53
+    // junction name + 0x4C countdown) - the channel that demonstrably
+    // renders text on this dash over any screen, unlike bare 0x4C/0x63
+    // rows on a selected screen. A dedicated job repeats the pair every
+    // 500 ms (see startSignalCardJob): slower repeats let the dash card
+    // expire between ticks and reopen - the visible flash.
+    private var signalCardJob: Job? = null
+    @Volatile private var signalCardShown = false
+    private var signalCardJunctionId = ""
+    // Ride-scoped passed/re-approach lifecycle for signal junctions. Unlike
+    // the old 60-second map TTL, a passed junction stays hidden until a real
+    // close U-turn/re-approach or a new ride.
+    private val signalApproachLifecycle =
+        com.jupiterconnect.session.JunctionApproachLifecycle()
+    // Last fresh-fix hunt for the signal countdown, and the last logged
+    // signal-state reason (logged once per state change, not per loop).
+    @Volatile private var lastSignalHuntAtMs = 0L
+    private var lastSignalLogKey = ""
     // Rider-photo transfer bookkeeping: the init is re-sent after an update
     // (the cluster can drop the stored photo) but never while one is running.
     @Volatile private var photoInitAtMs = 0L
@@ -891,6 +1023,28 @@ class ClusterService : Service() {
     // separate thread so a burst of fixes cannot delay them.
     private var gpsThread: HandlerThread? = null
     private val batteryHistory = ArrayDeque<Double>()
+    // Fault-card edge/timer state (see checkFaultCards).
+    private var prevMilOn = false
+    private var prevFuelSensorFault = false
+    private var prevIsgBlinkCode = 0
+    private var prevOtaStatus = 0
+    // Last ignition state seen on a real 0x10 frame. Other frame types reuse
+    // the merged snapshot, so their ignition bit can be stale right after
+    // connect - that stale `false` used to end the previous ride and flash
+    // TRIP ECO on the dash the moment the ignition was switched on.
+    private var lastPrimaryIgnitionOn = false
+    /**
+     * A brief ignition-off (<= 10 s) while the rider fixes something is part
+     * of the same journey, not a new ride. Finalisation is deferred by this
+     * grace window and cancelled if ignition comes back in time.
+     */
+    private val RIDE_END_GRACE_MS = 10_000L
+    private var pendingRideEndJob: Job? = null
+    private var ignitionOffSinceMs = 0L
+    private var chargingSinceMs = 0L
+    private var chargingCardShown = false
+    private var indicatorSinceMs = 0L
+    private var indicatorCardShown = false
     private var lastAnomalyKey = ""
     @SuppressLint("MissingPermission") private var scanCallback: ScanCallback? = null
 
@@ -906,11 +1060,14 @@ class ClusterService : Service() {
         ClusterRepository.initPrefs(applicationContext)
         FrameLog.init(applicationContext)
         RideStore.init(applicationContext)
+        ColdStartStore.init(applicationContext)
         SupabaseClient.init(applicationContext)
+        com.jupiterconnect.travel.TravelSync.init(applicationContext)
         coldStartTracker.setLastRunMs(RideStore.warmupLastRunMs)
         coldStartTracker.setCompletedDay(RideStore.warmupCompletedDay)
         createChannel()
         ClusterRepository.service = this
+        restoreRiderPhotoFromCloud()
         // Restore the last linked bike so a killed service can redial it on
         // restart instead of sitting idle with no address to connect to.
         lastAddress = linkPrefs.getString(KEY_LINK_ADDRESS, null)
@@ -928,6 +1085,7 @@ class ClusterService : Service() {
         // used to kill the app as soon as Bluetooth was off.
         // Keep rides, fuel logs and app state synced even with no bike linked.
         startRideSync()
+        startBrightnessAutomationLoop()
     }
 
     /**
@@ -1668,31 +1826,83 @@ class ClusterService : Service() {
     }
 
     /**
-     * Over-speed detection, mirroring TVS Connect: the phone watches the speed
-     * reported by the cluster, fires once when it crosses the limit, and only
-     * re-arms after the rider drops clearly below it. Genuine APK behaviour is
-     * `speed >= limit` with the flag reset below the limit (U368AlertHelper).
+     * The limit the alert actually uses: the road's own maxspeed when Auto
+     * mode knows it, otherwise the rider's slider. The dash frame only carries
+     * 0..80, so a faster road clamps to 80; slower residential limits stay
+     * honest.
+     */
+    private fun effectiveSpeedLimit(): Int {
+        val manual = ClusterRepository.highSpeedAlertSpeed.value
+        if (!ClusterRepository.highSpeedAlertAuto.value) return manual
+        // Google Maps' own speed-limit extra/text is the best source when the
+        // rider is navigating. OSM maxspeed remains the no-navigation source.
+        val google = ClusterRepository.navInstruction.value?.speedLimitKmh
+            ?.takeIf { it in 20..80 }
+        val road = ClusterRepository.roadSpeedLimitKmh.value.takeIf { it in 20..80 }
+        return google ?: road ?: manual
+    }
+
+    /**
+     * Look up the road limit once per ~110 m cell while Auto mode is on. The
+     * network call runs off the frame path; a missing OSM tag keeps the
+     * manual limit and a failed request is retried on a later fix.
+     */
+    private fun refreshRoadLimit(lat: Double, lng: Double) {
+        if (!ClusterRepository.highSpeedAlertAuto.value) return
+        val key = RoadSpeedLimit.cellKey(lat, lng)
+        if (key == roadLimitKey) return
+        val now = System.currentTimeMillis()
+        // A failed Overpass lookup must be retried on a later fix, throttled
+        // to 15 s so a dead endpoint cannot flood the network.
+        if (key == failedRoadLimitKey && now - lastRoadLimitAttemptMs < 15_000L) return
+        lastRoadLimitAttemptMs = now
+        roadLimitKey = key
+        failedRoadLimitKey = ""
+        scope.launch {
+            val limit = withContext(Dispatchers.IO) { RoadSpeedLimit.limitNear(lat, lng) }
+            if (roadLimitKey != key) return@launch
+            val effective = if (limit != null) {
+                lastRoadLimitKmh = limit
+                lastRoadLimitAtMs = System.currentTimeMillis()
+                limit
+            } else {
+                // Hold the last known road limit briefly across a transient
+                // lookup failure instead of silently falling back to manual.
+                failedRoadLimitKey = key
+                if (lastRoadLimitKmh > 0 &&
+                    System.currentTimeMillis() - lastRoadLimitAtMs < 5 * 60_000L
+                ) lastRoadLimitKmh else 0
+            }
+            ClusterRepository.roadSpeedLimitKmh.value = effective
+            FrameLog.note("ROAD LIMIT ${effective} (raw=${limit ?: "unknown"}) at $key")
+            rearmSpeedAlert()
+            refreshClusterSettings()
+        }
+    }
+
+    /**
+     * Over-speed detection: one 3-4 s cluster burst when the rider crosses the
+     * limit, then silence until 20 s have passed while still at or above it.
+     * Below the limit the state re-arms (with a 2 s flicker debounce) so a
+     * later crossing alerts once. The keepalive never stores the limit on the
+     * dash, so no second cluster-native alert can toggle against navigation.
      */
     private fun checkSpeedAlert(t: Telemetry) {
         if (!t.connected || !ClusterRepository.highSpeedAlert.value) {
             if (speedAlertActive) clearSpeedAlert()
             return
         }
-        val limit = ClusterRepository.highSpeedAlertSpeed.value
-        if (speedAlertActive) {
-            // One-shot: stay silent until the bike drops below the limit.
-            if (t.speedKmh < limit - SPEED_ALERT_HYSTERESIS) speedAlertActive = false
-            return
-        }
-        if (t.speedKmh <= 0 || t.speedKmh < limit) return
-        // Debounce BEFORE latching: a skipped frame must stay un-fired so the
-        // next frame can alert. Latching first silently swallowed a real
-        // re-crossing that happened within 2 s of the previous alert.
-        val now = System.currentTimeMillis()
-        if (now - lastSpeedAlertMs < 2_000L) return
-        speedAlertActive = true
-        lastSpeedAlertMs = now
-        fireSpeedAlert(t.speedKmh, limit)
+        val limit = effectiveSpeedLimit()
+        val decision = com.jupiterconnect.session.SpeedAlertPolicy.evaluate(
+            active = speedAlertActive,
+            speedKmh = t.speedKmh,
+            limitKmh = limit,
+            nowMs = System.currentTimeMillis(),
+            lastAlertMs = lastSpeedAlertMs,
+        )
+        speedAlertActive = decision.active
+        lastSpeedAlertMs = decision.lastAlertMs
+        if (decision.fire) fireSpeedAlert(t.speedKmh, limit)
     }
 
     /** Optional haptic feedback; a missing permission must never crash BLE work. */
@@ -1711,11 +1921,8 @@ class ClusterService : Service() {
 
     /**
      * Fire the genuine TVS Connect over-speed alert: `5B 4C` "HIGH SPEED ALERT".
-     * The dash owns the warning once the limit has been stored in the keepalive,
-     * so it keeps working with the phone disconnected. The phone only adds a
-     * haptic and a status-bar notification as a backup. No 0x4C/0x53 message
-     * card is written here - that ad-hoc text was replacing the rider's own
-     * message rows and was never the cluster's alert screen.
+     * The app owns the 3-4 s burst and its 20 s repeat so navigation resumes
+     * cleanly between alerts. No 0x4C/0x53 message card is written here.
      */
     private fun fireSpeedAlert(speed: Int, limit: Int) {
         speedAlertJob?.cancel()
@@ -1728,6 +1935,10 @@ class ClusterService : Service() {
             navRowDirty = true
             val me = coroutineContext[Job]
             try {
+                // Leave nav-assist/bottom ETA mode before the full-screen alert.
+                // The bridge suppresses 0x4E/0x4F while speedAlertBurst is set,
+                // then re-asserts the current maneuver after cleanup.
+                write(buildNavOffFrame())
                 repeat(5) {
                     write(frame)
                     delay(700L)
@@ -1745,9 +1956,10 @@ class ClusterService : Service() {
             "$speed >= $limit km/h", "5B 4C HIGH SPEED ALERT")
     }
 
-    /** Clear the one-shot flag and the phone notification; the dash owns its alert. */
+    /** Clear the active alert state and the phone notification. */
     fun clearSpeedAlert() {
         speedAlertActive = false
+        lastSpeedAlertMs = 0L
         speedAlertJob?.cancel()
         speedAlertJob = null
         // The row may still hold the alert text - let the bridge release it.
@@ -1765,8 +1977,9 @@ class ClusterService : Service() {
 
     /** Settings "Test" button: fire the alert without waiting for a crossing. */
     fun testSpeedAlert() {
-        val limit = ClusterRepository.highSpeedAlertSpeed.value
+        val limit = effectiveSpeedLimit()
         speedAlertActive = true
+        lastSpeedAlertMs = System.currentTimeMillis()
         fireSpeedAlert(limit + 1, limit)
     }
 
@@ -1786,11 +1999,48 @@ class ClusterService : Service() {
         // 1 km cap matches WeatherLocationPicker: urban-canyon fixes at
         // 500-1000 m accuracy are still far better than ride-start stale.
         if (location.accuracy > 1000f) return false
+        val prev = liveLatLng
         liveLatLng = location.latitude to location.longitude
         liveFixAtMs = System.currentTimeMillis()
         liveFixTimeMs = location.time
         if (location.hasAccuracy()) gpsAccuracyM = location.accuracy
+        refreshRoadLimit(location.latitude, location.longitude)
+        updateBearing(prev, location.latitude, location.longitude,
+            if (location.hasBearing()) location.bearing else -1f,
+            if (location.hasSpeed()) location.speed else -1f)
         return true
+    }
+
+    /**
+     * Heading for signal side selection. A provider bearing at walking
+     * pace or below is noise, so the movement vector between fixes wins
+     * there; at riding speed the provider bearing is the fresher truth.
+     */
+    private fun updateBearing(
+        prev: Pair<Double, Double>?, lat: Double, lng: Double,
+        providerBearingDeg: Float, speedMps: Float,
+    ) {
+        val movedBearing = if (prev != null &&
+            distanceM(prev.first, prev.second, lat, lng) > 15.0
+        ) movementBearingDeg(prev.first, prev.second, lat, lng) else -1.0
+        when {
+            providerBearingDeg >= 0f && speedMps >= 1.5f ->
+                lastBearingDeg = providerBearingDeg
+            movedBearing >= 0.0 -> lastBearingDeg = movedBearing.toFloat()
+            providerBearingDeg >= 0f && lastBearingDeg == 0f ->
+                lastBearingDeg = providerBearingDeg
+        }
+    }
+
+    private fun movementBearingDeg(lat1: Double, lng1: Double,
+        lat2: Double, lng2: Double): Double {
+        val dLng = Math.toRadians(lng2 - lng1)
+        val rLat1 = Math.toRadians(lat1)
+        val rLat2 = Math.toRadians(lat2)
+        val y = kotlin.math.sin(dLng) * kotlin.math.cos(rLat2)
+        val x = kotlin.math.cos(rLat1) * kotlin.math.sin(rLat2) -
+            kotlin.math.sin(rLat1) * kotlin.math.cos(rLat2) * kotlin.math.cos(dLng)
+        return (Math.toDegrees(kotlin.math.atan2(y, x)) + 360.0) % 360.0
     }
 
     /** GPS speed for the Kalman fusion with the cluster speedometer. */
@@ -1861,7 +2111,9 @@ class ClusterService : Service() {
                     ((at - prev.atMs) / 1000.0)).toFloat()
             else -> return
         }
-        if (location.hasBearing()) lastBearingDeg = location.bearing
+        // Provider bearing only counts at riding speed; below that the
+        // movement bearing from adoptLiveFix is the trustworthy heading.
+        if (location.hasBearing() && speed >= 1.5f) lastBearingDeg = location.bearing
         val fix = SignalFix(location.latitude, location.longitude, speed,
             lastBearingDeg, at)
         lastSignalFix = fix
@@ -1872,8 +2124,21 @@ class ClusterService : Service() {
             return
         }
         signalStopTracker.feed(fix)?.let { stop ->
-            SignalRepository.recordStop(stop)
-            FrameLog.note("SIGNAL stop ${stop.waitMs / 1000}s ${stop.side} at " +
+            val navTurn = com.jupiterconnect.nav.SignalMovementPolicy.classify(
+                ClusterRepository.navInstruction.value?.title,
+                ClusterRepository.navInstruction.value?.pictogram,
+            )
+            val movement = when (navTurn) {
+                com.jupiterconnect.nav.SignalTurnKind.LEFT,
+                com.jupiterconnect.nav.SignalTurnKind.SLIGHT_LEFT -> Movement.LEFT
+                com.jupiterconnect.nav.SignalTurnKind.RIGHT,
+                com.jupiterconnect.nav.SignalTurnKind.SLIGHT_RIGHT -> Movement.RIGHT
+                com.jupiterconnect.nav.SignalTurnKind.STRAIGHT,
+                com.jupiterconnect.nav.SignalTurnKind.FREE_LEFT -> Movement.STRAIGHT
+                else -> Movement.UNKNOWN
+            }
+            SignalRepository.recordStop(stop, movement)
+            FrameLog.note("SIGNAL stop ${stop.waitMs / 1000}s ${stop.side} $movement at " +
                 "%.4f,%.4f".format(stop.lat, stop.lng))
         }
     }
@@ -1887,7 +2152,12 @@ class ClusterService : Service() {
         }
         val notes = mutableListOf<String>()
         val v = t.batteryVoltage
-        if (v > 0 && v < 12.2) notes += "Battery low: %.1f V".format(v)
+        // Revving but still sagging: the charging system is not keeping up.
+        if (v > 0 && v < 12.9 && t.rpm >= 2500) {
+            notes += "Charging low: %.1f V while running".format(v)
+        } else if (v > 0 && v < 12.2) {
+            notes += "Battery low: %.1f V".format(v)
+        }
         if (batteryHistory.size >= 10 && v > 0) {
             val avg = batteryHistory.average()
             if (v < avg - 0.4) notes += "Battery dropping: %.1f V vs %.1f V trend".format(v, avg)
@@ -1903,51 +2173,36 @@ class ClusterService : Service() {
         }
     }
 
-    /**
-     * Restore the last saved brightness/ride mode once per link. If a chip was
-     * already applied while this phone was connected, do not write again on a
-     * reconnect - that was what kept flipping the dash screen.
-     */
-    private fun applySavedSettingsOnIgnition() {
-        settingsAppliedThisIgnition = true
-        if (settingsSentThisSession) {
-            FrameLog.note("IGNITION APPLY skipped - already sent this link")
-            return
-        }
-        settingsSentThisSession = true
-        val a = ClusterRepository.appliedSettings.value
-        scope.launch {
-            // Brightness is NOT re-sent here: the cluster keeps the last value.
-            // Re-writing it on every link/app open made the dash flicker. Only
-            // an explicit slider change writes brightness.
-            if (a.rideMode != 0) {
-                val frame = ClusterControlFrames.buildRideModeFrame(
-                    a.rideMode, a.illumination, 0)
-                repeat(3) { write(frame); delay(150L) }
-            }
-        }
-        FrameLog.note("IGNITION APPLY mode ${a.rideMode}")
-        FeatureVerification.log(
-            "Ignition auto-apply", Status.APPLIED, "mode ${a.rideMode}")
-    }
-
     /** Fan out one decoded frame to rides, voice, speed graph and warm-up. */
     private fun onTelemetryFrame(t: Telemetry, primary: Boolean, raw: ByteArray) {
         val ignitionTurnedOn = t.ignitionOn && !lastIgnitionOn
         if (ignitionTurnedOn) {
+            // Ignition came back within the 10 s grace window: keep the same
+            // ride instead of splitting it into two.
+            if (pendingRideEndJob?.isActive == true) {
+                pendingRideEndJob?.cancel()
+                pendingRideEndJob = null
+                FrameLog.note(
+                    "RIDE ignition back after ${System.currentTimeMillis() - ignitionOffSinceMs} ms " +
+                        "- continuing same ride")
+                ignitionOffSinceMs = 0L
+            }
             // A greeting written at GATT connect is often ignored because the
             // dash is still asleep. Resend it when the ignition wakes up.
             FrameLog.note("IGNITION ON - resending rider greeting")
             scope.launch { writeRiderGreeting() }
-            if (!settingsAppliedThisIgnition) {
-                FrameLog.note("IGNITION ON - applying saved cluster settings")
-                applySavedSettingsOnIgnition()
-            }
+            refreshParkedLocationOnIgnitionOn()
+            // Saved brightness/ride-mode are NOT re-written here. The
+            // vehicle-control frame carries the illumination nibble, and
+            // writing it on every link/ignition reset the dash theme the
+            // rider picked. The cluster keeps its own theme and brightness;
+            // only an explicit slider/chip change in the app writes them.
             // Ignition-off can end a ride without ending BLE. Start a fresh
             // journey instead of leaving RideStore inactive for the next ride.
             if (RideStore.activeRideStartMs() == 0L) RideStore.onConnected()
+            com.jupiterconnect.travel.TravelSync.startRecording()
+            captureRideStartPlaceIfNeeded()
         }
-        if (!t.ignitionOn) settingsAppliedThisIgnition = false
         lastIgnitionOn = t.ignitionOn
         // Eco Saver Fuel Mode log: the cluster reports Eco/Power in telemetry,
         // so accumulate time and distance spent in Eco rather than inventing a
@@ -1974,6 +2229,15 @@ class ClusterService : Service() {
                 ClusterRepository.selectedTrip.value,
                 t.tripMeterKm, t.averageFuelEconomy)
         }
+        if ((raw[1].toInt() and 0xFF) == InboundId.ECONOMY &&
+            t.averageFuelEconomy != lastLoggedEconomy
+        ) {
+            lastLoggedEconomy = t.averageFuelEconomy
+            FrameLog.note(
+                "ECONOMY 0x19 avg=${raw[8].toInt() and 0xFF} " +
+                    "kept=${t.averageFuelEconomy} inst=${t.instantEconomy} " +
+                    "tripMileage=${t.tripMileageKmpl}")
+        }
         if ((raw[1].toInt() and 0xFF) == 0x10) {
             voiceBridge.onSwitchAction(raw[12].toInt() and 0x3F)
         }
@@ -1990,34 +2254,48 @@ class ClusterService : Service() {
         checkSpeedAlert(t)
         // Speed fusion was removed: the cluster's own speed is authoritative,
         // and the GPS-derived estimate never updated reliably on the bike.
-        RideStore.onFrame(t, primary, ClusterRepository.highSpeedAlertSpeed.value)
+        RideStore.onFrame(t, primary, effectiveSpeedLimit())
         // Back up a new odometer reading as soon as it arrives instead of
         // waiting for the next five-minute sync pass (or an app open).
         if (t.odometerKm > 0 && t.odometerKm != lastSeenOdoKm) {
             lastSeenOdoKm = t.odometerKm
             scheduleOdometerBackup()
         }
-        if (!t.ignitionOn && RideStore.activeRideStartMs() != 0L) {
-            // Do not wait for a separate BLE disconnect. Fold this ignition-off
-            // frame into the ride, persist the complete snapshot, then upload.
-            // Remember Range/Avg Economy from this last riding moment first:
-            // the off frame itself carries economy 0.
-            RideStore.rememberLastConnected(
-                ClusterRepository.telemetry.value.copy(frameCount = maxOf(t.frameCount, 1L)))
-            RideStore.onDisconnected()
-            RideStore.discardResumableRide()
-            scope.launch { uploadPendingRides() }
-            // The last reading of the ride must reach the cloud even if the
-            // rider switches the bike off immediately afterwards.
-            scheduleOdometerBackup()
+        // Only a 0x10 frame carries a fresh ignition bit, and only a real
+        // on -> off edge ends the ride. Right after connect the merged
+        // snapshot can still say "off" for one frame; that used to finalise
+        // the resumed ride and show its TRIP ECO card at ignition-on.
+        val ignitionOffEdge = primary && lastPrimaryIgnitionOn && !t.ignitionOn
+        if (primary && t.ignitionOn) lastPrimaryIgnitionOn = true
+        // Capture the eco flash before the ride is finalised/discarded
+        // below clears the live accumulators it is computed from.
+        val ecoFlash = if (ignitionOffEdge && RideStore.activeRideStartMs() != 0L) {
+            RideStore.ecoFlashText()
+        } else null
+        if (ignitionOffEdge && RideStore.activeRideStartMs() != 0L) {
+            // Short (< = 10 s) ignition-off blips are one ride. Defer the
+            // final snapshot so an ignition-on inside the grace window cancels
+            // it; a longer outage finalises the journey without waiting for a
+            // separate BLE disconnect.
+            ignitionOffSinceMs = nowMs
+            pendingRideEndJob?.cancel()
+            pendingRideEndJob = scope.launch {
+                delay(RIDE_END_GRACE_MS)
+                finalizeRideOnIgnitionOff(ecoFlash)
+                pendingRideEndJob = null
+            }
         }
         voiceBridge.onFrame(t)
         ClusterRepository.recordSpeed(t.speedKmh)
         ClusterRepository.recordParkingSpeed(t.speedKmh)
         checkAnomalies(t)
+        checkFaultCards(t)
         val state = coldStartTracker.update(t)
         ClusterRepository.warmup.value = state
         RideStore.warmupLastRunMs = coldStartTracker.getLastRunMs()
+        if (state.cold && state.phase == WarmupPhase.READY && state.hasEngineData) {
+            ColdStartStore.markLatestReady()
+        }
         // First completion today: persist locally and push app-state to the
         // cloud right away, so an app update/restart today cannot restart
         // the cold-start sequence (the tracker also suppresses it in-memory).
@@ -2027,6 +2305,16 @@ class ClusterService : Service() {
             RideStore.warmupCompletedDay = state.completedDay
             FrameLog.note("WARMUP completed ${state.completedDay} - backing up to cloud")
             scheduleAppStateBackup()
+        } else if (state.completedDay.isBlank() && state.hasEngineData &&
+            state.message != "Engine off" &&
+            RideStore.warmupCompletedDay == istDay()
+        ) {
+            // The tracker invalidated today's completion (engine cooled
+            // below target again, or an earlier READY came from a stale/
+            // spiked hot frame). Clear the persisted day too, or the next
+            // restart re-reads it and the false 100% comes back.
+            RideStore.warmupCompletedDay = ""
+            FrameLog.note("WARMUP completion invalidated - cleared persisted day")
         }
         // Fire as soon as the Home card shows a completed warm-up. Waiting for
         // a STARTING->READY edge lost the notice when the app connected after
@@ -2044,6 +2332,43 @@ class ClusterService : Service() {
         ) {
             notifyWarmupReady()
         }
+    }
+
+    /**
+     * Finalise a ride after ignition has stayed off for [RIDE_END_GRACE_MS].
+     * Remember Range/Avg Economy from the last riding moment first: the
+     * ignition-off frame itself carries economy 0.
+     */
+    private fun captureRideStartPlaceIfNeeded() {
+        val rideStart = RideStore.activeRideStartMs()
+        if (rideStart != 0L && RideStore.needsStartPlace()) {
+            com.jupiterconnect.travel.RidePlaceRecorder.captureStart(applicationContext, rideStart)
+        }
+    }
+
+    private suspend fun finalizeRideOnIgnitionOff(ecoFlash: String?) {
+        val rideStart = RideStore.activeRideStartMs()
+        if (rideStart == 0L) return
+        FrameLog.note("RIDE ignition off > ${RIDE_END_GRACE_MS / 1000}s - ending ride")
+        val t = ClusterRepository.telemetry.value
+        RideStore.rememberLastConnected(t.copy(frameCount = maxOf(t.frameCount, 1L)))
+        RideStore.onDisconnected()
+        RideStore.discardResumableRide()
+        com.jupiterconnect.travel.TravelSync.stopRecording()
+        scope.launch { uploadPendingRides() }
+        com.jupiterconnect.travel.RidePlaceRecorder.captureEndAsync(applicationContext, rideStart) {
+            scope.launch { uploadPendingRides() }
+        }
+        if (ecoFlash != null && phoneEventJob?.isActive != true &&
+            signalCardJob?.isActive != true && !speedAlertBurst
+        ) {
+            sendPhoneEvent(
+                isCall = false, text = ecoFlash, holdMs = 6_000L,
+                senderName = "TRIP ECO",
+            )
+        }
+        scheduleOdometerBackup()
+        ignitionOffSinceMs = 0L
     }
 
     /** True while the Home card shows a finished, engine-on warm-up. */
@@ -2068,8 +2393,13 @@ class ClusterService : Service() {
      * it forever. [scheduleWarmupNotice] retries until the dash is free.
      */
     private fun notifyWarmupReady() {
-        if (warmupReadyPending || warmupNoticePrefs().getString("last_day", null) == istDay()) return
+        if (warmupNoticePrefs().getString("last_day", null) == istDay()) return
+        // Stay pending until the dash shows it. Log/schedule once per job:
+        // while the notice job is active this is called on every frame.
+        // If a temperature dip stopped the job before it wrote, re-arm here.
+        val alreadyArmed = warmupReadyPending && warmupNoticeJob?.isActive == true
         warmupReadyPending = true
+        if (alreadyArmed) return
         val s = ClusterRepository.warmup.value
         FrameLog.note(
             "WARMUP ready target=${s.targetC}C start=${s.startTemp}C " +
@@ -2093,6 +2423,7 @@ class ClusterService : Service() {
                     // A call holds the row until its notification is removed and
                     // a message holds it for 12 s - neither may be overwritten.
                     if (!connectionEstablished || phoneEventJob?.isActive == true ||
+                        signalCardShown ||
                         warmupNoticeJob?.isActive != true || speedAlertJob?.isActive == true
                     ) {
                         delay(2_000L)
@@ -2101,15 +2432,20 @@ class ClusterService : Service() {
                     val until = System.currentTimeMillis() + 10_000L
                     var written = false
                     try {
+                        // Same pattern the message/signal cards use: open the
+                        // 0x53 card ONCE (the genuine TVS message ID), then
+                        // repeat only the 0x4C body. Repeating 0x53 re-opens
+                        // the card and flickers its icon cell every tick. The
+                        // 0x4F direction row is untouched.
+                        repeat(3) {
+                            write(buildMessageFrame("READY TO GO"))
+                            delay(120L)
+                        }
                         while (isActive && System.currentTimeMillis() < until &&
                             connectionEstablished && phoneEventJob?.isActive != true &&
-                            warmupReadyNow()
+                            !signalCardShown && warmupReadyNow()
                         ) {
-                            // Same pair the message card uses: 0x4C is Jupiter's
-                            // text row, 0x53 the genuine TVS message ID that opens
-                            // the dash card. The 0x4F direction row is untouched.
                             write(buildMessageRow("READY TO GO"))
-                            write(buildMessageFrame("READY TO GO"))
                             if (!written) {
                                 written = true
                                 // Burn the daily guard only after a frame reached
@@ -2124,10 +2460,15 @@ class ClusterService : Service() {
                         // then, or "READY TO GO" stays on the dash forever - but
                         // never blank a newer call/message card.
                         withContext(NonCancellable) {
-                            if (connectionEstablished && phoneEventJob?.isActive != true) {
+                            if (connectionEstablished && phoneEventJob?.isActive != true &&
+                                !signalCardShown) {
+                                // Blank only the 0x4C body (twice, message-card
+                                // style): an empty 0x53 frame reopens a blank
+                                // envelope card on the dash.
                                 runCatching {
                                     write(buildMessageRow(""))
-                                    write(buildMessageFrame(""))
+                                    delay(150L)
+                                    write(buildMessageRow(""))
                                 }
                             }
                         }
@@ -2161,9 +2502,12 @@ class ClusterService : Service() {
         force: Boolean = false,
         preserveAtMs: Long = 0L,
         reportStatus: Boolean = false,
+        consumeCycle: Boolean = true,
     ) {
         if (!force && !connectionEstablished) return
-        connectionEstablished = false
+        // A manual Find-tab refresh must not clear the active BLE cycle; doing
+        // so used to make the next real disconnect skip parking/ride teardown.
+        if (consumeCycle) connectionEstablished = false
         val epoch = ++parkingEpoch
         fun report(msg: String) {
             FrameLog.note("PARKED $msg")
@@ -2227,6 +2571,32 @@ class ClusterService : Service() {
         if (chosen != null) {
             val fresh = pool === freshPool && now - chosen.time < 60_000L
             storeCand(chosen, fresh)
+        }
+        if (force) {
+            // On disconnect, actively ask the fused provider for the CURRENT
+            // location (Maps' own fix, works screen-off). A fresher or sharper
+            // fix replaces the cached spot while keeping the original park time.
+            scope.launch {
+                val fused = runCatching { fusedCurrentLocation() }.getOrNull() ?: return@launch
+                if (fused.time < savedAt - 10_000L) return@launch
+                val prev = RideStore.parkedLocation.value
+                val better = prev == null || fused.time > savedAt ||
+                    (fused.hasAccuracy() && fused.accuracy > 0f &&
+                        (prev.accuracyM <= 0f || fused.accuracy < prev.accuracyM) &&
+                        distanceM(prev.lat, prev.lng, fused.latitude, fused.longitude) <= 100.0)
+                if (!better) return@launch
+                ParkingRepository.save(
+                    fused.latitude, fused.longitude,
+                    if (fused.hasAccuracy()) fused.accuracy else 0f,
+                    if (prev != null && prev.atMs > 0L &&
+                        distanceM(prev.lat, prev.lng, fused.latitude, fused.longitude) <= 100.0
+                    ) prev.atMs else savedAt,
+                    approximate = !fused.hasAccuracy() || fused.accuracy > 50f,
+                )
+                scheduleAppStateBackup()
+                report("fused current fix ${"%.5f,%.5f".format(fused.latitude, fused.longitude)} " +
+                    "acc=${if (fused.hasAccuracy()) fused.accuracy.toInt() else 0}m")
+            }
         }
 
         val activeProviders = knownProviders.filter {
@@ -2309,6 +2679,53 @@ class ClusterService : Service() {
         main.postDelayed(timeout, 30_000L)
     }
 
+    private data class ParkFix(
+        val lat: Double, val lng: Double, val acc: Float, val timeMs: Long,
+    )
+
+    /**
+     * Re-check the parked spot when the ignition comes on. The disconnect-time
+     * picker can only use provider caches, which on this OEM are sometimes
+     * stale or point to another place; at ignition-on the phone is right next
+     * to the scooter, so a fresh fused/GPS fix corrects the saved spot before
+     * the rider leaves and later tries to find the bike.
+     */
+    @SuppressLint("MissingPermission")
+    private fun refreshParkedLocationOnIgnitionOn() {
+        if (!hasLocationPermission()) return
+        scope.launch {
+            val fused = fusedCurrentLocation()
+            if (fused == null || fused.time < System.currentTimeMillis() - 120_000L) {
+                huntFreshLocation(8_000L)
+            }
+            val now = System.currentTimeMillis()
+            val candidates = mutableListOf<ParkFix>()
+            if (fused != null && now - fused.time <= 120_000L) {
+                candidates += ParkFix(fused.latitude, fused.longitude,
+                    if (fused.hasAccuracy()) fused.accuracy else 0f, fused.time)
+            }
+            val live = liveLatLng
+            if (live != null && liveFixTimeMs > 0L && now - liveFixTimeMs <= 120_000L) {
+                candidates += ParkFix(live.first, live.second, gpsAccuracyM, liveFixTimeMs)
+            }
+            val fix = candidates.maxByOrNull { it.timeMs } ?: run {
+                FrameLog.note("PARKED ignition-on: no fresh fix")
+                return@launch
+            }
+            val prev = RideStore.parkedLocation.value
+            val movedM = if (prev != null)
+                distanceM(prev.lat, prev.lng, fix.lat, fix.lng) else Double.MAX_VALUE
+            val sameSpot = movedM <= 100.0
+            val atMs = if (sameSpot && prev != null && prev.atMs > 0L) prev.atMs else now
+            ParkingRepository.save(fix.lat, fix.lng, fix.acc, atMs,
+                approximate = fix.acc > 50f || now - fix.timeMs > 60_000L)
+            scheduleAppStateBackup()
+            FrameLog.note("PARKED ignition-on ${if (sameSpot) "corrected" else "new spot"} " +
+                "${"%.5f,%.5f".format(fix.lat, fix.lng)} acc=${fix.acc.toInt()}m " +
+                "moved=${movedM.toInt()}m")
+        }
+    }
+
     /** Find-tab button: re-capture the coordinates, keeping the parking time. */
     fun refreshParkedLocation() {
         val allowed =
@@ -2324,7 +2741,12 @@ class ClusterService : Service() {
         }
         ClusterRepository.parkedStatus.value = "Getting a fresh fix..."
         val originalAt = RideStore.parkedLocation.value?.atMs ?: 0L
-        saveParkedLocation(force = true, preserveAtMs = originalAt, reportStatus = true)
+        saveParkedLocation(
+            force = true,
+            preserveAtMs = originalAt,
+            reportStatus = true,
+            consumeCycle = false,
+        )
         ClusterRepository.telemetry.value = ClusterRepository.telemetry.value.copy(error = null)
     }
 
@@ -2344,8 +2766,9 @@ class ClusterService : Service() {
      * Mirror a call or message to the cluster without touching the navigation
      * row. Jupiter's own branch in TVS Connect 8.14.3 sends a single 20-byte
      * 0x43 frame; the legacy 1/3/2 sequence is available via a debug flag.
-     * Messages use the Jupiter 0x4C text row; 0x53 is a genuine TVS ID whose
-     * rendering on this cluster is still unverified.
+     * Messages open the 0x53 card once with a header, then page the body on
+     * the Jupiter 0x4C text row only (repeated 0x53 frames flicker the card's
+     * icon cell - see the message branch below).
      */
     fun sendPhoneEvent(
         isCall: Boolean,
@@ -2397,32 +2820,52 @@ class ClusterService : Service() {
                     } else listOf(buildCallerFrame(text))
                     // An incoming call stays on the dash until its notification is
                     // removed (answered, rejected or missed), capped above.
+                    // Do NOT mirror this onto 0x4F: the genuine 0x43 caller card
+                    // owns the bottom caller area and the nav bridge owns the
+                    // maneuver/roundabout text row.
                     while (isActive && System.currentTimeMillis() < until) {
                         packets.forEach { write(it) }
                         delay(500L)
                     }
                 } else {
-                    // 0x53 carries the sender NAME only (official
-                    // createSendSMSNameArray), sent statically at the start.
-                    // Paging body chunks through 0x53 made the card's icon cell
-                    // flicker per chunk (blank envelope / smile glyph), so body
-                    // paging stays on the Jupiter 0x4C row only.
-                    if (senderName.isNotBlank()) {
+                    // Full message text rides 0x53 (the line this dash actually
+                    // renders as a message card) AND 0x4C together. Sending only
+                    // the sender header on 0x53 and paging the body on 0x4C
+                    // showed just the sender name. Never send an empty 0x53:
+                    // a blank name frame makes the cluster show its smiley
+                    // glyph instead of the text-message icon; only 0x4C is
+                    // blank-released between pages.
+                    val header = com.jupiterconnect.nav.PhoneEventFormat
+                        .message("", senderName).ifBlank { pages.firstOrNull().orEmpty() }
+                    if (header.isNotBlank()) {
                         repeat(3) {
-                            write(buildMessageFrame(senderName.take(17)))
+                            write(buildMessageFrame(header.take(17)))
                             delay(120L)
                         }
                     }
+                    var lastPage = ""
                     while (isActive && System.currentTimeMillis() < until) {
                         val elapsed = System.currentTimeMillis() - started
                         val slot = (elapsed * pages.size / messageHoldMs).toInt().coerceIn(0, pages.lastIndex)
                         val page = pages[slot]
-                        write(buildMessageRow(page))
+                        if (page != lastPage) {
+                            write(buildMessageRow(""))
+                            delay(120L)
+                            write(buildMessageFrame(page))
+                            write(buildMessageRow(page))
+                            lastPage = page
+                        } else {
+                            // Keep the card alive without re-rendering its icon.
+                            write(buildMessageRow(page))
+                        }
                         delay(500L)
                     }
                 }
                 if (!isActive) return@launch
-                if (isCall) finishCallCard() else {
+                if (isCall) {
+                    navRowDirty = true
+                    finishCallCard()
+                } else {
                     // Clear ONLY the 0x4C row (twice, nav blank-release style).
                     // An empty 0x53 frame reopens a blank envelope card that
                     // then sits on the dash with nothing displayed in it.
@@ -2435,6 +2878,9 @@ class ClusterService : Service() {
             }
         }
     }
+
+    private fun navActiveNow(): Boolean = ClusterRepository.mirroring.value &&
+        ClusterRepository.navInstruction.value != null
 
     /** Clear the caller card and keep the cluster's missed-call count current. */
     private suspend fun finishCallCard() {
@@ -2489,12 +2935,26 @@ class ClusterService : Service() {
         }
     }
 
-    /** Adopt account state (greeting and daily cold-start) from `jc_app_state`. */
-    private suspend fun restoreAccountStateFromCloud(token: String) {
-        val state = SupabaseClient.downloadAppState(token) ?: return
-        // The cloud copy is in hand: event-driven uploads may run again
-        // without overwriting it with fresh local defaults.
-        accountStateRestored = true
+    /**
+     * Adopt account state (greeting, daily cold-start, settings) from
+     * `jc_app_state`. Returns true once the cloud document was read (even an
+     * empty one), false when the download failed - callers retry then, and
+     * event-driven uploads stay held so local defaults never overwrite the
+     * cloud copy.
+     */
+    private suspend fun restoreAccountStateFromCloud(token: String): Boolean {
+        val state = SupabaseClient.downloadAppState(token) ?: return false
+        if (!prefsBundleRestored) {
+            prefsBundleRestored = true
+            val bundle = state.optJSONObject(com.jupiterconnect.sync.CloudPrefs.BUNDLE_KEY)
+            if (bundle != null) {
+                val keys = com.jupiterconnect.sync.CloudPrefs.restore(applicationContext, bundle)
+                if (keys > 0) {
+                    ClusterRepository.reloadSettings()
+                    FrameLog.note("PREFS bundle restored: $keys keys")
+                }
+            }
+        }
         val cloudName = state.optString("rider_name", "").trim()
         if (cloudName.isNotEmpty() && ClusterRepository.riderName.value.trim() == "Rider") {
             ClusterRepository.setRiderName(cloudName)
@@ -2522,6 +2982,10 @@ class ClusterService : Service() {
             RideStore.warmupCompletedDay = completedDay
             coldStartTracker.setCompletedDay(completedDay)
         }
+        ColdStartStore.adoptCloud(
+            state.optJSONArray("cold_start_events"),
+            state.optInt("cold_start_count", 0),
+        )
         val day = state.optString("warmup_notice_day", "")
         if (day.isNotBlank()) {
             warmupNoticePrefs().edit().putString("last_day", day).apply()
@@ -2543,19 +3007,46 @@ class ClusterService : Service() {
                 FrameLog.note("PARKED restored from cloud")
             }
         }
-        // Display settings, overspeed alert and voice brightness: same
-        // story - uploaded, never restored, so every update reset them to
-        // defaults and the next upload overwrote the cloud with defaults.
-        if (state.has("illumination")) {
-            val current = ClusterRepository.appliedSettings.value
-            val changed = ClusterRepository.restoreDisplaySettings(
-                state.optInt("illumination", current.illumination),
-                state.optInt("tsl", current.tsl),
-                state.optInt("regen", current.regen),
-                state.optInt("ride_mode", current.rideMode),
+        val cloudParkingExtrasAt = state.optLong("parking_extras_updated_at", 0L)
+        val localParkingExtrasAt = ParkingRepository.spot.value?.extrasUpdatedAtMs ?: 0L
+        val cloudParkingNote = state.optString("parking_note", "")
+        val cloudParkingReminder = state.optLong("parking_reminder_at_ms", 0L)
+        val hasParkingExtras = cloudParkingExtrasAt > 0L ||
+            cloudParkingNote.isNotBlank() || cloudParkingReminder > 0L
+        if (hasParkingExtras && cloudParkingExtrasAt >= localParkingExtrasAt) {
+            ParkingRepository.updateExtras(
+                note = cloudParkingNote,
+                reminderAtMs = cloudParkingReminder,
             )
-            // Re-assert the restored values on the cluster itself.
-            if (changed) applyClusterSettings()
+        }
+        com.jupiterconnect.sync.ParkingPhotoBackup.restore(
+            applicationContext, token, state.optString("parking_photo_path", ""))
+        // Display settings are restored for the UI. Manual brightness is not
+        // replayed to the cluster on every sync; automation or an unsent change
+        // owns the next BLE write.
+        val currentDisplay = ClusterRepository.appliedSettings.value
+        val cloudIllumination = when {
+            state.has("illumination") ->
+                state.optInt("illumination", currentDisplay.illumination)
+            state.has("brightness") ->
+                state.optInt("brightness", currentDisplay.illumination)
+            else -> null
+        }
+        if (cloudIllumination != null) {
+            // Restore the saved values for the UI only. Re-asserting manual
+            // brightness on every cloud pull reset the dash theme; automation
+            // and an explicit dirty change are the only paths that send now.
+            ClusterRepository.restoreDisplaySettings(
+                cloudIllumination,
+                state.optInt("tsl", currentDisplay.tsl),
+                state.optInt("regen", currentDisplay.regen),
+                state.optInt("ride_mode", currentDisplay.rideMode),
+            )
+        }
+        if (state.has("brightness_auto")) {
+            val autoBrightness = state.optBoolean("brightness_auto", false)
+            ClusterRepository.restoreBrightnessAuto(autoBrightness)
+            if (autoBrightness) ClusterRepository.syncAutomationBrightness(force = true)
         }
         // Overspeed settings are last-writer-wins by timestamp: a stale
         // cloud copy (e.g. the pre-fix default false, or a backup that
@@ -2572,12 +3063,13 @@ class ClusterService : Service() {
                 ClusterRepository.setHighSpeedAlert(
                     state.optBoolean("high_speed_alert", false))
             }
+            if (state.has("high_speed_auto")) {
+                ClusterRepository.setHighSpeedAlertAuto(
+                    state.optBoolean("high_speed_auto", true))
+            }
         } else {
             FrameLog.note(
                 "OVERSPEED cloud stale (cloudAt=$cloudSpeedAt localAt=$localSpeedAt) - keeping local")
-        }
-        if (state.has("brightness")) {
-            ClusterRepository.setBrightness(state.optInt("brightness", 3))
         }
         // Odometer round-trip: app-state carries it (uploaded every sync), so
         // restore it here — Home showed 0 km after an update until the bike
@@ -2598,6 +3090,36 @@ class ClusterService : Service() {
             averageFuelEconomy = state.optInt("economy_kmpl", 0),
             fuelBars = state.optInt("fuel_bars", 0),
         )
+        RideStore.adoptCloudLastReadings(
+            batteryVoltage = state.optDouble("battery_voltage", 0.0),
+            engineTempC = state.optInt("engine_temp_c", 0),
+            lastSeenMs = state.optLong("last_seen_ms", 0L),
+        )
+        // Personal ETA samples: uploaded with every app-state sync. Restore
+        // here (newer cloud wins) or an update/reinstall silently resets the
+        // calibration to 0 of 5 and the next upload erases the cloud copy.
+        if (state.has("nav_eta_samples")) {
+            val adopted = RideStore.adoptNavEtaSamplesFromCloud(
+                state.optString("nav_eta_samples", ""),
+                state.optLong("nav_eta_samples_updated_at", 0L))
+            if (adopted) {
+                FrameLog.note(
+                    "ETA samples restored from cloud (${RideStore.navEtaSamples().size})")
+            }
+        }
+        RideStore.adoptAnalyticsBaselineFromCloud(
+            state.optLong("analytics_baseline_ms", 0L))
+        if (state.has("eco_saver_seconds") || state.has("eco_saver_km")) {
+            EcoSaverStore.adoptCloudSnapshot(
+                seconds = state.optLong("eco_saver_seconds", 0L),
+                km = state.optDouble("eco_saver_km", 0.0),
+                litres = state.optDouble("eco_saver_litres", 0.0),
+            )
+        }
+        // Only release event-driven uploads after every guarded restore step
+        // has succeeded; a mid-restore exception leaves the gate closed.
+        accountStateRestored = true
+        return true
     }
 
     /** Cloud pull result: total rows in `jc_rides`, and rows newly restored. */
@@ -2617,6 +3139,60 @@ class ClusterService : Service() {
     private suspend fun restoreSignalsFromCloud(token: String): Int? {
         val doc = SupabaseClient.downloadSignalData(token) ?: return null
         return SignalRepository.mergeDocument(doc)
+    }
+
+    /**
+     * Back up learned signal samples to the cloud promptly: every newly
+     * found sample (recorder taps, guided passes, auto stops) and every
+     * sample clear lands here instead of waiting for the five-minute
+     * full-sync pass. Debounced - a burst of taps collapses into one upload
+     * a couple of seconds after the last change. When this session has not
+     * pulled the cloud document yet, restore first, so a prompt backup can
+     * never overwrite cloud samples with a not-yet-restored local doc.
+     */
+    fun scheduleSignalBackup() {
+        signalBackupJob?.cancel()
+        signalBackupJob = scope.launch {
+            delay(2_000L)
+            backupSignalsToCloud()
+        }
+    }
+
+    private suspend fun backupSignalsToCloud() = withContext(NonCancellable) {
+        signalUploadLock.withLock {
+            // Keep a recoverable on-disk copy before any cloud decision -
+            // also while signed out, where no upload happens at all. The
+            // snapshots in Downloads survive an app uninstall.
+            SignalSnapshot.save(applicationContext, SignalRepository.exportDocument())
+            val token = SupabaseClient.currentToken()
+            if (token.isNullOrBlank()) {
+                FrameLog.note("SIGNAL BACKUP skipped - sign in")
+                return@withLock
+            }
+            if (!signalRestored) {
+                val restored = restoreSignalsFromCloud(token)
+                if (restored == null) {
+                    // Cloud doc not pulled yet (offline/table missing): hold
+                    // the backup so local data can never overwrite samples
+                    // that have not been restored in this session.
+                    FrameLog.note("SIGNAL BACKUP held - cloud restore first")
+                    return@withLock
+                }
+                signalRestored = true
+                FrameLog.note("SIGNAL BACKUP restore first: $restored new rows")
+            }
+            val versionAtUpload = SignalRepository.version
+            if (versionAtUpload == lastSignalUploadVersion) return@withLock
+            val doc = SignalRepository.exportDocument()
+            SignalSnapshot.save(applicationContext, doc)
+            val error = SupabaseClient.uploadSignalData(doc, token)
+            if (error == null) {
+                lastSignalUploadVersion = versionAtUpload
+                FrameLog.note("SIGNAL BACKUP sent")
+            } else {
+                FrameLog.note("SIGNAL BACKUP failed: $error")
+            }
+        }
     }
 
     /**
@@ -2670,20 +3246,118 @@ class ClusterService : Service() {
         }
     }
 
-    fun sendBrightness(level: Int) {
-        // Same vehicle-control frame as the Display slider (the old
-        // RideLink-style buildBrightnessFrame layout was inconsistent with
-        // this cluster and contributed to erratic brightness).
-        val lvl = level.coerceIn(1, 5)
-        if (lvl == lastVoiceBrightnessSent) return
-        lastVoiceBrightnessSent = lvl
+    /** Debounce/coalesce rapid brightness taps and schedule retries while linking. */
+    @Volatile private var brightnessApplyJob: Job? = null
+
+    fun applyBrightnessLevel(level: Int, automated: Boolean = false) {
+        val target = level.coerceIn(1, 5)
+        brightnessApplyJob?.cancel()
+        brightnessApplyJob = scope.launch {
+            if (!waitForBrightnessWriteReady(8_000L)) {
+                ClusterRepository.brightnessStatus.value = "Connect cluster"
+                FrameLog.note(
+                    "BRIGHTNESS pending level=$target automated=$automated - link not ready")
+                return@launch
+            }
+            // A short quiet period merges fast segment taps into one BLE burst.
+            delay(180L)
+            val before = ClusterRepository.telemetry.value.backlightMode
+            val primarySent = writeBrightnessVehicleControl(target)
+            // Give the 0x10 telemetry frame time to echo the new backlight nibble.
+            delay(900L)
+            val reported = ClusterRepository.telemetry.value.backlightMode
+            val confirmed = brightnessFeedbackConfirmed(reported, target, before)
+            var fallbackSent = false
+            if (!confirmed) {
+                fallbackSent = writeBrightnessRawVehicleData(target)
+                delay(250L)
+            }
+            val sent = primarySent || fallbackSent
+            if (sent) {
+                ClusterRepository.markSettingsApplied()
+                ClusterRepository.setBrightnessDirty(false)
+                ClusterRepository.brightnessStatus.value =
+                    if (automated) "Auto · level $target" else "Level $target sent"
+                FrameLog.note(
+                    "BRIGHTNESS applied level=$target automated=$automated " +
+                        "before=$before reported=$reported confirmed=$confirmed " +
+                        "primary=$primarySent fallback=$fallbackSent")
+            } else {
+                ClusterRepository.brightnessStatus.value = "Not sent · retry"
+                FrameLog.note(
+                    "BRIGHTNESS TX failed level=$target automated=$automated - remains pending")
+            }
+        }
+    }
+
+    private suspend fun waitForBrightnessWriteReady(timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (connectionEstablished && gatt != null && writeChar != null) return true
+            delay(200L)
+        }
+        return connectionEstablished && gatt != null && writeChar != null
+    }
+
+    private suspend fun writeBrightnessVehicleControl(level: Int): Boolean {
+        val frame = ClusterControlFrames.buildVehicleControlFrame(
+            illumination = level, tsl = 0)
+        val first = write(frame)
+        delay(120L)
+        val second = write(frame)
+        return first || second
+    }
+
+    private suspend fun writeBrightnessRawVehicleData(level: Int): Boolean {
+        val frame = ClusterControlFrames.buildSmartXonnectBrightnessFrame(level)
+        val first = write(frame)
+        delay(120L)
+        val second = write(frame)
+        FrameLog.note("BRIGHTNESS raw SmartXonnect fallback level=$level")
+        return first || second
+    }
+
+    private fun brightnessFeedbackConfirmed(
+        reported: Int,
+        level: Int,
+        before: Int,
+    ): Boolean {
+        if (reported <= 0) return false
+        // U566 vehicle-control bytes are 0x60..0xA0, whose high nibble is 6..10.
+        val u566Nibble = 5 + level.coerceIn(1, 5)
+        // Raw SmartXonnect vehicle data uses 2..5 directly.
+        val rawLevel = level
+        // U546 brightness-specific bytes map levels 1..4 to 0x20..0x50.
+        val u546Nibble = when (level) {
+            1 -> 2
+            2 -> 3
+            3 -> 4
+            else -> 5
+        }
+        return reported == u566Nibble || reported == rawLevel || reported == u546Nibble ||
+            (before > 0 && reported != before)
+    }
+
+    private fun startBrightnessAutomationLoop() {
+        // The repository owns the schedule decision; this loop only wakes it so
+        // an app left open across 6 AM/PM changes the dash without a restart.
         scope.launch {
-            val frame = ClusterControlFrames.buildVehicleControlFrame(
-                illumination = lvl, tsl = 0)
-            write(frame)
-            delay(150L)
-            write(frame)
-            FrameLog.note("VOICE BRIGHTNESS level $lvl -> vehicle control frame")
+            while (isActive) {
+                delay(15_000L)
+                runCatching { ClusterRepository.syncAutomationBrightness() }
+            }
+        }
+    }
+
+    private fun scheduleBrightnessOnConnect() {
+        scope.launch {
+            // Let service discovery, CCCD and the first telemetry frames settle.
+            delay(2_500L)
+            if (ClusterRepository.brightnessAuto.value) {
+                ClusterRepository.syncAutomationBrightness(force = true)
+            } else if (ClusterRepository.isBrightnessDirty()) {
+                applyBrightnessLevel(ClusterRepository.illumination.value, automated = false)
+            }
         }
     }
 
@@ -2694,6 +3368,18 @@ class ClusterService : Service() {
      */
     fun showScreen(id: Int) {
         scope.launch {
+            if (id != TrafficScreen.DEFAULT && ClusterRepository.mirroring.value &&
+                ClusterRepository.navInstruction.value != null
+            ) {
+                FrameLog.note("SCREEN SWITCH blocked by active navigation id=$id")
+                return@launch
+            }
+            // Resolve the weather place before switching, for the same
+            // reason as the automatic weather show: geocoding latency must
+            // not leave the dash sitting on an empty weather screen.
+            val weatherPlace = if (id == TrafficScreen.WEATHER &&
+                ClusterRepository.weather.value != null
+            ) clusterPlaceLabel() else null
             ClusterRepository.trafficScreen.value = id
             write(buildScreenSwitch(id))
             delay(300L)
@@ -2702,7 +3388,10 @@ class ClusterService : Service() {
                 TrafficScreen.WEATHER -> {
                     val w = ClusterRepository.weather.value
                     if (w != null) {
-                        write(buildLocationFrame(clusterPlaceLabel()))
+                        val place = weatherPlace
+                            ?: ClusterPlace.label(
+                                null, Cities.byName(ClusterRepository.weatherCity.value).name)
+                        write(buildLocationFrame(place))
                         write(buildWeatherFrameWithCode(w.code, w.desc, w.aqi, w.rainPct))
                         sent = true
                     }
@@ -2715,11 +3404,11 @@ class ClusterService : Service() {
                         write(buildCricketFrame(
                             c.team1, c.team2, c.runs1, c.wickets1, c.overs1,
                             c.runs2, c.wickets2, c.overs2, c.state))
-                        val head = buildString {
-                            if (c.match.isNotBlank()) append(c.match.take(7)).append(' ')
-                            append(c.team1).append(" VS ").append(c.team2)
-                        }.take(17)
-                        write(buildNavText(head, 0x4C))
+                        val head = com.jupiterconnect.traffic.CricketSelection.displayLabel(c)
+                        write(buildNavText(
+                            com.jupiterconnect.nav.TextPager.pages(head).firstOrNull()
+                                ?: "${c.team1} VS ${c.team2}",
+                            0x4C))
                         delay(1500L)
                         val scoreLine = buildString {
                             append(c.team1).append(' ').append(c.runs1).append('/').append(c.wickets1)
@@ -2763,7 +3452,8 @@ class ClusterService : Service() {
         // more important than clearing a traffic screen.
         if ((ClusterRepository.mirroring.value &&
                 ClusterRepository.navInstruction.value != null) ||
-            phoneEventJob?.isActive == true || warmupNoticeJob?.isActive == true
+            phoneEventJob?.isActive == true || warmupNoticeJob?.isActive == true ||
+            signalCardShown
         ) return
         ClusterRepository.trafficScreen.value = TrafficScreen.DEFAULT
         write(buildScreenSwitch(TrafficScreen.DEFAULT))
@@ -2815,8 +3505,6 @@ class ClusterService : Service() {
     @Volatile private var lastCarbonByte = 0
     /** Last carbon byte actually written to the dash (mid-ride change detection). */
     @Volatile private var lastCarbonSentByte = 0
-    /** Last voice-brightness level actually written (repeat-command dedupe). */
-    @Volatile private var lastVoiceBrightnessSent = 0
 
     private fun carbonClusterByte(): Int {
         val kg = RideStore.carbonSavedKg
@@ -3028,10 +3716,49 @@ class ClusterService : Service() {
         // The cluster keeps the committed photo across links, so only a new
         // pick in the app (a new content key) starts a transfer. Re-announcing
         // on every connect/ignition kept restarting it from frame 0.
-        if (ClusterImageTransfer.hasImage && photoPending()) {
+        // Announce once per new link even if a previous link already committed
+        // the photo: this cluster sometimes drops the stored image on reconnect.
+        val freshLink = lastPhotoRequestMs < connectedAtMs
+        if (ClusterImageTransfer.hasImage && (photoPending() || freshLink)) {
             FrameLog.note("PHOTO init ${ClusterImageTransfer.frameCount} frames")
             photoInitAtMs = System.currentTimeMillis()
             write(ClusterImageTransfer.initFrame())
+        }
+    }
+
+    /**
+     * Back up the rider's 80x80 JPEG to Supabase so a reinstall or new phone
+     * restores the exact photo the dash already knows.
+     */
+    fun backupRiderPhoto() {
+        val token = SupabaseClient.currentToken() ?: return
+        val bytes = runCatching { File(filesDir, "rider_profile.jpg").readBytes() }.getOrNull()
+            ?: return
+        if (bytes.isEmpty()) return
+        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        scope.launch {
+            val err = SupabaseClient.uploadRiderPhoto(b64, token)
+            if (err != null) FrameLog.note("PHOTO cloud backup failed: $err")
+            else FrameLog.note("PHOTO cloud backup ok ${bytes.size} bytes")
+        }
+    }
+
+    /** Restore a cloud-backed rider photo and announce it to the cluster. */
+    fun restoreRiderPhotoFromCloud() {
+        val token = SupabaseClient.currentToken() ?: return
+        scope.launch {
+            val b64 = SupabaseClient.downloadRiderPhoto(token) ?: return@launch
+            val bytes = runCatching {
+                android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+            }.getOrNull() ?: return@launch
+            if (bytes.isEmpty()) return@launch
+            val local = runCatching { File(filesDir, "rider_profile.jpg").readBytes() }.getOrNull()
+            if (local != null && local.contentEquals(bytes)) return@launch
+            runCatching { File(filesDir, "rider_profile.jpg").writeBytes(bytes) }
+            if (ClusterImageTransfer.loadBytes(bytes)) {
+                FrameLog.note("PHOTO restored from cloud ${bytes.size} bytes")
+                ClusterRepository.setRiderPhotoReady(true)
+            }
         }
     }
 
@@ -3124,6 +3851,8 @@ class ClusterService : Service() {
         // A system teardown (onDestroy) is not a user action - keep the remembered
         // bike so the restarted service can redial it. An explicit Disconnect is
         // persisted so the restart never fights the user's choice.
+        pendingRideEndJob?.cancel()
+        pendingRideEndJob = null
         if (!fromDestroy) linkPrefs.edit().putBoolean(KEY_USER_DISCONNECTED, true).apply()
         connectWatchdog?.cancel()
         connectWatchdog = null
@@ -3137,7 +3866,7 @@ class ClusterService : Service() {
         // calls this, with no link at all). Always save automatically; no
         // confirmation is requested. A cached fix is saved immediately and a
         // fresh fix replaces it when the location provider returns one.
-        if (connectionEstablished || gatt != null) {
+        if (connectionEstablished) {
             saveParkedLocation(force = true, reportStatus = true)
         }
         stopGpsSpeed()
@@ -3146,10 +3875,17 @@ class ClusterService : Service() {
         RideStore.rememberLastConnected(ClusterRepository.telemetry.value)
         scheduleOdometerBackup()
         // A manual disconnect after a ride must still finalise that ride.
+        val endedRideStart = RideStore.activeRideStartMs()
         RideStore.onDisconnected()
+        com.jupiterconnect.travel.TravelSync.stopRecording()
         // Back it up immediately: waiting for the slow loop used to lose the
         // ride when the APK was updated or the process was killed right after.
         scope.launch { uploadPendingRides() }
+        com.jupiterconnect.travel.RidePlaceRecorder.captureEndAsync(
+            applicationContext, endedRideStart,
+        ) {
+            scope.launch { uploadPendingRides() }
+        }
         // An explicit Disconnect is the end of the journey - do not let a later
         // reconnect silently merge it back into a new ride.
         if (!fromDestroy) RideStore.discardResumableRide()
@@ -3277,6 +4013,8 @@ class ClusterService : Service() {
                     RideStore.pendingMapsEtaMinutes =
                         ClusterRepository.navInstruction.value?.etaMinutes?.takeIf { it > 0 } ?: -1
                     RideStore.onConnected()
+                    com.jupiterconnect.travel.TravelSync.startRecording()
+                    captureRideStartPlaceIfNeeded()
                     gatt = g
                     ClusterRepository.telemetry.value = ClusterRepository.telemetry.value.copy(
                         connected = true, address = g.device.address, error = null)
@@ -3291,6 +4029,8 @@ class ClusterService : Service() {
                 }
 
                 BluetoothProfile.STATE_DISCONNECTED -> {
+                    pendingRideEndJob?.cancel()
+                    pendingRideEndJob = null
                     Log.w(TAG, "GATT disconnected, status=$status")
                     settingsSentThisSession = false
                     FrameLog.endSession()
@@ -3437,10 +4177,13 @@ class ClusterService : Service() {
             }
             rebindNotificationListener()
             startKeepalive()
+            navRowDirty = true
+            lastNavControlAtMs = 0L
             startNavigationBridge()
             startTrafficBridge()
             startMediaKeyBridge()
             sendInitialClusterData()
+            scheduleBrightnessOnConnect()
         }
 
         /**
@@ -3554,17 +4297,16 @@ class ClusterService : Service() {
     /** Weather refresh runs off the keepalive loop (see startKeepalive). */
     private var weatherRefreshJob: kotlinx.coroutines.Job? = null
 
-    /** The limit stored on the cluster; 0 means the alert is disabled there. */
-    private fun currentOverspeedLimit(): Int =
-        if (ClusterRepository.highSpeedAlert.value) ClusterRepository.highSpeedAlertSpeed.value else 0
-
-    /** One keepalive with the current phone values and saved speed-alert limit. */
+    /**
+     * One keepalive with the current phone values. Byte 3 stays zero so the
+     * cluster never runs its own continuous alert alongside the app's timed
+     * 3-4 s burst.
+     */
     private suspend fun writeKeepalive(): Boolean = write(buildKeepalive(
             batteryPct = phoneBatteryPct(),
             signalBars = phoneSignalBars(),
             missedCalls = currentMissedCalls(),
             ambientTempC = clusterAmbientTempC(),
-            overspeedLimitKm = currentOverspeedLimit(),
         ))
 
     /** Push a changed speed-alert setting to the dash without waiting 2 s. */
@@ -3623,6 +4365,20 @@ class ClusterService : Service() {
                 // that long every 5 minutes can exceed the cluster's BLE
                 // supervision timeout and reads as a mid-ride disconnect.
                 val now = System.currentTimeMillis()
+                val shouldHaveNavBridge = ClusterRepository.mirroring.value &&
+                    ClusterRepository.navInstruction.value != null && connectionEstablished
+                if (shouldHaveNavBridge && (
+                        navJob?.isActive != true ||
+                            (lastNavControlAtMs > 0L && now - lastNavControlAtMs > 8_000L)
+                        )
+                ) {
+                    FrameLog.note("NAV WATCHDOG restart bridge (job=${navJob?.isActive}, age=${now - lastNavControlAtMs}ms)")
+                    navJob?.cancel()
+                    navJob = null
+                    navRowDirty = true
+                    lastNavControlAtMs = now
+                    startNavigationBridge()
+                }
                 if (now - lastAmbientFetchMs > 300_000L &&
                     weatherRefreshJob?.isActive != true
                 ) {
@@ -3719,10 +4475,16 @@ class ClusterService : Service() {
                     FrameLog.note("APP STATE BACKUP held - cloud restore first")
                     return@launch
                 }
-                val err = SupabaseClient.uploadAppState(buildAppStateJsonSafe(), token)
-                FrameLog.note(
-                    if (err == null) "APP STATE BACKUP sent"
-                    else "APP STATE BACKUP failed: $err")
+                com.jupiterconnect.sync.ParkingPhotoBackup.sync(applicationContext, token)
+                val json = buildAppStateJsonSafe()
+                if (json == null) {
+                    FrameLog.note("APP STATE BACKUP skipped - JSON build failed")
+                } else {
+                    val err = SupabaseClient.uploadAppState(json, token)
+                    FrameLog.note(
+                        if (err == null) "APP STATE BACKUP sent"
+                        else "APP STATE BACKUP failed: $err")
+                }
             } else {
                 FrameLog.note("APP STATE BACKUP skipped - no token")
             }
@@ -3790,32 +4552,58 @@ class ClusterService : Service() {
                         // Fuel, service records and odometer are read-only here.
                         CloudGarageStore.pull(token)
                         if (!riderNameRestored) {
-                            restoreAccountStateFromCloud(token)
-                            riderNameRestored = true
+                            // Only mark done when the download actually
+                            // succeeded: one transient failure used to stop
+                            // every later restore (and hold every upload) for
+                            // the rest of the process.
+                            riderNameRestored = restoreAccountStateFromCloud(token)
                         }
                         checkServiceReminder()
                         backupOdometerToCloud(token)
+                        com.jupiterconnect.sync.ParkingPhotoBackup.sync(applicationContext, token)
                         // App-state (settings + counters + cold-start + parked
-                        // + fuel/odo). Check the result instead of dropping it,
-                        // so a failure is visible and retried on the next pass.
-                        val appStateJson = buildAppStateJsonSafe()
-                        val appStateError = SupabaseClient.uploadAppState(appStateJson, token)
-                        if (appStateError != null) {
-                            syncFailed = true
-                            FrameLog.note("APP STATE SYNC failed: $appStateError")
+                        // + fuel/odo). Never upload before the cloud document
+                        // has been read, and never replace it with an empty
+                        // object if JSON construction failed.
+                        var appStateError: String? =
+                            if (accountStateRestored) null else "restore pending"
+                        if (!accountStateRestored) {
+                            FrameLog.note("APP STATE SYNC held - restore did not succeed")
+                        } else {
+                            val appStateJson = buildAppStateJsonSafe()
+                            if (appStateJson == null) {
+                                appStateError = "JSON build failed"
+                                syncFailed = true
+                                FrameLog.note("APP STATE SYNC failed - JSON build")
+                            } else {
+                                appStateError = SupabaseClient.uploadAppState(appStateJson, token)
+                                if (appStateError != null) {
+                                    syncFailed = true
+                                    FrameLog.note("APP STATE SYNC failed: $appStateError")
+                                }
+                            }
                         }
                         // Signals: restore once per session, upload only when the
                         // local store changed. A missing table (migration 0003 not
                         // applied) just logs - it never fails the whole sync.
                         if (!signalRestored) {
-                            signalRestored = true
                             val restored = restoreSignalsFromCloud(token)
-                            FrameLog.note("SIGNAL SYNC restore " +
-                                (restored?.let { "$it new rows" } ?: "skipped"))
+                            if (restored == null) {
+                                // Cloud copy not pulled (offline/token/table):
+                                // uploading now would overwrite it with a
+                                // local document that may be missing rows.
+                                FrameLog.note("SIGNAL SYNC restore failed - upload held")
+                            } else {
+                                signalRestored = true
+                                FrameLog.note("SIGNAL SYNC restore $restored new rows")
+                            }
                         }
-                        if (SignalRepository.version != lastSignalUploadVersion) {
+                        if (signalRestored &&
+                            SignalRepository.version != lastSignalUploadVersion) {
+                            val signalDoc = SignalRepository.exportDocument()
+                            SignalSnapshot.save(applicationContext, signalDoc)
                             val signalError = SupabaseClient.uploadSignalData(
-                                SignalRepository.exportDocument(), token)
+                                signalDoc, token)
                             if (signalError == null) {
                                 lastSignalUploadVersion = SignalRepository.version
                             } else {
@@ -3887,9 +4675,8 @@ class ClusterService : Service() {
     }
 
     /** Never let a bad number abort app-state sync; org.json throws on NaN. */
-    private fun buildAppStateJsonSafe(): JSONObject =
-        runCatching { sanitizeNonFinite(buildAppStateJson()) }
-            .getOrDefault(JSONObject())
+    private fun buildAppStateJsonSafe(): JSONObject? =
+        runCatching { sanitizeNonFinite(buildAppStateJson()) }.getOrNull()
 
     private fun sanitizeNonFinite(o: JSONObject): JSONObject {
         val keys = o.keys().asSequence().toList()
@@ -3915,6 +4702,7 @@ class ClusterService : Service() {
         o.put("economy_kmpl", last.averageFuelEconomy)
         o.put("battery_voltage", last.batteryVoltage)
         o.put("engine_temp_c", last.engineTempC)
+        o.put("last_seen_ms", RideStore.lastSeenMs.value)
         RideStore.parkedLocation.value?.let { p ->
             o.put("parked_lat", p.lat)
             o.put("parked_lng", p.lng)
@@ -3922,6 +4710,13 @@ class ClusterService : Service() {
             o.put("parked_accuracy_m", p.accuracyM.toDouble())
             o.put("parked_approximate", p.approximate)
         }
+        ParkingRepository.spot.value?.let { p ->
+            o.put("parking_note", p.note)
+            o.put("parking_reminder_at_ms", p.reminderAtMs)
+            o.put("parking_extras_updated_at", p.extrasUpdatedAtMs)
+        }
+        o.put("parking_photo_path",
+            com.jupiterconnect.sync.ParkingPhotoBackup.cachedCloudPath(applicationContext))
         o.put("navigation_mirroring", ClusterRepository.mirroring.value)
         o.put("phone_mirroring", ClusterRepository.phoneMirroring.value)
         // Greeting travels with the account so an app update never loses it.
@@ -3931,16 +4726,20 @@ class ClusterService : Service() {
         // make the scooter look cold again and re-show READY TO GO.
         o.put("warmup_last_run_ms", RideStore.warmupLastRunMs)
         o.put("warmup_completed_day", RideStore.warmupCompletedDay)
+        o.put("cold_start_count", ColdStartStore.totalCount)
+        o.put("cold_start_events", ColdStartStore.exportJson())
         warmupNoticePrefs().getString("last_day", null)?.let {
             o.put("warmup_notice_day", it)
         }
         o.put("high_speed_alert", ClusterRepository.highSpeedAlert.value)
         o.put("high_speed_limit", ClusterRepository.highSpeedAlertSpeed.value)
         o.put("high_speed_alert_at", ClusterRepository.speedAlertLocalAt())
+        o.put("high_speed_auto", ClusterRepository.highSpeedAlertAuto.value)
         // Display brightness/settings + voice brightness travel with the
         // account too: an update must never reset them to defaults (and
         // then upload those defaults over the cloud copy).
         o.put("brightness", ClusterRepository.brightness.value)
+        o.put("brightness_auto", ClusterRepository.brightnessAuto.value)
         val appliedNow = ClusterRepository.appliedSettings.value
         o.put("illumination", appliedNow.illumination)
         o.put("tsl", appliedNow.tsl)
@@ -3951,6 +4750,12 @@ class ClusterService : Service() {
         // makes the values auditable and available before rides are restored.
         o.put("personal_eta_factor", RideAnalytics.personalEtaFactor(
             RideStore.navEtaSamples(), RideStore.rides.value))
+        // The raw samples travel too: only the derived factor was uploaded
+        // before, so a reinstall reset Personal ETA to 0 of 5 for good.
+        o.put("nav_eta_samples",
+            RideStore.serializeNavEtaSamples(RideStore.navEtaSamples()))
+        o.put("nav_eta_samples_updated_at", RideStore.navEtaSamplesUpdatedAtMs)
+        o.put("analytics_baseline_ms", RideStore.analyticsBaselineMs)
         RideAnalytics.mileageTrend(FuelLogStore.fills.value)?.let { t ->
             o.put("mileage_ewma", t.ewma)
             o.put("mileage_mean", t.mean)
@@ -3984,6 +4789,8 @@ class ClusterService : Service() {
             currentOdometerKm = liveKm,
             nowMs = System.currentTimeMillis(),
             lastRideOdoKm = RideStore.lastRideOdoKm,
+            monthOdoBaseKey = RideStore.monthOdoBaseKey,
+            monthOdoBaseKm = RideStore.monthOdoBaseKm,
         )
         val monthlyJson = JSONObject()
         monthly.forEach { (key, km) -> monthlyJson.put(key.toString(), km) }
@@ -3997,9 +4804,16 @@ class ClusterService : Service() {
         o.put("lifetime_mileage_kmpl",
             if (liters > 0) lifetimeKm / liters else 0.0)
         o.put("carbon_estimate_kg", RideStore.carbonSavedKg)
+        EcoSaverStore.snapshot().let { eco ->
+            o.put("eco_saver_seconds", eco.seconds)
+            o.put("eco_saver_km", eco.km)
+            o.put("eco_saver_litres", eco.litresSaved)
+        }
         o.put("service_interval_km", SERVICE_INTERVAL_KM)
         o.put("service_reminder_from_km", SERVICE_REMINDER_FROM_KM)
         o.put("service_reminder_step_km", SERVICE_REMINDER_STEP_KM)
+        o.put(com.jupiterconnect.sync.CloudPrefs.BUNDLE_KEY,
+            com.jupiterconnect.sync.CloudPrefs.export(applicationContext))
         return o
     }
 
@@ -4007,15 +4821,27 @@ class ClusterService : Service() {
      * navigation bridge: one instruction in, two cluster frames out.
      * The control frame is a liveness signal, so it is re-sent every 1.5 s
      * for as long as a route is active. The text row alternates nothing -
-     * the cluster renders distance itself from the control frame.
+     * the cluster renders distance itself from the control frame - except
+     * roundabout exits, whose text toggles EXIT line <-> ROUNDABOUT.
      */
     private fun startNavigationBridge() {
         if (navJob?.isActive == true) return
         navJob = scope.launch {
-            var scrollOffset = 0
-            var lastLine = ""
             var lastReply: String? = null
+            var lastIncidentShown: String? = null
+            val roundaboutAlt = com.jupiterconnect.nav.RoundaboutAlternator()
+            val distanceTracker = com.jupiterconnect.nav.ManeuverDistanceTracker()
+            var pagerSource = ""
+            var pagerPages = emptyList<String>()
+            var pageIndex = 0
+            var pageStartedAt = 0L
+            var lastControlAt = 0L
+            var lastControlKey = ""
+            var lastTickAt = System.currentTimeMillis()
             while (isActive) {
+              try {
+                val loopNow = System.currentTimeMillis()
+                lastTickAt = loopNow
                 // Personal correction from real rides; neutral until 5 rides
                 // carry a Maps ETA, and always bounded.
                 val etaFactor = RideAnalytics.personalEtaFactor(
@@ -4043,84 +4869,255 @@ class ClusterService : Service() {
                     lastSignalText = ""
                     navRowDirty = true
                 }
+                // No-navigation signal card: release it once the junction
+                // is passed - but never blank over a live phone card or the
+                // speed-alert burst, which own the rows right now.
+                if (signal == null && !phoneActive && !alertActive) {
+                    stopSignalCard()
+                }
                 if (reply != null && !alertActive && !phoneActive) write(buildNavText(reply))
                 // The reply owned the row; release it once it expires so the
                 // nav text is not ignored as an identical rewrite.
                 if (lastReply != null && reply == null) navRowDirty = true
                 lastReply = reply
-                if (ClusterRepository.mirroring.value) {
-                    ClusterRepository.navInstruction.value?.let { step ->
-                        val distance = step.distanceMeters.coerceAtLeast(0)
+                val navStep = if (ClusterRepository.mirroring.value)
+                    ClusterRepository.navInstruction.value else null
+                if (navStep != null) {
+                    // Real navigation owns the countdown row now; a card
+                    // opened moments earlier without nav must not linger.
+                    if (!phoneActive && !alertActive) stopSignalCard()
+                    navStep.let { step ->
+                        // Navigation often starts after the BLE link, when
+                        // the ride's Maps ETA was already frozen at -1: capture
+                        // the first ETA seen live so the ride still counts
+                        // toward the personal-ETA calibration.
+                        RideStore.captureMapsEtaForActiveRide(step.etaMinutes)
+                        val nowMs = System.currentTimeMillis()
+                        val maneuverKey = "${step.pictogram}|${step.title}|${step.street}"
+                        val rawDistance = step.distanceMeters.takeIf { it >= 0 }
+                        distanceTracker.onObservation(rawDistance, maneuverKey, nowMs)
+                        val speedKmh = ClusterRepository.telemetry.value.speedKmh
+                        val distance = distanceTracker.advance(speedKmh, nowMs)
                         val remaining = step.remainingMeters.coerceAtLeast(0)
                         val eta = if (step.etaMinutes > 0)
                             RideAnalytics.adjustedEta(step.etaMinutes, etaFactor)
                         else step.etaMinutes
                         val line = step.displayLine
-                        val long = line.length > com.jupiterconnect.nav.NavScroll.WIDTH
-                        // The control frame keeps the map screen alive. It must
-                        // keep flowing during the over-speed burst too: without
-                        // it the dash falls back to the theme screen and the
-                        // alert no longer overlaps the map at the bottom.
-                        write(buildNavControl(
-                            distance,
-                            eta,
-                            remaining,
-                            step.pictogram,
-                            lines = if (long) 2 else 1,
-                        ))
-                        if (alertActive) {
-                            // The alert card owns the text area for its few
-                            // seconds. Skip the text rows (a rewrite would
-                            // replace it) and release the nav row afterwards.
-                            navRowDirty = true
-                        } else if (reply == null && signal != null) {
-                            writeSignalRow(signal.first, signal.second)
-                        } else if (reply == null) {
-                            if (line != lastLine) {
-                                lastLine = line
-                                scrollOffset = 0
-                            }
-                            if (!phoneActive) {
-                                val window = com.jupiterconnect.nav.NavScroll.window(line, scrollOffset)
-                                // The dash latches the first text of a frame pair
-                                // and ignores later identical writes. A blank
-                                // frame releases it - needed for each scrolled
-                                // window and once after any other card.
-                                if (navRowDirty || (long && scrollOffset > 0)) {
+                        // Roundabout exits always show the exit number; the
+                        // alternator retained its API but no longer hides the
+                        // exit behind the bare ROUNDABOUT word.
+                        val shownLine = roundaboutAlt.shownLine(line, nowMs)
+                        if (shownLine != pagerSource) {
+                            pagerSource = shownLine
+                            pagerPages = com.jupiterconnect.nav.TextPager.pages(shownLine)
+                            pageIndex = 0
+                            pageStartedAt = nowMs
+                        }
+                        val pagedLine = com.jupiterconnect.nav.TextPager.pageAt(
+                            pagerPages, nowMs - pageStartedAt) ?: shownLine.take(17)
+                        // Google-published incidents get one 4 s slot per 16 s.
+                        // Signal countdown still outranks them (handled below).
+                        val incidentSlot = nowMs / 4_000L
+                        val incidents = step.incidents
+                        val incident = if (incidents.isNotEmpty() && incidentSlot % 4L == 0L) {
+                            incidents[(incidentSlot / 4L).toInt().mod(incidents.size)]
+                        } else null
+                        if (incident != lastIncidentShown) navRowDirty = true
+                        lastIncidentShown = incident
+                        val controlDue = navRowDirty ||
+                            maneuverKey != lastControlKey ||
+                            nowMs - lastControlAt >= 900L
+                        // During the overspeed burst the alert owns both the
+                        // text row and nav-assist bar; fireSpeedAlert() has
+                        // already sent nav-off. Calls keep 0x4E alive but do
+                        // not write 0x4F (the genuine 0x43 caller card owns
+                        // the bottom area).
+                        if (!alertActive && controlDue) {
+                            write(buildNavControl(
+                                distance,
+                                eta,
+                                remaining,
+                                step.pictogram,
+                                lines = if (pagerPages.size > 1) 2 else 1,
+                            ))
+                            lastControlAt = nowMs
+                            lastNavControlAtMs = nowMs
+                            lastControlKey = maneuverKey
+                        }
+                        when {
+                            alertActive -> navRowDirty = true
+                            reply != null -> Unit
+                            signal != null -> writeSignalRow(signal.text, signal.secondsLeft)
+                            phoneActive -> navRowDirty = true
+                            else -> {
+                                val textToSend = incident ?: pagedLine
+                                if (navRowDirty) {
                                     write(buildNavText(""))
-                                    delay(120L)
+                                    delay(80L)
                                     navRowDirty = false
                                 }
-                                write(buildNavText(window))
-                                if (long) scrollOffset += 2
-                            } else {
-                                navRowDirty = true
+                                write(buildNavText(textToSend))
                             }
                         }
                     }
+                } else {
+                    // Route ended or mirroring off: the next roundabout
+                    // starts its alternation from the exit line again.
+                    roundaboutAlt.reset()
+                    distanceTracker.reset()
+                    pagerSource = ""
+                    pagerPages = emptyList()
+                    pageIndex = 0
+                    lastControlKey = ""
+                    if (signal != null) {
+                        // No route owns the dash: a dummy navigation shows
+                        // the same phase seconds in the same place as Maps on.
+                        startSignalCardJob(signal)
+                    }
                 }
-                delay(1500)
+                delay(500L)
+              } catch (ce: kotlinx.coroutines.CancellationException) {
+                  throw ce
+              } catch (e: Exception) {
+                  FrameLog.note("NAV bridge error: ${e.message?.take(80)}")
+                  delay(500L)
+              }
             }
         }
+    }
+
+    /** One cluster countdown: header text, direction cycle and its junction. */
+    private data class SignalDisplay(
+        val text: String,
+        val secondsLeft: Int,
+        val junctionId: String,
+        val junctionName: String,
+        val directions: String,
+    )
+
+    private fun logSignalState(key: String, msg: String) {
+        if (key == lastSignalLogKey) return
+        lastSignalLogKey = key
+        FrameLog.note(msg)
+    }
+
+    /**
+     * When the held fix is too stale to trust a 500 m entry, hunt a fresh
+     * one (fused first - it delivers screen-off under the location FGS
+     * type where the plain stream goes silent). Throttled: the countdown
+     * loops every ~1.5 s and must not hunt continuously.
+     */
+    private fun maybeHuntSignalFix(nowMs: Long) {
+        val fixAgeMs = if (liveFixTimeMs > 0L) nowMs - liveFixTimeMs
+            else nowMs - liveFixAtMs
+        if (fixAgeMs < 15_000L) return
+        if (nowMs - lastSignalHuntAtMs < 20_000L) return
+        lastSignalHuntAtMs = nowMs
+        scope.launch { runCatching { huntFreshLocation(8_000L) } }
     }
 
     /**
      * Compact countdown for the next learned signal, or null when none is
      * near or the model is not confident. Runs on the nav bridge's loop.
+     *
+     * The freshest fix wins: provider caches (passive = Maps' own fixes
+     * while navigating) are adopted first, because our 2 s stream can be
+     * throttled to silence screen-off, which used to hide the whole
+     * approach. Every refusal is logged once per state change so the
+     * frame log shows exactly why a ride displayed nothing.
      */
-    private fun signalLineText(nowMs: Long): Pair<String, Int>? {
-        val fix = liveLatLng ?: return null
-        if (nowMs - liveFixAtMs > 60_000L) return null
-        val junction = SignalRepository.nearest(fix.first, fix.second, 500.0) ?: return null
-        val model = SignalRepository.modelFor(junction.id, Side.of(lastBearingDeg), nowMs)
-            ?: return null
-        val p = model.predict(nowMs)
-        val text = when (p.phase) {
-            Phase.RED -> "RED ${p.secondsLeft}s"
-            Phase.GREEN -> "GREEN ${p.secondsLeft}s"
-            Phase.AMBER -> "AMBER ${p.secondsLeft}s"
+    private fun signalLineText(nowMs: Long): SignalDisplay? {
+        refreshLiveLocationNow()
+        val fix = liveLatLng
+        if (fix == null) {
+            logSignalState("nofix", "SIGNAL cluster: no live fix")
+            return null
         }
-        return text to p.secondsLeft
+        val within = SignalRepository.junctionsWithin(fix.first, fix.second, 500.0)
+        // TNGOS and IRDAI sit ~170 m apart on the same road. Project onto
+        // the travel heading so the NEXT signal ahead wins, never a farther
+        // junction that merely happens to have a model for this compass side.
+        val chosen = SignalJunctionSelector.select(
+            fix.first, fix.second, lastBearingDeg, within,
+            eligible = { j, d -> signalApproachEligible(j.id, d, nowMs) },
+            currentJunctionId = signalCardJunctionId,
+        )
+        if (chosen == null) {
+            val held = within.firstOrNull()
+            if (held == null) {
+                logSignalState("far", "SIGNAL cluster: no junction within 500m")
+                maybeHuntSignalFix(nowMs)
+            } else {
+                logSignalState("held:${held.id}",
+                    "SIGNAL cluster: ${held.name} held (passed, parked or off heading)")
+            }
+            return null
+        }
+        val fixAgeMs = if (liveFixTimeMs > 0L) nowMs - liveFixTimeMs
+            else nowMs - liveFixAtMs
+        if (fixAgeMs > 90_000L) {
+            logSignalState("stale:${chosen.id}",
+                "SIGNAL cluster: stale fix ${fixAgeMs / 1000}s at ${chosen.name}")
+            maybeHuntSignalFix(nowMs)
+            return null
+        }
+        val side = Side.of(lastBearingDeg)
+        val navManeuver = ClusterRepository.navInstruction.value
+        val turnKind = com.jupiterconnect.nav.SignalMovementPolicy.classify(
+            navManeuver?.title, navManeuver?.pictogram)
+        val movement = when (turnKind) {
+            com.jupiterconnect.nav.SignalTurnKind.LEFT,
+            com.jupiterconnect.nav.SignalTurnKind.SLIGHT_LEFT -> Movement.LEFT
+            com.jupiterconnect.nav.SignalTurnKind.RIGHT,
+            com.jupiterconnect.nav.SignalTurnKind.SLIGHT_RIGHT -> Movement.RIGHT
+            com.jupiterconnect.nav.SignalTurnKind.STRAIGHT,
+            com.jupiterconnect.nav.SignalTurnKind.FREE_LEFT -> Movement.STRAIGHT
+            else -> Movement.UNKNOWN
+        }
+        // Junction-arbitrated prediction: never GREEN here while a sibling
+        // approach at the SAME junction owns the green.
+        val models = SignalRepository.modelsFor(chosen.id, nowMs, movement)
+        val p = predictForSide(models, side, nowMs)
+        if (turnKind == com.jupiterconnect.nav.SignalTurnKind.FREE_LEFT) {
+            val header = com.jupiterconnect.nav.SignalMovementPolicy.header(
+                turnKind, p?.phase?.name, p?.secondsLeft ?: 0)
+            logSignalState("freeleft:${chosen.id}:$side",
+                "SIGNAL cluster: free-left ${chosen.name} model=${p != null}")
+            return SignalDisplay(
+                header,
+                p?.secondsLeft ?: 0, chosen.id, chosen.name,
+                SignalCardPlan.directionLine(models, nowMs, chosen.missingSide),
+            )
+        }
+        if (p != null) {
+            val header = com.jupiterconnect.nav.SignalMovementPolicy.header(
+                turnKind, p.phase.name, p.secondsLeft)
+                .ifBlank { SignalCardPlan.header(p.phase, p.secondsLeft) }
+            logSignalState("show:${chosen.id}:$side:$turnKind",
+                "SIGNAL cluster: showing ${chosen.name} $side $turnKind ${p.phase} ${p.secondsLeft}s")
+            return SignalDisplay(
+                header,
+                p.secondsLeft, chosen.id, chosen.name,
+                SignalCardPlan.directionLine(models, nowMs, chosen.missingSide),
+            )
+        }
+        logSignalState("nomodel:${chosen.id}:$side:$turnKind",
+            "SIGNAL cluster: no model ${chosen.name} side=$side " +
+                "bearing=${lastBearingDeg.toInt()} modelled=${models.keys}")
+        return null
+    }
+
+    /**
+     * True while the rider is still approaching junction [id]. The countdown
+     * must not linger once the junction was passed (the distance grew past
+     * the closest point seen) or while idling far from it (parked inside the
+     * radius for minutes). State resets after a minute without a sighting so
+     * every visit starts a fresh approach; a red light keeps the card because
+     * it is close (under 200 m) even when standing still.
+     */
+    private fun signalApproachEligible(id: String, d: Double, nowMs: Long): Boolean {
+        signalApproachLifecycle.resetForRide(RideStore.activeRideStartMs())
+        return signalApproachLifecycle.eligible(id, d, nowMs)
     }
 
     /**
@@ -4142,45 +5139,91 @@ class ClusterService : Service() {
     }
 
     /**
-     * Same countdown on the theme screen when no navigation is active: row 1
-     * names the junction, row 2 counts. The traffic bridge owns those rows, so
-     * the countdown outranks the rotating screens while approaching.
+     * No-navigation signal countdown via a DUMMY navigation: while no route is
+     * active and the rider approaches a learned junction, send the same 0x4E
+     * control/0x4F text frames real navigation uses so the seconds appear in
+     * the exact place they do with Maps on. [writeSignalRow] is unchanged and
+     * shared by both paths, so the timing is byte-identical.
+     *
+     * A real route always wins: starting Maps navigation cancels this job at
+     * once, and this job refuses to run while a route is active, so it can
+     * never disturb signal timing during navigation.
      */
-    private suspend fun writeThemeSignalRow(text: String, secondsLeft: Int) {
-        val junction = liveLatLng?.let { SignalRepository.nearest(it.first, it.second, 500.0) }
-        val now = System.currentTimeMillis()
-        if (text == lastThemeSignalText) return
-        if (now - lastThemeSignalWriteAt < 1_000L) return
-        if (junction?.id != themeSignalJunctionId) {
-            // Like the traffic screens: select the screen first, then write
-            // its rows - bare row writes on whatever screen is up may not
-            // render at all.
-            ClusterRepository.trafficScreen.value = TrafficScreen.DEFAULT
-            write(buildScreenSwitch(TrafficScreen.DEFAULT))
-            delay(300L)
-            write(buildNavText("", OutboundId.MESSAGE_ROW1))
-            delay(60L)
-            write(buildNavText((junction?.name ?: "SIGNAL")
-                .take(com.jupiterconnect.nav.NavScroll.WIDTH), OutboundId.MESSAGE_ROW1))
-            themeSignalJunctionId = junction?.id ?: ""
+    private fun startSignalCardJob(first: SignalDisplay) {
+        if (signalCardJob?.isActive == true) return
+        if (navActiveNow()) return
+        signalCardShown = true
+        signalCardJunctionId = first.junctionId
+        FrameLog.note("SIGNAL DUMMY NAV open ${first.junctionId} ${first.text}")
+        signalCardJob = scope.launch {
+            val me = coroutineContext[Job]
+            var repeatMs = 1_500L
+            var exitReason = "approach ended"
+            try {
+                while (isActive) {
+                    if (navActiveNow()) {
+                        exitReason = "real navigation took over"
+                        break
+                    }
+                    if (phoneEventJob?.isActive == true) {
+                        exitReason = "phone card"
+                        break
+                    }
+                    if (speedAlertBurst) {
+                        exitReason = "speed alert"
+                        break
+                    }
+                    val fresh = signalLineText(System.currentTimeMillis())
+                    if (fresh == null) {
+                        exitReason = "no prediction"
+                        break
+                    }
+                    if (fresh.junctionId != signalCardJunctionId) {
+                        signalCardJunctionId = fresh.junctionId
+                        FrameLog.note("SIGNAL DUMMY NAV junction ${fresh.junctionId}")
+                    }
+                    // Same 0x4E control frame as real navigation (straight
+                    // arrow, zero distance) keeps the dash in nav-assist mode.
+                    val ok = write(buildNavControl(
+                        0, 0, 0, com.jupiterconnect.nav.Pictograms.CONTINUE_STRAIGHT))
+                    writeSignalRow(fresh.text, fresh.secondsLeft)
+                    repeatMs = if (ok) 1_500L else (repeatMs * 2).coerceAtMost(3_000L)
+                    delay(repeatMs)
+                }
+            } finally {
+                FrameLog.note("SIGNAL DUMMY NAV exit $exitReason")
+                withContext(NonCancellable) {
+                    if (phoneEventJob?.isActive != true && !speedAlertBurst &&
+                        !navActiveNow()
+                    ) {
+                        runCatching {
+                            write(buildNavText(""))
+                            delay(120L)
+                            write(buildNavOffFrame())
+                        }
+                    } else {
+                        navRowDirty = true
+                    }
+                }
+                signalCardShown = false
+                signalCardJunctionId = ""
+                if (signalCardJob === me) signalCardJob = null
+            }
         }
-        write(buildNavText("", OutboundId.MESSAGE_ROW2))
-        delay(60L)
-        write(buildNavText(text.take(com.jupiterconnect.nav.NavScroll.WIDTH),
-            OutboundId.MESSAGE_ROW2))
-        lastThemeSignalText = text
-        lastThemeSignalWriteAt = now
-        themeSignalShown = true
     }
 
-    /** Hand the theme rows back once the junction is behind us. */
-    private suspend fun releaseThemeSignalRow() {
-        if (!themeSignalShown) return
-        write(buildNavText("", OutboundId.MESSAGE_ROW1))
-        write(buildNavText("", OutboundId.MESSAGE_ROW2))
-        themeSignalShown = false
-        lastThemeSignalText = ""
-        themeSignalJunctionId = ""
+    /** 0x4E with the navigating flag cleared: leave dummy-navigation mode. */
+    private fun buildNavOffFrame(): ByteArray = ByteArray(20).apply {
+        this[0] = 0x5A
+        this[1] = OutboundId.NAVIGATION_CONTROL.toByte()
+        this[11] = 0
+        this[19] = 0xFF.toByte()
+    }
+
+    /** End the dummy-navigation signal job; its cleanup releases the nav row. */
+    private fun stopSignalCard() {
+        signalCardJob?.cancel()
+        signalCardJob = null
     }
 
     /** Cluster media buttons (0x6B byte 2) drive Android's media session. */
@@ -4244,7 +5287,9 @@ class ClusterService : Service() {
                         .getOrNull() ?: continue
                     if (l.time > 0L) {
                         out += LocationEvidence(
-                            l.latitude, l.longitude, l.time, l.accuracy, source)
+                            l.latitude, l.longitude, l.time, l.accuracy, source,
+                            bearingDeg = if (l.hasBearing()) l.bearing else -1f,
+                            speedMps = if (l.hasSpeed()) l.speed else -1f)
                     }
                 }
             }
@@ -4262,10 +5307,13 @@ class ClusterService : Service() {
         // rider to the ride's starting point (the old code adopted it anyway
         // and stamped it "just received", pinning weather to one place).
         if (freshest.fixTimeMs <= liveFixTimeMs) return
+        val prev = liveLatLng
         liveLatLng = freshest.lat to freshest.lon
         liveFixTimeMs = freshest.fixTimeMs
         liveFixAtMs = System.currentTimeMillis()
         gpsAccuracyM = freshest.accuracyM
+        updateBearing(prev, freshest.lat, freshest.lon,
+            freshest.bearingDeg, freshest.speedMps)
     }
 
     /**
@@ -4351,10 +5399,14 @@ class ClusterService : Service() {
         // the location foreground-service type.
         val fused = fusedCurrentLocation()
         if (fused != null && fused.time > huntStartFixMs) {
+            val prev = liveLatLng
             liveLatLng = fused.latitude to fused.longitude
             liveFixTimeMs = fused.time
             liveFixAtMs = System.currentTimeMillis()
             if (fused.hasAccuracy()) gpsAccuracyM = fused.accuracy
+            updateBearing(prev, fused.latitude, fused.longitude,
+                if (fused.hasBearing()) fused.bearing else -1f,
+                if (fused.hasSpeed()) fused.speed else -1f)
             FrameLog.note(
                 "WEATHER hunt fused acc=${fused.accuracy.toInt()}m " +
                     "ageMin=${(System.currentTimeMillis() - fused.time) / 60_000L}")
@@ -4441,7 +5493,15 @@ class ClusterService : Service() {
      * city is used only when every source fails - never as the default
      * answer for every place.
      */
-    private suspend fun reverseGeocodePlace(lat: Double, lng: Double): String? {
+    // Bounded: the Android geocoder can hang for many seconds on this OEM
+    // and the OSM fallback allows ~18 s of socket timeouts; together they
+    // once ate the whole 10 s weather hold, so the place row never showed.
+    // Past the bound the caller falls back to the nearby cached place or
+    // the fallback city - a name always goes out, never a blank row.
+    private suspend fun reverseGeocodePlace(lat: Double, lng: Double): String? =
+        withTimeoutOrNull(6_000L) { reverseGeocodePlaceBounded(lat, lng) }
+
+    private suspend fun reverseGeocodePlaceBounded(lat: Double, lng: Double): String? {
         val android = withContext(Dispatchers.IO) {
             if (!Geocoder.isPresent()) {
                 FrameLog.note("PLACE geocoder absent")
@@ -4464,7 +5524,7 @@ class ClusterService : Service() {
                         ) + lineTokens).map { it.trim() }
                             .firstOrNull {
                                 it.isNotBlank() && it.any(Char::isLetter) &&
-                                    !isPlusCodeText(it)
+                                    !isPlusCodeText(it) && !isCoordinateLikeText(it)
                             }
                     }
             }
@@ -4494,16 +5554,154 @@ class ClusterService : Service() {
         val fallback = Cities.byName(ClusterRepository.weatherCity.value).name
         val name = reverseGeocodePlace(lat, lng)
         if (name != null) {
-            lastGoodPlace = name
-            lastGoodPlaceLat = lat
-            lastGoodPlaceLng = lng
-            return ClusterPlace.label(name, fallback)
+            val labelled = ClusterPlace.label(name, fallback)
+            // Cache only names the dash will actually render; a rejected
+            // (coordinate-like) name must not poison the nearby fallback.
+            if (labelled == name) {
+                lastGoodPlace = name
+                lastGoodPlaceLat = lat
+                lastGoodPlaceLng = lng
+            }
+            return labelled
         }
         val nearby = lastGoodPlace?.takeIf {
             kotlin.math.abs(lat - lastGoodPlaceLat) < 0.02 &&
                 kotlin.math.abs(lng - lastGoodPlaceLng) < 0.02
         }
         return ClusterPlace.label(nearby, fallback)
+    }
+
+    /**
+     * Edge-triggered fault/reminder cards on the message pair: check-engine
+     * (MIL), fuel-sensor and ISG faults on their rising edge, sustained
+     * charging-low while revving, and an indicator left on at riding speed.
+     * Never steals the dash from a phone card, the signal card or the
+     * overspeed burst; DND is honoured inside sendPhoneEvent.
+     */
+    private fun checkFaultCards(t: Telemetry) {
+        val now = System.currentTimeMillis()
+        val clearToSend = phoneEventJob?.isActive != true &&
+            signalCardJob?.isActive != true && !speedAlertBurst
+        if (t.milOn && !prevMilOn && clearToSend) {
+            val text = if (t.milBlinkCode > 0) {
+                "CHECK ENGINE CODE ${t.milBlinkCode}"
+            } else {
+                "CHECK ENGINE"
+            }
+            sendPhoneEvent(
+                isCall = false, text = text, holdMs = 8_000L, senderName = "FAULT",
+            )
+        }
+        prevMilOn = t.milOn
+        if (t.fuelSensorFault && !prevFuelSensorFault && clearToSend) {
+            sendPhoneEvent(
+                isCall = false, text = "FUEL SENSOR FAULT", holdMs = 8_000L,
+                senderName = "FAULT",
+            )
+        }
+        prevFuelSensorFault = t.fuelSensorFault
+        // ISG blink code: value-gated twin of the MIL card. A bike that never
+        // reports a non-zero code sees no behaviour change at all.
+        if (t.isgBlinkCode > 0 && prevIsgBlinkCode == 0 && clearToSend) {
+            sendPhoneEvent(
+                isCall = false, text = "ISG FAULT CODE ${t.isgBlinkCode}",
+                holdMs = 8_000L, senderName = "FAULT",
+            )
+        }
+        prevIsgBlinkCode = t.isgBlinkCode
+        // OTA status is log-only for now: the per-ride METRICS line records
+        // its max; an edge here just timestamps the change in the frame log.
+        if (t.otaStatus != prevOtaStatus) {
+            FrameLog.note("OTA status ${prevOtaStatus} -> ${t.otaStatus}")
+            prevOtaStatus = t.otaStatus
+        }
+
+        val chargingLow = t.ignitionOn && t.rpm >= 2500 &&
+            t.batteryVoltage > 0.0 && t.batteryVoltage < 12.9
+        if (chargingLow) {
+            if (chargingSinceMs == 0L) chargingSinceMs = now
+            if (!chargingCardShown && now - chargingSinceMs >= 30_000L && clearToSend) {
+                sendPhoneEvent(
+                    isCall = false,
+                    text = "CHARGING LOW %.1fV".format(t.batteryVoltage),
+                    holdMs = 8_000L, senderName = "FAULT",
+                )
+                chargingCardShown = true
+            }
+        } else {
+            chargingSinceMs = 0L
+            chargingCardShown = false
+        }
+
+        if (t.turnIndicator != 0 && t.speedKmh > 25) {
+            if (indicatorSinceMs == 0L) indicatorSinceMs = now
+            if (!indicatorCardShown && now - indicatorSinceMs >= 45_000L && clearToSend) {
+                sendPhoneEvent(
+                    isCall = false, text = "INDICATOR STILL ON", holdMs = 6_000L,
+                    senderName = "REMINDER",
+                )
+                indicatorCardShown = true
+            }
+        } else {
+            indicatorSinceMs = 0L
+            indicatorCardShown = false
+        }
+    }
+
+    /** Service countdown line for the DEFAULT-screen rotation, if due soon. */
+    private fun serviceTickerLine(): String? {
+        val t = ClusterRepository.telemetry.value
+        if (t.serviceDue) return "SERVICE DUE NOW"
+        val odo = if (t.odometerKm > 0) t.odometerKm
+        else CloudGarageStore.odometerKm.value
+        if (odo <= 0) return null
+        val kmLeft = nextServiceFromRecords(
+            CloudGarageStore.maintenance.value, odo).kmLeft ?: return null
+        return when {
+            kmLeft < 0 -> "SERVICE OVERDUE"
+            kmLeft < 500 -> "SERVICE IN $kmLeft KM"
+            else -> null
+        }
+    }
+
+    /** Conservative range line when the tank is nearly empty. */
+    private fun fuelTickerLine(): String? {
+        val t = ClusterRepository.telemetry.value
+        if (!t.connected) return null
+        // Reserve (the dash's Trip F): distance travelled since the last
+        // bar started blinking outranks any range estimate.
+        if (RideStore.lowFuel.value) {
+            val f = RideStore.tripFKm.value
+            return if (f > 0) "TRIP F %.1f KM".format(f) else "RESERVE · TRIP F"
+        }
+        if (t.fuelBars !in 1..2) return null
+        val recent = RideStore.rides.value
+            .filter { it.tripMileageKmpl > 0 }
+            .take(5)
+            .map { it.tripMileageKmpl }
+        val range = RideAnalytics.trustedRangeKm(
+            t.fuelBars, recent, t.averageFuelEconomy)
+        return if (range > 0) "FUEL ~$range KM LEFT" else null
+    }
+
+    /** Meridian bill due today/tomorrow (or overdue unpaid) as a dash line. */
+    private suspend fun fetchBillDueLine(): String? {
+        val token = SupabaseClient.currentToken() ?: return null
+        val rows = SupabaseClient.getTable(
+            "fixed_expenses",
+            "select=name,due_date,last_paid_month&order=due_date.asc&limit=20",
+            token,
+        ) ?: return null
+        val parsed = (0 until rows.length()).mapNotNull { i ->
+            val o = rows.optJSONObject(i) ?: return@mapNotNull null
+            Triple(
+                o.optString("name"),
+                o.optString("due_date"),
+                o.optString("last_paid_month"),
+            )
+        }
+        val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"))
+        return TrafficClient.billDueLine(parsed, today)
     }
 
     /**
@@ -4520,29 +5718,40 @@ class ClusterService : Service() {
             var news: TrafficClient.News? = null
             var lastFetch = 0L
             var index = 0
+            var billLine: String? = null
+            var infoTextIndex = 0
             // A due screen waits for a free row instead of losing its slot.
             var lastWeatherShownAt = 0L
             var lastCricketShownAt = 0L
             val weatherCooldownMs = 5 * 60_000L
             val weatherHoldMs = 10_000L
-            val cricketCooldownMs = 6 * 60_000L
-            val cricketHoldMs = 10_000L
+            val cricketCooldownMs = 3 * 60_000L
+            val cricketHoldMs = 12_000L
             while (isActive) {
                 // Signal countdown outranks the rotating screens while
-                // approaching, whenever navigation is not owning the dash:
-                // with Maps active the nav bridge writes the row, otherwise
-                // (mirroring on or off) the theme rows carry it.
+                // approaching: the nav bridge owns the display in both
+                // cases (nav row with navigation, message card without),
+                // so this bridge simply holds off rotating screens - a
+                // screen-select here would pull the dash away from the
+                // countdown card.
                 val navOwnsDash = ClusterRepository.mirroring.value &&
                     ClusterRepository.navInstruction.value != null
+                if (navOwnsDash) {
+                    // A 5B 4C screen-select shares the nav-assist DID on this
+                    // dash: switching to weather/cricket/market while a route
+                    // is active makes it show "navigation assist is off" and
+                    // hides the next turn. Hold all traffic screens until the
+                    // route ends; the map and its overspeed overlay stay up.
+                    delay(1_500L)
+                    continue
+                }
                 val signal = if (!navOwnsDash &&
                     phoneEventJob?.isActive != true
                 ) signalLineText(System.currentTimeMillis()) else null
                 if (signal != null) {
-                    writeThemeSignalRow(signal.first, signal.second)
                     delay(1_000L)
                     continue
                 }
-                releaseThemeSignalRow()
                 if (!ClusterRepository.trafficEnabled.value) {
                     ClusterRepository.trafficStatus.value = "Off"
                     delay(1000L)
@@ -4556,6 +5765,7 @@ class ClusterService : Service() {
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         market = runCatching { TrafficClient.market() }.getOrNull()
                         news = runCatching { TrafficClient.news() }.getOrNull()
+                        billLine = runCatching { fetchBillDueLine() }.getOrNull()
                     }
                     lastFetch = now
                     ClusterRepository.trafficStatus.value = when {
@@ -4571,6 +5781,13 @@ class ClusterService : Service() {
                 if (!notificationsOff && ClusterRepository.weatherNotifications.value &&
                     w != null && now - lastWeatherShownAt >= weatherCooldownMs
                 ) {
+                    // Resolve the place BEFORE switching screens and before
+                    // stamping the show time: reverse geocoding can take
+                    // seconds on this OEM, and stamping first let it eat
+                    // the whole 10 s hold - the dash switched back before
+                    // the location row was ever readable. The previous
+                    // screen simply stays up during resolution.
+                    val place = clusterPlaceLabel()
                     lastWeatherShownAt = System.currentTimeMillis()
                     ClusterRepository.trafficScreen.value = TrafficScreen.WEATHER
                     write(buildScreenSwitch(TrafficScreen.WEATHER))
@@ -4579,14 +5796,16 @@ class ClusterService : Service() {
                     // shown. Earlier the row was written only at connect, so a
                     // failed reverse geocode left old "Near <lat> <lng>" text
                     // on the dash indefinitely.
-                    write(buildLocationFrame(clusterPlaceLabel()))
+                    write(buildLocationFrame(place))
                     write(buildWeatherFrameWithCode(w.code, w.desc, w.aqi, w.rainPct))
+                    FrameLog.note("WEATHER SHOW place=${place.ifBlank { "<blank>" }}")
                     val holdUntil = lastWeatherShownAt + weatherHoldMs
                     while (isActive && System.currentTimeMillis() < holdUntil &&
                         !(ClusterRepository.mirroring.value &&
                             ClusterRepository.navInstruction.value != null) &&
                         phoneEventJob?.isActive != true &&
-                        warmupNoticeJob?.isActive != true
+                        warmupNoticeJob?.isActive != true &&
+                        !signalCardShown
                     ) {
                         delay(500L)
                     }
@@ -4595,18 +5814,18 @@ class ClusterService : Service() {
                     restoreDefaultScreen()
                     continue
                 }
-                // Cricket has its own six-minute beat and a fresh fetch, so a
+                // Cricket has its own three-minute beat and a fresh fetch, so a
                 // live India match (senior, A, women's or U19) is up to date.
                 // With no live match the screen is left untouched.
                 if (!notificationsOff && ClusterRepository.sportsNotifications.value &&
                     now - lastCricketShownAt >= cricketCooldownMs
                 ) {
-                    lastCricketShownAt = System.currentTimeMillis()
                     cricket = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         runCatching { TrafficClient.cricket() }.getOrNull()
                     }
                     val c = cricket
                     if (c != null && (c.runs1 > 0 || c.runs2 > 0)) {
+                        lastCricketShownAt = System.currentTimeMillis()
                         ClusterRepository.trafficScreen.value = TrafficScreen.CRICKET
                         write(buildScreenSwitch(TrafficScreen.CRICKET))
                         delay(300L)
@@ -4615,35 +5834,64 @@ class ClusterService : Service() {
                             c.runs2, c.wickets2, c.overs2, c.state,
                         ))
                         // The score frame only carries numeric team IDs, so the
-                        // dash cannot print "IND VS SA" by itself. Row 1 is the
-                        // match line, row 2 the live score. Never prefix ESPN's
-                        // own match label: it already contains the teams, and
-                        // "IND vs " + "IND VS SA" truncated into overlapping
-                        // nonsense that hid which match it was.
-                        write(buildNavText("${c.team1} VS ${c.team2}".take(17), 0x4C))
-                        delay(1500L)
+                        // dash cannot print "IND VS SA" by itself. Row 1 shows
+                        // ESPN's match label (teams + series) when it names the
+                        // teams, else "T1 VS T2"; row 2 carries the live score.
+                        val matchLine =
+                            com.jupiterconnect.traffic.CricketSelection.displayLabel(c)
+                        val labelPages = com.jupiterconnect.nav.TextPager.pages(matchLine)
+                        var labelPageIndex = 0
+                        var lastLabelPageAt = System.currentTimeMillis()
+                        write(buildNavText(labelPages.firstOrNull() ?: matchLine.take(17), 0x4C))
+                        delay(1200L)
                         val fullScore = "${c.team1} ${c.runs1}/${c.wickets1} " +
                             "${c.team2} ${c.runs2}/${c.wickets2}"
                         val scoreLine = if (fullScore.length <= 17) fullScore
                             else "${c.runs1}/${c.wickets1} VS ${c.runs2}/${c.wickets2}"
+                        write(buildNavText("", 0x63))
+                        delay(120L)
                         write(buildNavText(scoreLine.take(17), 0x63))
                         val holdUntil = lastCricketShownAt + cricketHoldMs
                         while (isActive && System.currentTimeMillis() < holdUntil &&
                             !(ClusterRepository.mirroring.value &&
                                 ClusterRepository.navInstruction.value != null) &&
                             phoneEventJob?.isActive != true &&
-                            warmupNoticeJob?.isActive != true
+                            warmupNoticeJob?.isActive != true &&
+                            !speedAlertBurst
                         ) {
+                            val nowLabel = System.currentTimeMillis()
+                            if (labelPages.size > 1 && nowLabel - lastLabelPageAt >= 2_500L) {
+                                labelPageIndex = (labelPageIndex + 1) % labelPages.size
+                                write(buildNavText(labelPages[labelPageIndex], 0x4C))
+                                lastLabelPageAt = nowLabel
+                            }
                             delay(500L)
                         }
-                        if (ClusterRepository.navInstruction.value == null &&
-                            phoneEventJob?.isActive != true && warmupNoticeJob?.isActive != true
+                        val navTookOver = ClusterRepository.mirroring.value &&
+                            ClusterRepository.navInstruction.value != null
+                        if (!navTookOver &&
+                            phoneEventJob?.isActive != true && warmupNoticeJob?.isActive != true &&
+                            !signalCardShown
                         ) {
                             write(buildNavText("", 0x4C))
                             write(buildNavText("", 0x63))
+                            restoreDefaultScreen()
+                        } else {
+                            // Nav/call/alert owns the screen now. Force the traffic
+                            // screen off once and re-arm the nav row; the guarded
+                            // restoreDefaultScreen() would no-op with nav active.
+                            write(buildNavText("", 0x4C))
+                            write(buildNavText("", 0x63))
+                            write(buildScreenSwitch(TrafficScreen.DEFAULT))
+                            ClusterRepository.trafficScreen.value = TrafficScreen.DEFAULT
+                            navRowDirty = true
                         }
-                        restoreDefaultScreen()
                         continue
+                    } else {
+                        // No live score or fetch failed: retry in one minute
+                        // rather than locking out cricket for the full beat.
+                        lastCricketShownAt =
+                            System.currentTimeMillis() - cricketCooldownMs + 60_000L
                     }
                 }
                 // Only cycle screens that actually have data: selecting an
@@ -4652,7 +5900,10 @@ class ClusterService : Service() {
                     if (!notificationsOff && ClusterRepository.sportsNotifications.value &&
                         market != null
                     ) add(TrafficScreen.MARKET)
-                    if (!notificationsOff && news != null) add(TrafficScreen.DEFAULT)
+                    if (!notificationsOff && (news != null || billLine != null ||
+                            serviceTickerLine() != null || fuelTickerLine() != null ||
+                            (w?.aqi ?: 0) > 150)
+                    ) add(TrafficScreen.DEFAULT)
                 }
                 if (screens.isEmpty()) {
                     restoreDefaultScreen()
@@ -4673,7 +5924,21 @@ class ClusterService : Service() {
                         write(buildNavText(
                             "S %d %+.1f".format(it.sensex.toInt(), it.sensexPct), 0x63))
                     }
-                    TrafficScreen.DEFAULT -> news?.let { write(buildNewsFrame(it.headline)) }
+                    TrafficScreen.DEFAULT -> {
+                        // Priority lines first, news last: service countdown,
+                        // bill due, trusted fuel range, poor-AQI warning.
+                        val texts = buildList {
+                            serviceTickerLine()?.let { add(it) }
+                            fuelTickerLine()?.let { add(it) }
+                            billLine?.let { add(it) }
+                            w?.takeIf { it.aqi > 150 }?.let { add("AQI ${it.aqi} POOR AIR") }
+                            news?.headline?.let { add(it) }
+                        }
+                        if (texts.isNotEmpty()) {
+                            write(buildNewsFrame(texts[infoTextIndex % texts.size]))
+                            infoTextIndex++
+                        }
+                    }
                 }
                 index++
                 delay(8000L)
@@ -4914,8 +6179,7 @@ class ClusterService : Service() {
         private const val NOTIF_SPEED_ALERT = 2
         private const val CHANNEL_SERVICE_REMINDER = "service_reminder"
         private const val NOTIF_SERVICE_REMINDER = 3
-        /** Prevent flicker at the limit: re-arm only a few km/h below it. */
-        private const val SPEED_ALERT_HYSTERESIS = 3
+        /** Alert burst timing lives in SpeedAlertPolicy so it can be unit tested. */
         // How long a caller card may own the dash waiting for its notification
         // to go away. Ringing calls end far sooner; this only bounds cards that
         // a VOIP app keeps alive for the whole call.

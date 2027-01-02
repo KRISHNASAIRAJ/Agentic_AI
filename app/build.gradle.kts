@@ -22,9 +22,9 @@ if (supabaseAnonKey.isBlank()) {
     )
 }
 
-// CI (and the AppDoctor gate) build the installable APK with
-// -PminifyDebug=true so the debug artifact is R8-shrunk too; plain local debug
-// builds stay unminified for fast iteration.
+// Shipping builds are release-only (CI artifact, AppDoctor gate, install.ps1,
+// Drive uploads): assembleRelease is always R8-shrunk. Plain local debug
+// builds stay unminified for fast iteration unless -PminifyDebug=true is passed.
 val minifyDebugApk = providers.gradleProperty("minifyDebug").getOrNull() == "true"
 
 android {

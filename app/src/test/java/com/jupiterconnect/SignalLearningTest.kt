@@ -18,11 +18,18 @@ import com.jupiterconnect.session.distanceM
 import com.jupiterconnect.session.PhaseModel
 import com.jupiterconnect.session.cycleOrder
 import com.jupiterconnect.session.nextSideInCycle
+import com.jupiterconnect.session.predictForSide
+import com.jupiterconnect.session.reconciledModels
 import com.jupiterconnect.session.removeFirstSample
 import com.jupiterconnect.session.shortPlaceLabel
 import com.jupiterconnect.session.towardsPlaceLabel
 import com.jupiterconnect.session.recorderTap
 import com.jupiterconnect.session.seededSamplesFor
+import com.jupiterconnect.session.estimateWithSeedFallback
+import com.jupiterconnect.session.signalSampleKey
+import com.jupiterconnect.session.withoutClearedSamples
+import com.jupiterconnect.session.isWeekendDay
+import java.util.Calendar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -231,40 +238,50 @@ class SignalLearningTest {
     }
 
     @Test
-    fun tngos_westbound_comes_from_wipro_circle_towards_vihanga_road() {
-        // Heading west into TNGOS the rider arrives FROM Wipro Circle and
-        // continues towards My Home Vihanga Road - not from there.
-        assertEquals("From Wipro Circle towards My Home Vihanga Road",
+    fun tngos_approaches_named_by_destination() {
+        // Arms west/east/north. Heading west the rider continues from
+        // Wipro Circle towards Tellapur on Wipro Circle Road; heading
+        // east, back towards Wipro Circle. The north arm is My Home
+        // Vihanga Road (TNGOS Colony is the locality, not a road), so
+        // heading south the rider comes FROM My Home Vihanga Road.
+        assertEquals("Towards Tellapur",
             towardsPlaceLabel("17.4270,78.3340", Side.WEST))
         assertEquals("Towards Wipro Circle",
             towardsPlaceLabel("17.4270,78.3340", Side.EAST))
-        // No northbound approach exists; southbound keeps generic wording.
+        assertEquals("From My Home Vihanga Road",
+            towardsPlaceLabel("17.4270,78.3340", Side.SOUTH))
+        // No northbound approach exists (there is no south arm).
         assertNull(towardsPlaceLabel("17.4270,78.3340", Side.NORTH))
-        assertNull(towardsPlaceLabel("17.4270,78.3340", Side.SOUTH))
+        assertEquals("Tellapur", shortPlaceLabel("17.4270,78.3340", Side.WEST))
+        assertEquals("My Home Vihanga Rd", shortPlaceLabel("17.4270,78.3340", Side.SOUTH))
     }
 
     @Test
     fun wipro_and_irdai_approaches_named_by_destination() {
-        // Wipro Circle: ISB Road axis follows the GT Reddy dictation.
+        // Wipro Circle: ISB Road axis follows the GT Reddy dictation;
+        // west is Wipro Circle Road towards Tellapur, east Paayilis Road.
         assertEquals("Towards Gachibowli",
             towardsPlaceLabel("17.4256,78.3405", Side.NORTH))
         assertEquals("Towards Kokapet",
             towardsPlaceLabel("17.4256,78.3405", Side.SOUTH))
-        assertEquals("Towards My Home Vihanga Road",
+        assertEquals("Towards Tellapur",
             towardsPlaceLabel("17.4256,78.3405", Side.WEST))
-        assertEquals("Towards ISB Road",
+        assertEquals("Towards Paayilis Road",
             towardsPlaceLabel("17.4256,78.3405", Side.EAST))
-        // IRDAI Junction: same Gopanpally-Wipro Road as TNGOS, south arm
-        // runs to Road No 2 / Nanakramguda; north arm unlabelled.
-        assertEquals("From Wipro Circle towards My Home Vihanga Road",
+        // IRDAI Junction: arms west/east/south. West towards Tellapur
+        // (via TNGOS), east towards Wipro Circle; heading north the
+        // rider comes FROM the south arm (Road No 2 / Nanakramguda).
+        // There is no north arm, hence no southbound approach.
+        assertEquals("Towards Tellapur",
             towardsPlaceLabel("17.4268,78.3357", Side.WEST))
         assertEquals("Towards Wipro Circle",
             towardsPlaceLabel("17.4268,78.3357", Side.EAST))
-        assertEquals("Towards Nanakramguda",
-            towardsPlaceLabel("17.4268,78.3357", Side.SOUTH))
-        assertNull(towardsPlaceLabel("17.4268,78.3357", Side.NORTH))
+        assertEquals("From Nanakramguda",
+            towardsPlaceLabel("17.4268,78.3357", Side.NORTH))
+        assertNull(towardsPlaceLabel("17.4268,78.3357", Side.SOUTH))
         assertEquals("Wipro Circle", shortPlaceLabel("17.4268,78.3357", Side.EAST))
-        assertEquals("My Home Vihanga Rd", shortPlaceLabel("17.4256,78.3405", Side.WEST))
+        assertEquals("Tellapur", shortPlaceLabel("17.4256,78.3405", Side.WEST))
+        assertEquals("Nanakramguda", shortPlaceLabel("17.4268,78.3357", Side.NORTH))
     }
 
     private fun phaseModel(greenStartSec: Int, cycleSec: Int = 120) =
@@ -298,6 +315,59 @@ class SignalLearningTest {
             listOf(Side.NORTH, Side.EAST, Side.SOUTH, Side.WEST),
             cycleOrder(partial))
         assertEquals(Side.values().toList(), cycleOrder(emptyMap()))
+    }
+
+    @Test
+    fun tngos_cycle_order_is_learned_from_green_onsets() {
+        // No hand-fixed rotation: the order follows the green onsets the
+        // rider tapped. Taps showing Wipro Circle (eastbound) at 0 s,
+        // Vihanga (southbound) at 40 s, Tellapur (westbound) at 80 s learn
+        // EAST -> SOUTH -> WEST; the reverse tap sequence learns the
+        // reverse order, proving nothing is fixed in code.
+        val wiproVihangaTellapur = mapOf(
+            Side.EAST to phaseModel(0), Side.SOUTH to phaseModel(40),
+            Side.WEST to phaseModel(80))
+        assertEquals(
+            listOf(Side.EAST, Side.SOUTH, Side.WEST),
+            cycleOrder(wiproVihangaTellapur).filter { it != Side.NORTH })
+        val reversedTaps = mapOf(
+            Side.WEST to phaseModel(0), Side.SOUTH to phaseModel(40),
+            Side.EAST to phaseModel(80))
+        assertEquals(
+            listOf(Side.WEST, Side.SOUTH, Side.EAST),
+            cycleOrder(reversedTaps).filter { it != Side.NORTH })
+    }
+
+    @Test
+    fun weekend_day_type_is_saturday_and_sunday_only() {
+        // Weekend-plan pools (e.g. Wipro Circle) split Sat/Sun from Mon-Fri.
+        assertTrue(isWeekendDay(Calendar.SATURDAY))
+        assertTrue(isWeekendDay(Calendar.SUNDAY))
+        assertFalse(isWeekendDay(Calendar.MONDAY))
+        assertFalse(isWeekendDay(Calendar.TUESDAY))
+        assertFalse(isWeekendDay(Calendar.WEDNESDAY))
+        assertFalse(isWeekendDay(Calendar.THURSDAY))
+        assertFalse(isWeekendDay(Calendar.FRIDAY))
+    }
+
+    @Test
+    fun cleared_sample_keys_drop_exactly_those_rows() {
+        // Cloud-clear tombstones: a restore keeps every sample except the
+        // explicitly cleared keys, and an empty tombstone set changes none.
+        val keep = SignalSample(
+            "17.4256,78.3405", Side.EAST, SignalColor.GREEN, 1_000L,
+            SampleSource.MANUAL_ENTRY, durationMs = 30_000L)
+        val clearedRow = SignalSample(
+            "17.4256,78.3405", Side.WEST, SignalColor.RED, 2_000L,
+            SampleSource.MANUAL_ENTRY, durationMs = 90_000L)
+        val otherJunction = SignalSample(
+            "17.4270,78.3340", Side.SOUTH, SignalColor.RED, 3_000L,
+            SampleSource.AUTO_STOP, waitMs = 45_000L)
+        val all = listOf(keep, clearedRow, otherJunction)
+        assertEquals(
+            listOf(keep, otherJunction),
+            withoutClearedSamples(all, setOf(signalSampleKey(clearedRow))))
+        assertEquals(all, withoutClearedSamples(all, emptySet()))
     }
 
     @Test
@@ -335,6 +405,85 @@ class SignalLearningTest {
     }
 
     @Test
+    fun irdai_junction_has_no_southbound_approach() {
+        // IRDAI: arms run west/east/south - heading south into it is
+        // impossible (there is no north arm).
+        val irdai = Junction("17.4268,78.3357", "IRDAI Junction", 17.426817, 78.335719,
+            seeded = true, createdAtMs = 0L, missingSide = Side.SOUTH)
+        assertEquals(listOf(Side.NORTH, Side.EAST, Side.WEST), irdai.sides)
+    }
+
+    @Test
+    fun predict_for_side_never_shows_two_greens() {
+        // Raw per-side fits overlap: NORTH green 0-27 s, EAST green 20-47 s.
+        val models = mapOf(
+            Side.NORTH to phaseModel(0), Side.EAST to phaseModel(20))
+        // t=25 s: both raw fits say GREEN; the later onset (EAST) owns it,
+        // NORTH reads RED until its next green at 120 s.
+        assertEquals(Phase.GREEN, predictForSide(models, Side.EAST, 25_000L)?.phase)
+        assertEquals(22, predictForSide(models, Side.EAST, 25_000L)?.secondsLeft)
+        assertEquals(Phase.RED, predictForSide(models, Side.NORTH, 25_000L)?.phase)
+        assertEquals(95, predictForSide(models, Side.NORTH, 25_000L)?.secondsLeft)
+        // t=10 s: only NORTH is green, capped where EAST turns green
+        // (amber 3 s before the 20 s onset).
+        assertEquals(Phase.GREEN, predictForSide(models, Side.NORTH, 10_000L)?.phase)
+        assertEquals(7, predictForSide(models, Side.NORTH, 10_000L)?.secondsLeft)
+        // t=18 s: inside that change-over NORTH shows AMBER.
+        assertEquals(Phase.AMBER, predictForSide(models, Side.NORTH, 18_000L)?.phase)
+        assertEquals(2, predictForSide(models, Side.NORTH, 18_000L)?.secondsLeft)
+        // A side with no model stays unknown.
+        assertNull(predictForSide(models, Side.WEST, 10_000L))
+    }
+
+    @Test
+    fun predict_for_side_keeps_co_starting_greens() {
+        // Paired approaches starting together are one shared green.
+        val models = mapOf(
+            Side.NORTH to phaseModel(0), Side.SOUTH to phaseModel(0))
+        assertEquals(Phase.GREEN, predictForSide(models, Side.NORTH, 10_000L)?.phase)
+        assertEquals(Phase.GREEN, predictForSide(models, Side.SOUTH, 10_000L)?.phase)
+    }
+
+    @Test
+    fun reconciled_models_tile_the_cycle_without_overlap() {
+        // EAST's fitted onset (20 s) crowds NORTH's green window.
+        val raw = mapOf(
+            Side.NORTH to phaseModel(0), Side.EAST to phaseModel(20),
+            Side.SOUTH to phaseModel(60), Side.WEST to phaseModel(90))
+        val tiled = reconciledModels(raw, Side.values().toList())
+        // Greens run onset-to-onset minus amber; reds fill the cycle.
+        assertEquals(17, tiled.getValue(Side.NORTH).greenSec)
+        assertEquals(37, tiled.getValue(Side.EAST).greenSec)
+        assertEquals(27, tiled.getValue(Side.SOUTH).greenSec)
+        assertEquals(27, tiled.getValue(Side.WEST).greenSec)
+        tiled.values.forEach { m ->
+            assertEquals(120, m.cycleSec)
+            assertEquals(120, m.greenSec + m.amberSec + m.redSec)
+        }
+        // Sweeping the whole cycle, never two sides green or amber at once.
+        for (t in 0L until 120_000L step 1_000L) {
+            val live = tiled.keys.count { s ->
+                val p = predictForSide(tiled, s, t)
+                p?.phase == Phase.GREEN || p?.phase == Phase.AMBER
+            }
+            assertTrue("t=$t live=$live", live <= 1)
+        }
+    }
+
+    @Test
+    fun reconciled_models_leave_partial_and_paired_fits_untouched() {
+        // Only 2 of 4 approaches modelled: nothing to tile against.
+        val partial = mapOf(
+            Side.NORTH to phaseModel(0), Side.EAST to phaseModel(20))
+        assertEquals(partial, reconciledModels(partial, Side.values().toList()))
+        // Opposite sides sharing an onset (paired green): not a sequence.
+        val paired = mapOf(
+            Side.NORTH to phaseModel(0), Side.SOUTH to phaseModel(0),
+            Side.EAST to phaseModel(60), Side.WEST to phaseModel(60))
+        assertEquals(paired, reconciledModels(paired, Side.values().toList()))
+    }
+
+    @Test
     fun green_tap_keeps_a_red_side_counting_and_starts_the_rest_red() {
         // EAST is already red: it keeps counting (it IS red). Sides with no
         // recording yet (SOUTH, WEST) start red automatically at the tap,
@@ -365,6 +514,19 @@ class SignalLearningTest {
         assertEquals(40_000L, tap.closed[1].endMs)
         assertEquals(SideRecording(SignalColor.RED, 40_000L), tap.recordings[Side.EAST])
         assertEquals(SideRecording(SignalColor.GREEN, 40_000L), tap.recordings[Side.NORTH])
+    }
+
+    @Test
+    fun green_tap_uses_learned_changeover_when_available() {
+        // A junction whose recorded amber + clearance is 10 s closes the
+        // previous green 10 s before the new green instead of 3 s.
+        val recs = mapOf(Side.EAST to SideRecording(SignalColor.GREEN, 10_000L))
+        val tap = recorderTap(recs, Side.NORTH, SignalColor.GREEN, 40_000L,
+            changeoverMs = 10_000L)
+        assertEquals(30_000L, tap.closed[0].endMs)
+        assertEquals(SignalColor.AMBER, tap.closed[1].recording.color)
+        assertEquals(30_000L, tap.closed[1].recording.startMs)
+        assertEquals(40_000L, tap.closed[1].endMs)
     }
 
     @Test
@@ -545,5 +707,83 @@ class SignalLearningTest {
         assertEquals(3, model.amberSec)
         assertEquals(110, model.redSec)
         assertEquals(((ref / 1000L) % 140L).toInt(), model.greenStartSec)
+    }
+
+    @Test
+    fun bad_real_recordings_fall_back_to_dictated_seeds() {
+        // The rider's own tapped pass exists (so the seeds were dropped
+        // from the primary pool) but does not fit yet - bare green starts
+        // with no segments. The dictated timings must still produce a
+        // model instead of leaving the approach blank on the cluster.
+        val ref = 1796896644000L
+        val unlearnable = listOf(
+            TimingSample(ref, TimingSample.Kind.GREEN_START),
+            TimingSample(ref + 140_000L, TimingSample.Kind.GREEN_START))
+        assertNull(PhaseEstimator.estimate(unlearnable))
+        val seeds = seededSamplesFor("17.4140,78.3330", Side.EAST, 27, 110, ref, ref + 500_000L)
+            .mapNotNull { it.toTiming() }
+        val model = estimateWithSeedFallback(unlearnable, seeds)
+        assertNotNull(model)
+        assertEquals(140, model!!.cycleSec)
+        assertEquals(27, model.greenSec)
+    }
+
+    @Test
+    fun working_real_recordings_win_over_seeds() {
+        // A fitting real pass always beats the dictated stand-ins, so a
+        // re-timed controller is learned from recordings.
+        val ref = 1796896644000L
+        val real = seededSamplesFor("17.4140,78.3330", Side.SOUTH, 37, 100, ref, ref + 500_000L)
+            .map { it.copy(source = SampleSource.MANUAL_TAP) }
+            .mapNotNull { it.toTiming() }
+        val seeds = seededSamplesFor("17.4140,78.3330", Side.EAST, 27, 110, ref, ref + 500_000L)
+            .mapNotNull { it.toTiming() }
+        val model = estimateWithSeedFallback(real, seeds)
+        assertNotNull(model)
+        assertEquals(140, model!!.cycleSec)
+        assertEquals(37, model.greenSec)
+    }
+
+    @Test
+    fun one_pass_learns_long_amber_instead_of_fixed_three_seconds() {
+        // 25 s green + 10 s amber/clearance + 65 s red = 100 s cycle.
+        val samples = listOf(
+            TimingSample(10_000L, TimingSample.Kind.GREEN_DURATION, durationMs = 25_000L),
+            TimingSample(35_000L, TimingSample.Kind.AMBER_START),
+            TimingSample(45_000L, TimingSample.Kind.RED_DURATION, durationMs = 65_000L),
+        )
+        val model = PhaseEstimator.estimate(samples)
+        assertNotNull(model)
+        assertEquals(100, model!!.cycleSec)
+        assertEquals(25, model.greenSec)
+        assertEquals(10, model.amberSec)
+        assertEquals(65, model.redSec)
+        // 30 s into the cycle: the real light is amber with 5 s to red,
+        // not still green as a hardcoded 3 s amber would predict.
+        assertEquals(Phase.AMBER, model.predict(40_000L).phase)
+        assertEquals(5, model.predict(40_000L).secondsLeft)
+    }
+
+    @Test
+    fun multi_pass_fit_learns_long_amber_and_keeps_cycle_aligned() {
+        val cycle = 100_000L
+        val samples = (0 until 3).flatMap { k ->
+            val t = 1_000_000L + k * cycle
+            listOf(
+                TimingSample(t, TimingSample.Kind.GREEN_DURATION, durationMs = 25_000L),
+                TimingSample(t + 25_000L, TimingSample.Kind.AMBER_START),
+                TimingSample(t + 35_000L, TimingSample.Kind.RED_DURATION, durationMs = 65_000L),
+            )
+        }
+        val model = PhaseEstimator.estimate(samples)
+        assertNotNull(model)
+        assertEquals(100, model!!.cycleSec)
+        assertEquals(25, model.greenSec)
+        assertEquals(10, model.amberSec)
+        assertEquals(65, model.redSec)
+        assertEquals(Phase.AMBER, model.predict(1_030_000L).phase)
+        assertEquals(5, model.predict(1_030_000L).secondsLeft)
+        assertEquals(Phase.GREEN, model.predict(1_100_000L).phase)
+        assertEquals(25, model.predict(1_100_000L).secondsLeft)
     }
 }

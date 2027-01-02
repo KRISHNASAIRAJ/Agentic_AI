@@ -34,6 +34,19 @@ class ClusterControlFramesTest {
     }
 
     @Test
+    fun smartxonnect_raw_brightness_uses_full_vehicle_data_layout() {
+        val f = ClusterControlFrames.buildSmartXonnectBrightnessFrame(3)
+        assertEquals(20, f.size)
+        assertEquals(0x5A, u(f, 0)); assertEquals(0xF1, u(f, 1))
+        assertEquals(3, u(f, 2))
+        assertEquals(0, u(f, 3)); assertEquals(0, u(f, 5))
+        assertEquals(1, u(f, 14)); assertEquals(0xFF, u(f, 19))
+
+        val max = ClusterControlFrames.buildSmartXonnectBrightnessFrame(9)
+        assertEquals(5, u(max, 2))
+    }
+
+    @Test
     fun regen_and_ride_mode_frames() {
         val regen = ClusterControlFrames.buildRegenFrame(2)
         assertEquals(0xF2, u(regen, 1)); assertEquals(2, u(regen, 5))

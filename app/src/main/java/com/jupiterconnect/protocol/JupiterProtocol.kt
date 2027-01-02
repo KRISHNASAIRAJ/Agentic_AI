@@ -103,14 +103,23 @@ fun decodeFrame(raw: ByteArray, current: Telemetry): Telemetry? {
             fuelInjectionVolume = u16(raw, 16),
         )
 
-        InboundId.ECONOMY -> base.copy(
-            issDuration = u24(raw, 2),
-            otaStatus = u8(raw[5]),
-            averageFuelEconomy = u8(raw[8]),
-            instantEconomy = u8(raw[9]),
-            distanceToEmptyKm = u16(raw, 11),
-            issCount = u24(raw, 15),
-        )
+        InboundId.ECONOMY -> {
+            // The cluster's trip average sometimes sends 0 (warm-up, ignition
+            // transition) or a momentary uncalibrated byte. Keep the last
+            // plausible 0x19 byte within the same ignition cycle instead of
+            // letting a zero frame wipe the dash's mileage; a real ignition-off
+            // edge in the 0x10 branch clears it for the next ride.
+            val avg = u8(raw[8])
+            base.copy(
+                issDuration = u24(raw, 2),
+                otaStatus = u8(raw[5]),
+                averageFuelEconomy = if (com.jupiterconnect.session.ClusterMileage.valid(avg))
+                    avg else base.averageFuelEconomy,
+                instantEconomy = u8(raw[9]),
+                distanceToEmptyKm = u16(raw, 11),
+                issCount = u24(raw, 15),
+            )
+        }
 
         // 0x5B 0x42 carries the cluster's own BLE address at bytes 7..12.
         InboundId.CLUSTER_ADDRESS -> base.copy(
@@ -165,9 +174,10 @@ fun buildKeepalive(
     b[0] = 0x5B
     b[1] = OutboundId.MOBILE_DATA.toByte()
     // Byte 3 carries the over-speed threshold (TVS Connect BlePacketsProvider:
-    // 721-738). 0 means no alert stored on the cluster. The rider now asks for
-    // the limit to be saved on the dash itself, so it is written here only when
-    // the alert is explicitly enabled in Settings.
+    // 721-738). Leaving it at zero keeps detection app-side: storing a limit
+    // on the dash produced continuous cluster-native alerts that fought
+    // navigation, while Jupiter Connect shows one 3-4 s burst and repeats it
+    // every 20 s only while the rider remains above the limit.
     // Jupiter's enriched mobile-data layout: byte 2 packs cellular signal in
     // the high nibble and a phone-battery bucket (ceil(pct/25)) in the low
     // nibble. Leaving it zero made the cluster show "no signal / low battery".
@@ -309,8 +319,17 @@ fun isPlusCodeText(text: String): Boolean {
     }
 }
 
+/**
+ * Coordinate-like text: four or more digits means raw coordinates (or a
+ * plot/house number string) that the dash would render as digit soup.
+ * Callers must reject such names up front and fall back to a real place or
+ * the fallback city - [buildLocationFrame] blanks them as a last resort, so
+ * a caller that lets one through shows an empty weather place row.
+ */
+fun isCoordinateLikeText(text: String): Boolean = text.count(Char::isDigit) >= 4
+
 fun buildLocationFrame(name: String): ByteArray {
-    val safe = if (name.count(Char::isDigit) >= 4 || isPlusCodeText(name)) "" else name
+    val safe = if (isCoordinateLikeText(name) || isPlusCodeText(name)) "" else name
     return buildNavText(safe, 0x5C)
 }
 

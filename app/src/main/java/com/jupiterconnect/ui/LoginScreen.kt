@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -53,6 +54,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -143,7 +145,7 @@ private fun LoginField(
         modifier = fieldModifier.fillMaxWidth(),
     )
     if (error != null) {
-        Text(error, color = Brand, fontSize = 12.sp,
+        Text(error, color = Brand, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(start = 4.dp, top = 4.dp))
     }
 }
@@ -163,18 +165,21 @@ private fun LoginContent(
 
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
-    val logoAlpha by animateFloatAsState(if (entered) 1f else 0f, tween(400))
+    val reduced = rememberReducedMotion()
+    val introMs = if (reduced) 1 else 400
+    val shown = entered || reduced
+    val logoAlpha by animateFloatAsState(if (shown) 1f else 0f, tween(introMs))
     val headingAlpha by animateFloatAsState(
-        if (entered) 1f else 0f, tween(400, delayMillis = 80))
+        if (shown) 1f else 0f, tween(introMs, delayMillis = if (reduced) 0 else 80))
     val formAlpha by animateFloatAsState(
-        if (entered) 1f else 0f, tween(400, delayMillis = 160))
+        if (shown) 1f else 0f, tween(introMs, delayMillis = if (reduced) 0 else 160))
     val formOffset by animateDpAsState(
-        if (entered) 0.dp else 18.dp, tween(400, delayMillis = 160))
+        if (shown) 0.dp else 18.dp, tween(introMs, delayMillis = if (reduced) 0 else 160))
     val formOffsetPx = with(androidx.compose.ui.platform.LocalDensity.current) { formOffset.toPx() }
 
     val shake = remember { Animatable(0f) }
     LaunchedEffect(state.shake) {
-        if (state.shake > 0) {
+        if (state.shake > 0 && !reduced) {
             shake.animateTo(-10f, tween(80))
             shake.animateTo(10f, tween(80))
             shake.animateTo(-6f, tween(80))
@@ -242,15 +247,24 @@ private fun LoginContent(
                     focusRequester = passwordFocus,
                 )
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    "Forgot password?",
-                    color = Brand,
-                    fontSize = 13.sp,
-                    modifier = Modifier.align(Alignment.End).clickable { onForgotPassword() },
-                )
+                // 48dp touch target around the text-sized visual label.
+                Box(
+                    Modifier.align(Alignment.End).heightIn(min = 48.dp)
+                        .clickable(role = Role.Button) { onForgotPassword() }
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "Forgot password?",
+                        color = Brand,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
                 if (state.error != null) {
                     Spacer(Modifier.height(10.dp))
-                    Text(state.error, color = Brand, fontSize = 13.sp)
+                    Text(state.error, color = Brand, fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold)
                 }
                 Spacer(Modifier.height(20.dp))
                 Button(
@@ -265,7 +279,7 @@ private fun LoginContent(
                         contentColor = White,
                     ),
                     shape = RoundedCornerShape(28.dp),
-                    modifier = Modifier.fillMaxWidth().height(56.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                 ) {
                     if (state.isLoading) {
                         CircularProgressIndicator(color = White, strokeWidth = 2.dp,

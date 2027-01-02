@@ -20,8 +20,11 @@ enum class Movement { LEFT, STRAIGHT, RIGHT, UNKNOWN }
  * One approach to a junction, as an arrow: the direction of travel when
  * entering. Up/right/down/left keep it readable without a compass.
  */
-enum class Side(val arrow: String) {
-    NORTH("\u2191"), EAST("\u2192"), SOUTH("\u2193"), WEST("\u2190");
+enum class Side(val arrow: String, val compass: String) {
+    NORTH("\u2191", "N"),
+    EAST("\u2192", "E"),
+    SOUTH("\u2193", "S"),
+    WEST("\u2190", "W");
 
     companion object {
         fun of(headingDeg: Float): Side {
@@ -88,7 +91,9 @@ class StopTracker(
             }
             return null
         }
-        if (fix.speedMps < moveSpeedMps) return null
+        if (fix.speedMps < moveSpeedMps) {
+            return null
+        }
         stopped = false
         if (!stopAfterMove) return null
         val wait = fix.atMs - stopStartMs
@@ -183,7 +188,10 @@ private fun floorMod(a: Long, m: Long): Long = ((a % m) + m) % m
  * the common frame. This is "which way the cycle is going" - the sequence
  * the greens fire in, clockwise or anticlockwise around the junction.
  * Sides without a model keep the fixed compass order after the modelled
- * ones, so the full list is always a permutation of [Side.values].
+ * ones, so the full list is always a permutation of [Side.values]. The
+ * onsets themselves come from the rider's green taps (recorded green
+ * segment starts), so the order is learned from those taps, never fixed
+ * by hand.
  */
 internal fun cycleOrder(models: Map<Side, PhaseModel>): List<Side> {
     if (models.isEmpty()) return Side.values().toList()
@@ -210,6 +218,107 @@ internal fun nextSideInCycle(models: Map<Side, PhaseModel>, atMs: Long): Side? {
 }
 
 /**
+ * One coherent junction out of per-side fits. Each side is fitted alone,
+ * so sibling cycles/offsets can disagree enough that two green windows
+ * overlap - impossible at a sequential (one-green-at-a-time) junction.
+ *
+ * When every approach of the junction is modelled and the fitted cycles
+ * broadly agree, the models are rebuilt on the median cycle with greens
+ * tiled end to end in cycle order: a side's green runs from its onset
+ * until the next side's onset minus amber, and its red fills the rest of
+ * the cycle. Onsets (tapped green starts) are kept; durations follow
+ * from the gaps, which is how the controller itself sequences them.
+ * Partial or wildly disagreeing fits are returned unchanged -
+ * [predictForSide] still arbitrates those so two greens never show.
+ */
+internal fun reconciledModels(
+    models: Map<Side, PhaseModel>,
+    allSides: List<Side>,
+): Map<Side, PhaseModel> {
+    if (models.size < 2 || models.keys != allSides.toSet()) return models
+    val cycles = models.values.map { it.cycleSec }.sorted()
+    val commonCycle = cycles[cycles.size / 2]
+    if (models.values.any { abs(it.cycleSec - commonCycle) > 20 }) return models
+    val order = cycleOrder(models).filter { it in models }
+    val phase = order.associateWith {
+        floorMod(models.getValue(it).greenStartSec.toLong(), commonCycle.toLong())
+    }
+    val gaps = order.mapIndexed { i, s ->
+        val next = order[(i + 1) % order.size]
+        floorMod(phase.getValue(next) - phase.getValue(s), commonCycle.toLong())
+    }
+    // A near-zero gap means paired greens (opposite sides starting
+    // together) or broken onsets, not a sequence to tile: leave those
+    // models to predictForSide, which treats co-starting greens as one.
+    if (order.indices.any { i ->
+            gaps[i] - models.getValue(order[i]).amberSec < 5L
+        }) return models
+    return order.mapIndexed { i, s ->
+        val m = models.getValue(s)
+        val gap = gaps[i].toInt()
+        s to m.copy(
+            cycleSec = commonCycle,
+            greenSec = gap - m.amberSec,
+            redSec = commonCycle - gap,
+            greenStartSec = phase.getValue(s).toInt(),
+        )
+    }.toMap()
+}
+
+/**
+ * The phase to show for [side] at [atMs] when every modelled side is
+ * considered together. At a sequential junction only one side can be
+ * green (or amber) at a time, so when another side owns the green the
+ * most recently started green wins: every other modelled side reads RED
+ * until its own next green, and the winner's green is capped where the
+ * next side's green begins (amber first). Sides whose greens start
+ * together (within 2 s) are co-winners and keep their own predictions.
+ * Null when [side] itself has no model.
+ */
+internal fun predictForSide(
+    models: Map<Side, PhaseModel>,
+    side: Side,
+    atMs: Long,
+): PhasePrediction? {
+    val own = models[side] ?: return null
+    if (models.size < 2) return own.predict(atMs)
+
+    fun lastOnsetMs(m: PhaseModel): Long {
+        val cycleMs = m.cycleSec * 1000L
+        return atMs - floorMod(atMs - m.greenStartSec * 1000L, cycleMs)
+    }
+    fun nextOnsetMs(m: PhaseModel): Long = lastOnsetMs(m) + m.cycleSec * 1000L
+
+    val active = models.entries.filter { (_, m) ->
+        val p = m.predict(atMs).phase
+        p == Phase.GREEN || p == Phase.AMBER
+    }
+    if (active.isEmpty()) return own.predict(atMs)
+    val latestOnset = active.maxOf { lastOnsetMs(it.value) }
+    val winners = active.filter { lastOnsetMs(it.value) >= latestOnset - 2_000L }
+        .map { it.key }.toSet()
+    if (side !in winners) {
+        val waitSec = ((nextOnsetMs(own) - atMs) / 1000L).toInt().coerceAtLeast(1)
+        return PhasePrediction(Phase.RED, waitSec)
+    }
+    val ownPred = own.predict(atMs)
+    if (ownPred.phase != Phase.GREEN) return ownPred
+    // Cap the winner's green where the next non-winner side turns green:
+    // amber runs for amberSec before that onset.
+    val nextOnset = models.entries.filter { it.key !in winners }
+        .minOfOrNull { nextOnsetMs(it.value) } ?: return ownPred
+    val greenEndMs = lastOnsetMs(own) + own.greenSec * 1000L
+    val cappedEndMs = minOf(greenEndMs, nextOnset - own.amberSec * 1000L)
+    if (cappedEndMs > atMs) {
+        return PhasePrediction(Phase.GREEN,
+            ((cappedEndMs - atMs) / 1000L).toInt().coerceAtLeast(1))
+    }
+    // Inside the change-over before the next green: amber until it fires.
+    val amberSec = ((nextOnset - atMs) / 1000L).toInt().coerceAtLeast(1)
+    return PhasePrediction(Phase.AMBER, amberSec)
+}
+
+/**
  * Estimates the cycle of one approach from green-start anchors.
  *
  * The anchors repeat every cycle, so the true period shows up as the
@@ -219,8 +328,9 @@ internal fun nextSideInCycle(models: Map<Side, PhaseModel>, atMs: Long): Side? {
  * from the cycle remainder.
  */
 object PhaseEstimator {
-    /** Amber is fixed enough in practice; entered durations refine it. */
+    /** Fallback amber when the rider has not recorded an amber-to-red span. */
     const val AMBER_SEC = 3
+    private const val MAX_AMBER_SEC = 15
     private const val MIN_CYCLE = 20
     private const val MAX_CYCLE = 240
     private const val MIN_ANCHORS = 3
@@ -251,7 +361,7 @@ object PhaseEstimator {
         // double-count it). Amber samples present => the former style.
         val segCycleSec = if (greenDurSec.isNotEmpty() && redDurSec.isNotEmpty()) {
             val amberGap = if (samples.any { it.kind == TimingSample.Kind.AMBER_START }) {
-                AMBER_SEC
+                amberDurationsSec(samples)
             } else 0
             medianSec(greenDurSec) + amberGap + medianSec(redDurSec)
         } else null
@@ -291,7 +401,11 @@ object PhaseEstimator {
                 }
                 val greenOnsets = allAnchors + segStarts
                 val amberSpans = amberSpansSec(samples, greenOnsets, cycle)
-                val amber = AMBER_SEC
+                // Learn the amber/clearance span from recorded taps instead of
+                // assuming 3 s: at junctions with a long orange + all-red
+                // change-over, a fixed 3 s keeps the cycle right but pushes
+                // every approach's green/red countdown seconds out of sync.
+                val amber = amberDurationsSec(samples)
                 val waits = samples.filter { it.kind == TimingSample.Kind.RED_WAIT }
                     .map { it.waitMs / 1000.0 }
                 // Waits are uniform on [0, red], so the max is a low estimate;
@@ -332,6 +446,21 @@ object PhaseEstimator {
         // pass is the remaining signal. Genuinely adaptive signals with no
         // clean pass still return null from there and stay hidden.
         return estimateFromCycle(samples)
+    }
+
+    /**
+     * Median seconds from an amber tap to the red tap that ends it, or the
+     * fallback when no such pair was recorded.
+     */
+    internal fun amberDurationsSec(samples: List<TimingSample>): Int {
+        val reds = samples.filter { it.kind == TimingSample.Kind.RED_DURATION }
+        val spans = samples.filter { it.kind == TimingSample.Kind.AMBER_START }
+            .mapNotNull { amber ->
+                reds.firstOrNull { it.atMs - amber.atMs in 1_000L..(MAX_AMBER_SEC * 1000L) }
+                    ?.let { ((it.atMs - amber.atMs) / 1000L).toInt() }
+            }
+        return if (spans.isEmpty()) AMBER_SEC else spans.sorted()[spans.size / 2]
+            .coerceIn(2, MAX_AMBER_SEC)
     }
 
     /** Seconds from a green anchor to the amber that ends it. */
@@ -481,13 +610,13 @@ object PhaseEstimator {
                 abs(it.atMs - (g.atMs + g.durationMs)) <= 3_000L
             } ?: continue
             val r = reds.firstOrNull {
-                it.atMs - a.atMs in 2_000L..10_000L
+                it.atMs - a.atMs in 2_000L..(MAX_AMBER_SEC * 1000L)
             } ?: continue
             val greenSec = ((a.atMs - g.atMs) / 1000L).toInt()
             val amberSec = ((r.atMs - a.atMs) / 1000L).toInt()
             val redSec = (r.durationMs / 1000L).toInt()
             val cycleSec = greenSec + amberSec + redSec
-            if (greenSec !in 5..150 || amberSec !in 2..10 ||
+            if (greenSec !in 5..150 || amberSec !in 2..MAX_AMBER_SEC ||
                 redSec !in 5..180 || cycleSec !in MIN_CYCLE..MAX_CYCLE
             ) continue
             triples += CycleTriple(g.atMs, greenSec, amberSec, redSec)

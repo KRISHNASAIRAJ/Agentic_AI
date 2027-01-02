@@ -14,6 +14,10 @@ data class WeeklyStats(
     val dailyKm: List<Float>,
     val totalKm: Float,
     val todayIndex: Int = -1,
+    /** Rides inside this week; shown on the weekly stats screen. */
+    val rideCount: Int = 0,
+    /** Total riding time (minutes) inside this week. */
+    val rideMinutes: Long = 0L,
 )
 
 /**
@@ -29,15 +33,23 @@ fun computeWeeklyStats(
     val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
     val monday = today.with(DayOfWeek.MONDAY)
     val daily = MutableList(7) { 0f }
+    var rideCount = 0
+    var rideMinutes = 0L
     rides.forEach { ride ->
         val date = Instant.ofEpochMilli(ride.startedAt).atZone(zone).toLocalDate()
         val index = ChronoUnit.DAYS.between(monday, date).toInt()
-        if (index in 0..6) daily[index] += ride.distanceKm.toFloat()
+        if (index in 0..6) {
+            daily[index] += ride.distanceKm.toFloat()
+            rideCount++
+            rideMinutes += ride.durationMin
+        }
     }
     return WeeklyStats(
         dailyKm = daily,
         totalKm = daily.sum().coerceAtLeast(0f),
         todayIndex = today.dayOfWeek.value - 1,
+        rideCount = rideCount,
+        rideMinutes = rideMinutes,
     )
 }
 

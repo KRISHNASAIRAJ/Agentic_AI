@@ -1,17 +1,23 @@
 package com.jupiterconnect.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,9 +51,12 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import com.jupiterconnect.session.Junction
 import com.jupiterconnect.session.JunctionCandidate
 import com.jupiterconnect.session.Phase
@@ -57,12 +66,12 @@ import com.jupiterconnect.session.SampleSource
 import com.jupiterconnect.session.Side
 import com.jupiterconnect.session.SideRecording
 import com.jupiterconnect.session.SignalColor
+import com.jupiterconnect.session.AMBER_BEFORE_GREEN_MS
 import com.jupiterconnect.session.SignalRepository
 import com.jupiterconnect.session.SignalSample
 import com.jupiterconnect.session.recorderTap
 import com.jupiterconnect.session.towardsPlaceLabel
 import com.jupiterconnect.session.cycleOrder
-import com.jupiterconnect.session.nextSideInCycle
 import com.jupiterconnect.session.shortPlaceLabel
 import com.jupiterconnect.ui.theme.JupiterColors
 import com.jupiterconnect.ui.theme.JupiterMetrics
@@ -167,20 +176,21 @@ internal fun SignalsCard(
                     }
                 }
             }
-            model != null -> {
-                Text("Green ${model.greenSec} s \u00b7 Amber ${model.amberSec} s \u00b7 Red ~${model.redSec} s",
-                    fontSize = 13.sp, color = JupiterColors.OnSurface)
-                Spacer(Modifier.height(2.dp))
-                Text("${(model.confidence * 100).toInt()}% confident \u00b7 ${model.samples} samples",
-                    fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
-            }
-            else -> {
+            model == null -> {
                 Text("Learning\u2026 ${ui.samples} samples", fontSize = 13.sp,
                     color = JupiterColors.OnSurfaceVariant)
-                Spacer(Modifier.height(2.dp))
-                Text("Stop at the signal a few times and the cycle is worked out.",
-                    fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
             }
+        }
+        if (model != null) {
+            Spacer(Modifier.height(14.dp))
+            SignalTimingRow(model)
+            Spacer(Modifier.height(8.dp))
+            val confidence = (model.confidence * 100).toInt()
+            Text(
+                "${if (confidence < 50) "Low confidence \u00b7 " else ""}$confidence% \u00b7 ${model.samples} samples",
+                fontSize = 12.sp,
+                color = JupiterColors.OnSurfaceVariant,
+            )
         }
         Spacer(Modifier.height(12.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
@@ -189,6 +199,47 @@ internal fun SignalsCard(
             SecondaryButton("Details", onOpen, Modifier.weight(1f))
             SecondaryButton("Junctions", onList, Modifier.weight(1f))
         }
+    }
+}
+
+@Composable
+private fun SignalTimingRow(model: PhaseModel) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SignalTiming(
+            "Green", "${model.greenSec}s", SignalGreen, Modifier.weight(1f))
+        SignalTiming(
+            "Amber", "${model.amberSec}s", SignalAmber, Modifier.weight(1f))
+        SignalTiming(
+            "Red", "~${model.redSec}s", JupiterColors.Red, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun SignalTiming(
+    label: String,
+    value: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(JupiterColors.High.copy(alpha = 0.58f))
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(label, fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant, maxLines = 1)
+        Spacer(Modifier.height(2.dp))
+        Text(
+            value,
+            fontSize = 21.sp,
+            fontWeight = FontWeight.Bold,
+            color = color,
+            maxLines = 1,
+        )
     }
 }
 
@@ -215,7 +266,7 @@ internal fun SignalRing(prediction: PhasePrediction, model: PhaseModel, sizeDp: 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text("${prediction.secondsLeft}", fontSize = 26.sp, fontWeight = FontWeight.SemiBold,
                 color = JupiterColors.OnSurface)
-            Text("sec", fontSize = 10.sp, color = JupiterColors.OnSurfaceVariant)
+            Text("sec", fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
         }
     }
 }
@@ -223,29 +274,51 @@ internal fun SignalRing(prediction: PhasePrediction, model: PhaseModel, sizeDp: 
 @Composable
 private fun SideChips(counts: List<Int>, selected: Side?, missingSide: Side?,
     order: List<Side>, junctionId: String, onSelect: (Side) -> Unit) {
+    val shown = Side.values().filter { it != missingSide }
+    if (shown.isEmpty()) return
+    // Chips stay in fixed compass slots. The learned cycle order is shown as a
+    // small rank inside each chip instead of sliding the chips over each
+    // other: the old offset animation pushed narrow chips out of the row and
+    // made their two-line place labels clip.
+    val rank = order.filter { it in shown }.withIndex()
+        .associate { (index, side) -> side to index + 1 }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        // Arrows run in learned cycle order (which way the cycle goes),
-        // each labelled with the place it heads towards where known.
-        order.filter { it != missingSide }.forEach { side ->
+        shown.forEach { side ->
             val selectedNow = side == selected
             Column(
-                Modifier.weight(1f).clip(RoundedCornerShape(JupiterMetrics.Chip))
+                Modifier.weight(1f)
+                    .clip(RoundedCornerShape(JupiterMetrics.Chip))
                     .background(if (selectedNow) JupiterColors.ActiveTab else JupiterColors.High)
                     .border(1.dp,
                         if (selectedNow) JupiterColors.Accent else JupiterColors.Outline,
                         RoundedCornerShape(JupiterMetrics.Chip))
                     .clickable { onSelect(side) }
-                    .padding(vertical = 8.dp, horizontal = 2.dp),
+                    .padding(vertical = 8.dp, horizontal = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(side.arrow, fontSize = 16.sp,
-                    color = if (selectedNow) JupiterColors.Accent else JupiterColors.OnSurface)
-                shortPlaceLabel(junctionId, side)?.let { place ->
-                    Text(place, fontSize = 9.sp, maxLines = 2,
-                        color = if (selectedNow) JupiterColors.Accent
-                        else JupiterColors.OnSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(side.arrow, fontSize = 16.sp,
+                        color = if (selectedNow) JupiterColors.Accent else JupiterColors.OnSurface)
+                    val r = rank[side]
+                    if (r != null) {
+                        Spacer(Modifier.width(3.dp))
+                        Text("$r", fontSize = 9.sp,
+                            color = if (selectedNow) JupiterColors.Accent
+                            else JupiterColors.OnSurfaceVariant)
+                    }
                 }
-                Text("${counts.getOrElse(side.ordinal) { 0 }}", fontSize = 10.sp,
+                // Two reserved label lines keep every chip the same height,
+                // so the counts share one baseline even when a place name
+                // wraps ("Medicover Hosp."), and the ellipsis stops it from
+                // drawing over the next chip.
+                Text(shortPlaceLabel(junctionId, side) ?: side.compass,
+                    fontSize = 10.sp,
+                    minLines = 2, maxLines = 2,
+                    textAlign = TextAlign.Center,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (selectedNow) JupiterColors.Accent
+                    else JupiterColors.OnSurfaceVariant)
+                Text("${counts.getOrElse(side.ordinal) { 0 }}", fontSize = 11.sp,
                     color = JupiterColors.OnSurfaceVariant)
             }
         }
@@ -262,12 +335,10 @@ internal fun SignalDetailsContent(
     model: PhaseModel?,
     prediction: PhasePrediction?,
     sideModels: Map<Side, PhaseModel>,
-    nowMs: Long,
     onBack: () -> Unit,
     onRename: (String) -> Unit,
     onDelete: () -> Unit,
     onRecorded: (Side, RecordedSegment) -> Unit,
-    onFreeLeft: (Boolean) -> Unit,
     autoLearningOn: Boolean,
     onAutoLearning: (Boolean) -> Unit,
     onClearSamples: () -> Unit,
@@ -283,6 +354,7 @@ internal fun SignalDetailsContent(
     val shownSide = if (side == junction.missingSide) junction.sides.first() else side
     var deletedSample by remember(junction.id) { mutableStateOf<SignalSample?>(null) }
     var showAllSamples by remember(junction.id) { mutableStateOf(false) }
+    var showClearConfirm by remember(junction.id) { mutableStateOf(false) }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("\u2190 Back", fontSize = 14.sp, color = JupiterColors.Accent,
@@ -343,21 +415,6 @@ internal fun SignalDetailsContent(
         Spacer(Modifier.height(8.dp))
         JunctionMap(junction, shownSide)
         Spacer(Modifier.height(6.dp))
-        if (sideModels.size >= 2) {
-            val sequence = order.filter { it in sideModels }
-                .joinToString(" \u2192 ") { s ->
-                    val place = shortPlaceLabel(junction.id, s)
-                    if (place != null) "${s.arrow} $place" else s.arrow
-                }
-            val next = nextSideInCycle(sideModels, nowMs)
-            val nextText = next?.let {
-                " Next green: ${shortPlaceLabel(junction.id, it) ?: it.arrow}."
-            }.orEmpty()
-            Text("Cycle goes $sequence.$nextText",
-                fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
-        }
-        Text("Arrows = direction you ride on approach, in learned cycle order. Each side learns separately.",
-            fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
         junction.missingSide?.let { ms ->
             val from = when (ms) {
                 Side.NORTH -> "south"
@@ -371,20 +428,6 @@ internal fun SignalDetailsContent(
         }
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Free left here", fontSize = 13.sp, color = JupiterColors.OnSurface)
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { onFreeLeft(!junction.freeLeft) }) {
-                Text(if (junction.freeLeft) "ON" else "OFF",
-                    color = if (junction.freeLeft) JupiterColors.Accent
-                    else JupiterColors.OnSurfaceVariant)
-            }
-        }
-        if (junction.freeLeft) {
-            Text("Short blocked stops are treated as queue, not red.",
-                fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
-        }
-        Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Auto learning", fontSize = 13.sp, color = JupiterColors.OnSurface)
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { onAutoLearning(!autoLearningOn) }) {
@@ -393,13 +436,11 @@ internal fun SignalDetailsContent(
                     else JupiterColors.OnSurfaceVariant)
             }
         }
-        Text("Only your manual recordings teach timings while this is OFF. " +
-            "Predictions above keep using everything learned so far.",
-            fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant)
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
-        SignalRecorder(shownSide, onRecorded, junction.missingSide)
+        SignalRecorder(shownSide, onRecorded, junction.missingSide,
+            SignalRepository.learnedChangeoverMs(junction.id))
     }
     Spacer(Modifier.height(10.dp))
     RedCard {
@@ -477,10 +518,31 @@ internal fun SignalDetailsContent(
     }
     Spacer(Modifier.height(14.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SecondaryButton("Clear samples", onClearSamples, Modifier.weight(1f))
+        SecondaryButton("Clear samples", { showClearConfirm = true }, Modifier.weight(1f))
         SecondaryButton("Delete junction", onDelete, Modifier.weight(1f))
     }
     Spacer(Modifier.height(10.dp))
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("Clear all samples?") },
+            text = {
+                Text(
+                    "${samples.size} recorded samples for ${junction.name} will be " +
+                        "deleted on this phone and in the cloud. This cannot be undone.",
+                    fontSize = 13.sp, color = JupiterColors.OnSurfaceVariant)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearConfirm = false
+                    onClearSamples()
+                }) { Text("Clear samples", color = JupiterColors.Red) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 private fun phaseColorOf(color: SignalColor): Color = when (color) {
@@ -525,7 +587,7 @@ data class RecordedSegment(val color: SignalColor, val startMs: Long, val durati
  */
 @Composable
 private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Unit,
-    missingSide: Side? = null) {
+    missingSide: Side? = null, changeoverMs: Long = AMBER_BEFORE_GREEN_MS) {
     var recs by remember { mutableStateOf<Map<Side, SideRecording>>(emptyMap()) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var cycleStep by remember { mutableStateOf<Int?>(null) }
@@ -597,7 +659,7 @@ private fun SignalRecorder(side: Side, onRecorded: (Side, RecordedSegment) -> Un
         // recorderTap closes this side's previous segment; for GREEN it also
         // turns every other side red (3 s before the tap is the previous
         // green side's amber change-over), saved via emit.
-        val result = recorderTap(recs, side, color, t, missingSide)
+        val result = recorderTap(recs, side, color, t, missingSide, changeoverMs)
         result.closed.forEach { emit(it.side, it.recording, it.endMs) }
         recs = result.recordings
     }
@@ -840,15 +902,17 @@ internal fun SignalListContent(
                 Box(Modifier.fillMaxWidth().height(1.dp).background(JupiterColors.Outline))
                 Spacer(Modifier.height(8.dp))
             }
-            Row(Modifier.fillMaxWidth().clickable { onOpen(j) },
+            Row(Modifier.fillMaxWidth().heightIn(min = JupiterMetrics.MinTouch)
+                .clickable { onOpen(j) },
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(j.name, fontSize = 15.sp, color = JupiterColors.OnSurface)
-                    Text(j.coordinates, fontSize = 11.sp,
+                    Text(j.name, fontSize = 15.sp, color = JupiterColors.OnSurface,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${j.coordinates} · ${sampleCounts[j.id] ?: 0} samples",
+                        fontSize = 11.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         color = JupiterColors.OnSurfaceVariant)
                 }
-                Text("${sampleCounts[j.id] ?: 0}", fontSize = 12.sp,
-                    color = JupiterColors.Accent)
                 Spacer(Modifier.width(8.dp))
                 Text("\u203A", fontSize = 18.sp, color = JupiterColors.OnSurfaceVariant)
             }
@@ -891,13 +955,15 @@ internal fun SignalListContent(
     if (showImport) {
         AlertDialog(
             onDismissRequest = { showImport = false },
-            title = { Text("Import junctions") },
+            title = { Text("Add or import junctions") },
             text = {
                 Column {
-                    Text("One per line: name, lat, lng", fontSize = 12.sp)
+                    Text("Paste Google Maps coordinates, a Maps link, or name, lat, lng - one per line.",
+                        fontSize = 12.sp)
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(value = importText, onValueChange = { importText = it },
-                        modifier = Modifier.fillMaxWidth(), minLines = 4)
+                        modifier = Modifier.fillMaxWidth(), minLines = 4,
+                        placeholder = { Text("17.4268, 78.3357", fontSize = 12.sp) })
                 }
             },
             confirmButton = {

@@ -41,11 +41,11 @@ class VoiceCommandProcessor(private val context: Context) {
                 "Navigation resumed"
             }
             isBrightnessUp(text) -> {
-                ClusterRepository.setBrightness(ClusterRepository.brightness.value + 1)
+                ClusterRepository.adjustBrightness(1)
                 "Brightness increased"
             }
             isBrightnessDown(text) -> {
-                ClusterRepository.setBrightness(ClusterRepository.brightness.value - 1)
+                ClusterRepository.adjustBrightness(-1)
                 "Brightness decreased"
             }
             isVolumeUp(text) -> adjustVolume(AudioManager.ADJUST_RAISE, "Volume increased")
@@ -112,8 +112,8 @@ class VoiceCommandProcessor(private val context: Context) {
         t.contains("my location") || t.contains("where am i") || t.contains("current location")
     private fun isSaveLocation(t: String) =
         t.contains("save location") || t.contains("save current location")
-    private fun isAutoSms(t: String) = t.contains("auto sms") || t.contains("auto reply")
-    private fun isDnd(t: String) = t.contains("do not disturb") || t.contains("dnd")
+    private fun isAutoSms(t: String) = VoiceCommandMatching.isAutoSmsCommand(t)
+    private fun isDnd(t: String) = VoiceCommandMatching.isDndCommand(t)
     private fun isSpeedAlert(t: String) =
         t.contains("speed alert") || t.contains("high speed")
     private fun isNews(t: String) =
@@ -150,12 +150,14 @@ class VoiceCommandProcessor(private val context: Context) {
             ClusterRepository.dnd.value = false
             return "Do not disturb needs access"
         }
-        val currentlyOn =
-            nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        // An explicit direction is required. The old toggle-on-anything
+        // behaviour meant a misheard song lyric containing "do not disturb"
+        // switched the phone (and the dash card) to DND and spoke
+        // "Do not disturb enabled" on its own.
         val target = when {
             text.contains("disable") || text.contains("off") || text.contains("stop") -> false
             text.contains("enable") || text.contains(" on") || text.endsWith("on") -> true
-            else -> !currentlyOn
+            else -> return "Say do not disturb on or off"
         }
         runCatching {
             nm.setInterruptionFilter(

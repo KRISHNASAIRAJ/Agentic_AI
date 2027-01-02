@@ -53,7 +53,8 @@ private val WeekDayNames = listOf(
 /**
  * Home "THIS WEEK" card: total distance this week (Monday-start) over a
  * 7-bar mini chart. Lives where the LIVE SPEED card used to be; the full
- * live graph is on the Ride screen. Tap opens the Rides screen.
+ * live graph is on the Ride screen. Tap opens the dedicated weekly stats
+ * screen (this week only, with an optional last-week comparison inside it).
  */
 @Composable
 fun ThisWeekCard(
@@ -70,7 +71,7 @@ fun ThisWeekCard(
             .padding(14.dp)
             .semantics {
                 contentDescription =
-                    "This week ${formatWeeklyTotalKm(stats.totalKm)} kilometres. Open rides"
+                    "This week ${formatWeeklyTotalKm(stats.totalKm)} kilometres. Open weekly stats"
             },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

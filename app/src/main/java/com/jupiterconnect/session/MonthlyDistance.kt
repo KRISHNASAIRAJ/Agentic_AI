@@ -10,6 +10,13 @@ internal fun monthKeyFor(timeMs: Long): Int {
     return c.get(Calendar.YEAR) * 100 + c.get(Calendar.MONTH)
 }
 
+/** Absolute month index (year * 12 + 0-based month) for span arithmetic. */
+internal fun monthIndex(key: Int): Int = key / 100 * 12 + key % 100
+
+/** Inclusive number of months from [fromKey] to [toKey], clamped to 1..60. */
+internal fun monthCountInclusive(fromKey: Int, toKey: Int): Int =
+    (monthIndex(toKey) - monthIndex(fromKey) + 1).coerceIn(1, 60)
+
 /** The last [count] month keys, oldest first, in IST. */
 internal fun lastMonthKeys(count: Int, nowMs: Long): List<Int> {
     val c = Calendar.getInstance(IST)
@@ -42,16 +49,21 @@ internal fun lastMonthKeys(count: Int, nowMs: Long): List<Int> {
  * imported fills carry stale/0 values that do not match the live odometer,
  * which is what made the old bar-vs-odo check disagree with total kilometres.
  *
- * @return month key (YEAR*100+MONTH) to kilometres, for all six keys.
+ * @return month key (YEAR*100+MONTH) to kilometres, for the last
+ * [monthCount] keys (6 for the Rides bars card; the full-history screen
+ * passes the whole span from the earliest record).
  */
 internal fun monthlyDistanceKm(
     rides: List<Ride>,
     fuelMonths: List<FuelMonth>,
     currentOdometerKm: Double,
     nowMs: Long,
+    monthCount: Int = 6,
     lastRideOdoKm: Double = 0.0,
+    monthOdoBaseKey: Int = -1,
+    monthOdoBaseKm: Double = 0.0,
 ): Map<Int, Double> {
-    val keys = lastMonthKeys(6, nowMs)
+    val keys = lastMonthKeys(monthCount.coerceAtLeast(1), nowMs)
     val currentKey = monthKeyFor(nowMs)
     val fuelByKey = fuelMonths.associateBy { it.key }
     val rideByKey = rides.groupingBy { monthKeyFor(it.startedAt) }
@@ -60,6 +72,13 @@ internal fun monthlyDistanceKm(
     // ride there is no trustworthy baseline, so no tail is guessed.
     val odoTailKm = if (lastRideOdoKm > 0 && currentOdometerKm > lastRideOdoKm)
         currentOdometerKm - lastRideOdoKm else 0.0
+    // Whole-month odometer span from the first live reading of the month.
+    // It already contains every recorded ride and the tail, so it replaces
+    // them rather than adding on top - this is what credits kilometres ridden
+    // while the app was not recording a ride.
+    val monthOdoSpanKm = if (monthOdoBaseKey == currentKey && monthOdoBaseKm > 0 &&
+        currentOdometerKm > monthOdoBaseKm
+    ) currentOdometerKm - monthOdoBaseKm else 0.0
 
     return keys.associateWith { key ->
         val fromFuel = fuelByKey[key]?.km?.takeIf { it > 0 }
@@ -69,7 +88,9 @@ internal fun monthlyDistanceKm(
         } else {
             fromFuel ?: fromRides ?: 0.0
         }
-        base + if (key == currentKey) odoTailKm else 0.0
+        if (key != currentKey) base
+        else if (monthOdoSpanKm > 0) maxOf(base, monthOdoSpanKm)
+        else base + odoTailKm
     }
 }
 

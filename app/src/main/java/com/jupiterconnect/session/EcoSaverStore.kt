@@ -68,6 +68,22 @@ object EcoSaverStore {
         _snapshot.value = snapshot()
     }
 
+    /** Cloud restore uses max/newest-valid so a stale phone cannot erase totals. */
+    fun adoptCloudSnapshot(seconds: Long, km: Double, litres: Double) {
+        val current = snapshot()
+        val merged = EcoSnapshot(
+            seconds = maxOf(current.seconds, seconds.coerceAtLeast(0L)),
+            km = maxOf(current.km, km.coerceAtLeast(0.0)),
+            litresSaved = maxOf(current.litresSaved, litres.coerceAtLeast(0.0)),
+        )
+        prefs?.edit()
+            ?.putLong(KEY_SECONDS, merged.seconds)
+            ?.putString(KEY_KM, merged.km.toString())
+            ?.putString(KEY_LITRES, merged.litresSaved.toString())
+            ?.apply()
+        _snapshot.value = merged
+    }
+
     fun reset() {
         prefs?.edit()
             ?.putLong(KEY_SECONDS, 0L)

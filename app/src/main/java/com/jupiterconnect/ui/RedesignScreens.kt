@@ -28,7 +28,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -78,7 +80,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.DeviceThermostat
 import androidx.compose.material3.AlertDialog
@@ -109,6 +110,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -116,11 +118,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -138,12 +144,15 @@ import com.jupiterconnect.session.FuelLogStore
 import com.jupiterconnect.session.Ride
 import com.jupiterconnect.session.RideAnalytics
 import com.jupiterconnect.session.RideCommentaryEngine
+import com.jupiterconnect.session.UnusedMetrics
 import com.jupiterconnect.session.nextServiceFromRecords
 import com.jupiterconnect.session.RideStore
 import com.jupiterconnect.session.ServiceIssue
 import com.jupiterconnect.sync.SupabaseClient
 import com.jupiterconnect.session.WarmupPhase
 import com.jupiterconnect.session.lastMonthKeys
+import com.jupiterconnect.session.monthCountInclusive
+import com.jupiterconnect.session.monthKeyFor
 import com.jupiterconnect.session.monthlyDistanceKm
 import com.jupiterconnect.traffic.Cities
 import com.jupiterconnect.transport.ClusterRepository
@@ -170,34 +179,50 @@ fun JupiterShell(
     activeTab: Int?,
     onTab: (Int) -> Unit,
     onSettings: () -> Unit,
+    scrollable: Boolean = true,
+    topBar: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Box(Modifier.fillMaxSize().background(JupiterColors.Surface)) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberPersistentScrollState())) {
+        Column(
+            Modifier.fillMaxSize().then(
+                if (scrollable) Modifier.verticalScroll(rememberPersistentScrollState())
+                else Modifier,
+            ),
+        ) {
             // Keep the header out of the status/notification bar.
             Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = JupiterMetrics.Screen,
-                    vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // Equal 48dp gutters keep the title centred on every screen.
-                Spacer(Modifier.size(48.dp))
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Label(kicker)
-                    Spacer(Modifier.height(2.dp))
-                    Text(title, fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
-                        color = JupiterColors.OnSurface, textAlign = TextAlign.Center,
-                        maxLines = 1)
+            if (topBar != null) {
+                topBar()
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = JupiterMetrics.Screen,
+                        vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Equal 48dp gutters keep the title centred on every screen.
+                    Spacer(Modifier.size(48.dp))
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Label(kicker)
+                        Spacer(Modifier.height(2.dp))
+                        Text(title, fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
+                            color = JupiterColors.OnSurface, textAlign = TextAlign.Center,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Spacer(Modifier.size(48.dp))
                 }
-                Spacer(Modifier.size(48.dp))
             }
-            Column(Modifier.padding(horizontal = JupiterMetrics.Screen), content = content)
-            Spacer(Modifier.height(108.dp))
+            Column(
+                Modifier.padding(horizontal = JupiterMetrics.Screen)
+                    .then(if (scrollable) Modifier else Modifier.weight(1f)),
+                content = content,
+            )
+            if (scrollable) Spacer(Modifier.height(120.dp))
         }
         Row(
             Modifier.align(Alignment.BottomCenter)
                 .padding(horizontal = JupiterMetrics.Screen, vertical = 12.dp)
+                .windowInsetsPadding(WindowInsets.navigationBars)
                 .fillMaxWidth().height(62.dp)
                 .clip(RoundedCornerShape(22.dp)).background(JupiterColors.NavPill)
                 .border(1.dp, JupiterColors.Outline, RoundedCornerShape(22.dp)),
@@ -210,11 +235,15 @@ fun JupiterShell(
                     Modifier.weight(1f).fillMaxHeight().padding(vertical = 5.dp)
                         .clip(RoundedCornerShape(JupiterMetrics.Button))
                         .background(if (selected) JupiterColors.ActiveTab else Color.Transparent)
+                        .semantics(mergeDescendants = true) {
+                            this.selected = selected
+                            role = Role.Tab
+                        }
                         .pressClickable { onTab(i) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Icon(TAB_ICONS[i], label,
+                    Icon(TAB_ICONS[i], null,
                         modifier = Modifier.size(20.dp),
                         tint = if (selected) JupiterColors.Accent else JupiterColors.OnSurfaceVariant)
                     Spacer(Modifier.height(3.dp))
@@ -245,7 +274,7 @@ internal fun Label(text: String) = Text(
 /** Compact label for the three-across telemetry tiles. */
 @Composable
 private fun TileLabel(text: String) = Text(
-    text.uppercase(), fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+    text.uppercase(), fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
     color = JupiterColors.OnSurfaceVariant, letterSpacing = 0.4.sp,
     maxLines = 1, softWrap = false,
 )
@@ -372,6 +401,7 @@ private fun InfoRow(label: String, value: String) {
 @Composable
 private fun ColdStartCardV2() {
     val state by ClusterRepository.warmup.collectAsState()
+    val coldStartEvents by com.jupiterconnect.session.ColdStartStore.events.collectAsState()
     val context = LocalContext.current
     val reduceMotion = remember {
         runCatching {
@@ -383,7 +413,10 @@ private fun ColdStartCardV2() {
     }
     val engineOff = state.message == "Engine off"
     val noData = !state.hasEngineData
-    val ready = state.phase == WarmupPhase.READY && !noData && !engineOff
+    // Belt and braces (same guard as the service's dash notice): never show
+    // READY TO GO while the live temperature is below the target.
+    val ready = state.phase == WarmupPhase.READY && !noData && !engineOff &&
+        state.targetC > 0 && state.engineTempC >= state.targetC
     var expanded by remember { mutableStateOf(false) }
 
     val targetProgress = if (engineOff || noData) 0f
@@ -494,36 +527,48 @@ private fun ColdStartCardV2() {
                         )
                     }
                     Spacer(Modifier.weight(1f))
+                    // 48dp touch target around the 28dp visual circle.
                     Box(
-                        Modifier.size(28.dp).clip(CircleShape)
-                            .background(JupiterColors.RedTint)
+                        Modifier.size(JupiterMetrics.MinTouch)
                             .clickable { expanded = !expanded },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            Icons.Rounded.ChevronRight,
-                            contentDescription = if (expanded) "Collapse" else "Details",
-                            tint = JupiterColors.Accent,
-                            modifier = Modifier.size(18.dp).rotate(chevronTurn),
-                        )
+                        Box(
+                            Modifier.size(28.dp).clip(CircleShape)
+                                .background(JupiterColors.RedTint),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Rounded.ChevronRight,
+                                contentDescription = if (expanded) "Collapse" else "Details",
+                                tint = JupiterColors.Accent,
+                                modifier = Modifier.size(18.dp).rotate(chevronTurn),
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 // Progress pill in its track; at READY it becomes the bar.
+                // Min-height (not fixed) so the label can grow with larger
+                // system text sizes instead of clipping.
                 Box(
-                    Modifier.fillMaxWidth().height(22.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(JupiterColors.High),
+                    Modifier.fillMaxWidth().heightIn(min = 24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (progress > 0.001f) {
-                        Box(
-                            Modifier.fillMaxHeight()
-                                .fillMaxWidth(progress.coerceIn(0f, 1f))
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(JupiterColors.Red)
-                                .align(Alignment.CenterStart)
-                        )
+                    // Drawn directly instead of a nested fillMaxWidth Box, so
+                    // the fill fraction is exact at any width - including the
+                    // few percent of the first warm-up degree.
+                    Canvas(Modifier.matchParentSize()) {
+                        val radius = CornerRadius(size.height / 2f)
+                        drawRoundRect(color = JupiterColors.High, cornerRadius = radius)
+                        val filled = size.width * progress.coerceIn(0f, 1f)
+                        if (filled > 0f) {
+                            drawRoundRect(
+                                color = JupiterColors.Red,
+                                size = Size(filled, size.height),
+                                cornerRadius = radius,
+                            )
+                        }
                     }
                     if (ready) {
                         Text(
@@ -576,6 +621,11 @@ private fun ColdStartCardV2() {
                     "Ambient",
                     if (engineOff || noData) "--" else "${state.ambientC}°C",
                 )
+                StatLine(
+                    "Cold starts",
+                    (com.jupiterconnect.session.ColdStartStore.totalCount
+                        .takeIf { it > 0 } ?: coldStartEvents.size).toString(),
+                )
             }
         }
     }
@@ -622,20 +672,36 @@ private fun BigValue(value: String, unit: String, size: Int = 40) {
 }
 
 @Composable
-internal fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) = Button(
-    onClick = onClick, modifier = modifier.height(48.dp),
+internal fun PrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) = Button(
+    onClick = onClick,
+    enabled = enabled,
+    modifier = modifier.heightIn(min = JupiterMetrics.MinTouch),
     shape = RoundedCornerShape(JupiterMetrics.Button),
+    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     colors = ButtonDefaults.buttonColors(
         containerColor = JupiterColors.Red, contentColor = Color.White),
-) { Text(text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+) { Text(text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
 
 @Composable
-internal fun SecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) = OutlinedButton(
-    onClick = onClick, modifier = modifier.height(48.dp),
+internal fun SecondaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) = OutlinedButton(
+    onClick = onClick,
+    enabled = enabled,
+    modifier = modifier.heightIn(min = JupiterMetrics.MinTouch),
     shape = RoundedCornerShape(JupiterMetrics.Button),
+    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     border = BorderStroke(1.dp, JupiterColors.Accent.copy(alpha = 0.55f)),
     colors = ButtonDefaults.outlinedButtonColors(contentColor = JupiterColors.Accent),
-) { Text(text, fontSize = 15.sp, fontWeight = FontWeight.Medium) }
+) { Text(text, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1) }
 
 // ------------------------------------------------------------------- HOME
 
@@ -645,6 +711,7 @@ fun HomeScreenV2(
     lastReading: com.jupiterconnect.session.LastReading,
     onFindCluster: () -> Unit,
     onOpenLiveGraph: () -> Unit,
+    onOpenWeeklyStats: () -> Unit,
     activeTab: Int?,
     onTab: (Int) -> Unit,
     onSettings: () -> Unit,
@@ -659,8 +726,6 @@ fun HomeScreenV2(
     val fills by com.jupiterconnect.session.FuelLogStore.fills.collectAsState()
     JupiterShell("Jupiter 125", kicker, activeTab, onTab, onSettings) {
         Spacer(Modifier.height(4.dp))
-        AnimatedScooterHero(speedKmh = telemetry.speedKmh)
-        Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // FUEL - tall left card (auto height, 332dp = two right cards + gap)
             Box(Modifier.weight(170f).heightIn(min = 374.dp)
@@ -678,11 +743,11 @@ fun HomeScreenV2(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    val fuel = if (telemetry.connected) telemetry.fuelBars else lastReading.fuelBars
-                    val pct = (fuel.coerceIn(0, 6) * 100 / 6)
-                    // Disconnected: the last known fuel shows grey with the
-                    // time it was seen, instead of a fresh-looking red 0%.
-                    val ringColor = if (telemetry.connected) JupiterColors.Red
+                    val fuel = (if (telemetry.connected) telemetry.fuelBars
+                        else lastReading.fuelBars).coerceIn(0, 6)
+                    // Disconnected: the last known fuel shows grey, instead of
+                    // a fresh-looking red empty tank.
+                    val fuelColor = if (telemetry.connected) JupiterColors.Red
                         else JupiterColors.OnSurfaceVariant
                     val lastSeenMs by RideStore.lastSeenMs.collectAsState()
                     val lastSeenLabel = remember(lastSeenMs) {
@@ -692,30 +757,13 @@ fun HomeScreenV2(
                             }.format(java.util.Date(lastSeenMs))
                         } else null
                     }
-                    Box(Modifier.size(120.dp).align(Alignment.CenterHorizontally),
-                        contentAlignment = Alignment.Center) {
-                        Canvas(Modifier.size(120.dp)) {
-                            val stroke = 9.dp.toPx()
-                            val inset = stroke / 2 + 3.dp.toPx()
-                            val arc = Size(size.width - inset * 2, size.height - inset * 2)
-                            val top = Offset(inset, inset)
-                            drawArc(JupiterColors.High, 135f, 270f, false, top, arc,
-                                style = Stroke(stroke, cap = StrokeCap.Round))
-                            drawArc(ringColor, 135f, 270f * pct / 100f, false, top, arc,
-                                style = Stroke(stroke, cap = StrokeCap.Round))
-                        }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("${fuel.coerceIn(0, 6)}/6", fontSize = 26.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = JupiterColors.OnSurface,
-                                maxLines = 1, softWrap = false)
-                            if (!telemetry.connected && lastSeenLabel != null) {
-                                Spacer(Modifier.height(4.dp))
-                                Text("last seen $lastSeenLabel", fontSize = 11.sp,
-                                    color = JupiterColors.OnSurfaceVariant, maxLines = 1)
-                            }
-                        }
-                    }
+                    TideProgress(
+                        level = fuel / 6f,
+                        modifier = Modifier.size(120.dp).align(Alignment.CenterHorizontally),
+                        label = "$fuel/6",
+                        accent = fuelColor,
+                        contentDescription = "Fuel level",
+                    )
                     // Driving-mode toggle, icon only: tap the scooter to switch
                     // BLE driving mode. Red while connected, grey when not.
                     val driving by ClusterRepository.drivingMode.collectAsState()
@@ -741,13 +789,20 @@ fun HomeScreenV2(
                         )
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text("Capacity 5.1 L", Modifier.align(Alignment.CenterHorizontally),
+                    Text(
+                        if (!telemetry.connected && lastSeenLabel != null)
+                            "seen $lastSeenLabel · 5.1 L" else "Capacity 5.1 L",
+                        Modifier.align(Alignment.CenterHorizontally),
                         fontSize = 11.sp, color = JupiterColors.OnSurfaceVariant,
-                        maxLines = 1)
+                        maxLines = 1,
+                    )
                     Spacer(Modifier.height(14.dp))
-                    val engineTempV = if (telemetry.engineTempC != 0) "${telemetry.engineTempC}°" else "--"
-                    val batteryV = if (telemetry.batteryVoltage > 0)
-                        "%.1f V".format(telemetry.batteryVoltage) else "--"
+                    val engineTemp = telemetry.engineTempC.takeIf { it != 0 }
+                        ?: lastReading.engineTempC
+                    val battery = telemetry.batteryVoltage.takeIf { it > 0.0 }
+                        ?: lastReading.batteryVoltage
+                    val engineTempV = if (engineTemp != 0) "$engineTemp°" else "--"
+                    val batteryV = if (battery > 0.0) "%.1f V".format(battery) else "--"
                     Column(Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         IconStatRow(Icons.Rounded.DeviceThermostat, "TEMP", engineTempV)
@@ -763,7 +818,7 @@ fun HomeScreenV2(
                 ThisWeekCard(
                     stats = weeklyStats,
                     modifier = Modifier.heightIn(min = 182.dp),
-                    onClick = { onTab(2) },
+                    onClick = onOpenWeeklyStats,
                 )
                 Box(Modifier.heightIn(min = 182.dp).clip(RoundedCornerShape(JupiterMetrics.Card))
                     .background(JupiterColors.Low)
@@ -847,7 +902,7 @@ fun HomeScreenV2(
             }
             Spacer(Modifier.height(12.dp))
             Box(
-                Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(50.dp))
+                Modifier.fillMaxWidth().heightIn(min = JupiterMetrics.MinTouch).clip(RoundedCornerShape(50.dp))
                     .background(JupiterColors.Accent)
                     .clickable { onFindCluster() },
                 contentAlignment = Alignment.Center,
@@ -867,8 +922,11 @@ fun HomeScreenV2(
         // connected reading, headed by when that was seen.
         RedCard {
             // The cluster's distance-to-empty uses the bike's real fuel level
-            // and economy, so the app matches the dash. Fall back to the last
-            // known reading; never fabricate a tank-size estimate.
+            // and economy, so the app matches the dash. When the cluster
+            // reads 0 (near-empty or just filled), lastReading carries the
+            // countdown from the last shown range by kilometres ridden since
+            // (RideStore.effectiveRangeKm), with a full-tank estimate from
+            // recent fill averages right after a fill.
             val dte = if (telemetry.connected && telemetry.distanceToEmptyKm > 0)
                 telemetry.distanceToEmptyKm
             else if (lastReading.distanceToEmptyKm > 0) lastReading.distanceToEmptyKm
@@ -1029,6 +1087,7 @@ fun RidesScreenV2(
     onTab: (Int) -> Unit,
     onSettings: () -> Unit,
     onViewAll: () -> Unit,
+    onOpenHistory: () -> Unit = {},
     initialExpandedRideId: Long? = null,
 ) {
     val total = rides.sumOf { it.distanceKm }
@@ -1082,9 +1141,14 @@ fun RidesScreenV2(
             RedCard {
                 Label("ECO SAVER FUEL MODE")
                 Spacer(Modifier.height(6.dp))
+                val ecoPrice = latestFuelPrice ?: RideAnalytics.DEFAULT_FUEL_PRICE_RUPEES
                 Text(
                     "${ecoSaver.seconds / 3600}h ${(ecoSaver.seconds % 3600) / 60}m  ·  " +
-                        "%.1f km  ·  %.1f L saved".format(ecoSaver.km, ecoSaver.litresSaved),
+                        "%.1f km  ·  %.1f L saved  ·  ₹%d".format(
+                            ecoSaver.km,
+                            ecoSaver.litresSaved,
+                            (ecoSaver.litresSaved * ecoPrice).roundToInt(),
+                        ),
                     fontSize = 14.sp, fontWeight = FontWeight.Medium,
                     color = JupiterColors.OnSurface,
                 )
@@ -1095,9 +1159,16 @@ fun RidesScreenV2(
             RedCard { Text("No rides saved yet.", color = JupiterColors.OnSurfaceVariant, fontSize = 13.sp) }
         }
         Spacer(Modifier.height(18.dp))
-        Label("HISTORY · LAST 6 MONTHS")
-        Spacer(Modifier.height(10.dp))
-        val months = remember(rides, fuelMonths, lastOdo.odometerKm, RideStore.lastRideOdoKm) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { Label("HISTORY · LAST 6 MONTHS") }
+            IconButton(onClick = onOpenHistory, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.History, "All history",
+                    tint = JupiterColors.OnSurfaceVariant, modifier = Modifier.size(20.dp))
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        val months = remember(rides, fuelMonths, lastOdo.odometerKm, RideStore.lastRideOdoKm,
+            RideStore.monthOdoBaseKey, RideStore.monthOdoBaseKm) {
             val fmt = java.text.DateFormatSymbols().shortMonths
             val now = System.currentTimeMillis()
             val kmByKey = monthlyDistanceKm(
@@ -1106,6 +1177,8 @@ fun RidesScreenV2(
                 currentOdometerKm = lastOdo.odometerKm,
                 nowMs = now,
                 lastRideOdoKm = RideStore.lastRideOdoKm,
+                monthOdoBaseKey = RideStore.monthOdoBaseKey,
+                monthOdoBaseKm = RideStore.monthOdoBaseKm,
             )
             // Old months use fuel-fill kilometres; months with stored rides use
             // their odometer spans, plus the live odo tail for the current one.
@@ -1124,22 +1197,24 @@ fun RidesScreenV2(
             // every column is the same height, all bars share one baseline and
             // every month keeps its label — including the tall Jul/Aug bars,
             // which used to push their labels out of the fixed-height row.
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.Bottom) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                 months.forEachIndexed { i, (label, km) ->
                     val isSelected = selectedBar == i
                     val barHeight = (maxOf(2.0, km / maxKm * 80.0)).dp * barGrow.value
-                    // A fixed column width is essential: fillMaxWidth inside
-                    // an unbounded Row column made every month take the full
-                    // card width, so only the first bar was visible.
+                    // Equal weighted columns: a fixed 40dp column overflowed
+                    // its slot once a selected value was wider than the
+                    // column, so the month labels collided with the next
+                    // month's text.
                     Column(horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.width(40.dp).clickable {
+                        modifier = Modifier.weight(1f).clickable {
                             selectedBar = if (isSelected) null else i
                         }) {
                         Box(Modifier.fillMaxWidth().height(18.dp),
                             contentAlignment = Alignment.BottomCenter) {
-                            if (isSelected) Text("%.0f km".format(km), fontSize = 10.sp,
-                                color = JupiterColors.Accent, maxLines = 1, softWrap = false)
+                            if (isSelected) Text("%.0f".format(km), fontSize = 11.sp,
+                                color = JupiterColors.Accent, maxLines = 1,
+                                softWrap = false,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Clip)
                         }
                         // Bottom-centred inside a full-height slot: the bar
                         // grows upward from a common baseline.
@@ -1152,12 +1227,13 @@ fun RidesScreenV2(
                                     else if (km > 0) JupiterColors.Red else JupiterColors.High))
                         }
                         Spacer(Modifier.height(4.dp))
-                        Box(Modifier.fillMaxWidth().height(14.dp),
+                        Box(Modifier.fillMaxWidth().height(16.dp),
                             contentAlignment = Alignment.TopCenter) {
-                            Text(label, fontSize = 9.sp,
+                            Text(label, fontSize = 11.sp,
                                 color = if (isSelected) JupiterColors.Accent
                                 else JupiterColors.OnSurfaceVariant,
-                                maxLines = 1, softWrap = false)
+                                maxLines = 1, softWrap = false,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1186,10 +1262,13 @@ fun RidesScreenV2(
                         fontWeight = FontWeight.Medium, color = JupiterColors.Accent)
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text("AVG %.0f".format(r.avgSpeedKmh), fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
                     Text("TOP ${r.topSpeedKmh}", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
-                    Text("MIN ${r.durationMin}", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+                    DurationMetric(r.durationMin)
                     if (r.tripMileageKmpl > 0) {
                         Text("MILEAGE ${r.tripMileageKmpl} km/L", fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
                     }
@@ -1202,8 +1281,25 @@ fun RidesScreenV2(
                 // during an expand/collapse printed them on the same line.
                 if (expanded) {
                     Spacer(Modifier.height(12.dp))
-                    Text("Idle ${r.idleMin} min · Max ${r.topSpeedKmh} km/h",
+                    Text("Idle ${r.engineOnIdleMin} min · Max ${r.topSpeedKmh} km/h",
                         fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+                    RideFuelImpact(
+                        r,
+                        latestFuelPrice ?: RideAnalytics.DEFAULT_FUEL_PRICE_RUPEES,
+                    )
+                    if (r.clusterAvgSpeedKmh > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("Cluster avg ${r.clusterAvgSpeedKmh} km/h",
+                            fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+                    }
+                    if (r.issStops > 0) {
+                        Spacer(Modifier.height(4.dp))
+                        val avgStop = UnusedMetrics.issStopSeconds(r.issMs / 1000L, r.issStops)
+                        Text(
+                            if (avgStop > 0) "ISS stops ${r.issStops} · avg ${avgStop}s"
+                            else "ISS stops ${r.issStops}",
+                            fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+                    }
                     if (coach != null) {
                         Spacer(Modifier.height(12.dp))
                         RideCoachBlock(coach)
@@ -1266,7 +1362,7 @@ private fun RideCoachBlock(coach: RideCommentaryEngine.RideCommentary) {
             Modifier.fillMaxWidth().clip(RoundedCornerShape(JupiterMetrics.Chip))
                 .background(JupiterColors.RedTint).padding(horizontal = 10.dp, vertical = 8.dp),
         ) {
-            Text("FOCUS", fontSize = 10.sp, color = JupiterColors.Accent, letterSpacing = 1.sp)
+            Text("FOCUS", fontSize = 11.sp, color = JupiterColors.Accent, letterSpacing = 1.sp)
             Spacer(Modifier.height(2.dp))
             Text(tip, fontSize = 12.sp, color = JupiterColors.OnSurface)
         }
@@ -1276,9 +1372,63 @@ private fun RideCoachBlock(coach: RideCommentaryEngine.RideCommentary) {
 /** Small pill for a coach score ("Eco 82"). */
 @Composable
 private fun CoachChip(text: String) {
-    Text(text, fontSize = 10.sp, color = JupiterColors.Accent,
+    Text(text, fontSize = 11.sp, color = JupiterColors.Accent,
         modifier = Modifier.clip(RoundedCornerShape(50)).background(JupiterColors.RedTint)
             .padding(horizontal = 8.dp, vertical = 3.dp))
+}
+
+@Composable
+private fun DurationMetric(minutes: Long) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            Icons.Rounded.AccessTime,
+            contentDescription = "Duration",
+            modifier = Modifier.size(13.dp),
+            tint = JupiterColors.OnSurfaceVariant,
+        )
+        Spacer(Modifier.width(3.dp))
+        Text(
+            "$minutes",
+            fontSize = 12.sp,
+            color = JupiterColors.OnSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+private fun formatFuelVolume(litres: Double): String =
+    if (litres >= 1.0) "%.2f L".format(litres)
+    else "${(litres * 1000).roundToInt()} mL"
+
+private fun formatFuelCost(rupees: Int): String =
+    if (rupees <= 0) "<₹1" else "₹$rupees"
+
+@Composable
+private fun RideFuelImpact(r: Ride, fuelPrice: Double) {
+    val idleLitres = RideAnalytics.idleFuelLitres(r)
+    val idleCost = RideAnalytics.idleFuelCostRupees(r, fuelPrice)
+    val ecoLitres = RideAnalytics.ecoSavedFuelLitres(r)
+    val ecoCost = RideAnalytics.ecoSavedFuelCostRupees(r, fuelPrice)
+    if (idleLitres < 0.005 && ecoLitres < 0.005) return
+    Spacer(Modifier.height(4.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (idleLitres >= 0.005) {
+            Text(
+                "Idle fuel ${formatFuelVolume(idleLitres)} · ${formatFuelCost(idleCost)}",
+                fontSize = 12.sp,
+                color = JupiterColors.OnSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        if (ecoLitres >= 0.005) {
+            Text(
+                "Eco saved ${formatFuelVolume(ecoLitres)} · ${formatFuelCost(ecoCost)}",
+                fontSize = 12.sp,
+                color = JupiterColors.Accent,
+                maxLines = 1,
+            )
+        }
+    }
 }
 
 /** One expandable ride card, shared by the Rides tab and the All rides screen. */
@@ -1310,13 +1460,15 @@ private fun RideCard(
                 fontWeight = FontWeight.Medium, color = JupiterColors.Accent)
         }
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text("AVG %.0f".format(r.avgSpeedKmh), fontSize = 12.sp,
                 color = JupiterColors.OnSurfaceVariant)
             Text("TOP ${r.topSpeedKmh}", fontSize = 12.sp,
                 color = JupiterColors.OnSurfaceVariant)
-            Text("MIN ${r.durationMin}", fontSize = 12.sp,
-                color = JupiterColors.OnSurfaceVariant)
+            DurationMetric(r.durationMin)
             if (r.tripMileageKmpl > 0) {
                 Text("MILEAGE ${r.tripMileageKmpl} km/L", fontSize = 12.sp,
                     color = JupiterColors.OnSurfaceVariant)
@@ -1327,8 +1479,25 @@ private fun RideCard(
         if (expanded) {
             Spacer(Modifier.height(12.dp))
             val eco = RideAnalytics.ecoScore(r)
-            Text("Idle ${r.idleMin} min · Eco ${eco.score}/100",
+            Text("Idle ${r.engineOnIdleMin} min · Eco ${eco.score}/100",
                 fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+            RideFuelImpact(
+                r,
+                fuelPricePerLitreRupees ?: RideAnalytics.DEFAULT_FUEL_PRICE_RUPEES,
+            )
+            if (r.clusterAvgSpeedKmh > 0) {
+                Spacer(Modifier.height(4.dp))
+                Text("Cluster avg ${r.clusterAvgSpeedKmh} km/h",
+                    fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+            }
+            if (r.issStops > 0) {
+                Spacer(Modifier.height(4.dp))
+                val avgStop = UnusedMetrics.issStopSeconds(r.issMs / 1000L, r.issStops)
+                Text(
+                    if (avgStop > 0) "ISS stops ${r.issStops} · avg ${avgStop}s"
+                    else "ISS stops ${r.issStops}",
+                    fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+            }
             if (coach != null) {
                 Spacer(Modifier.height(12.dp))
                 RideCoachBlock(coach)
@@ -1392,6 +1561,136 @@ fun AllRidesScreen(rides: List<Ride>, onBack: () -> Unit) {
                     ) {
                         expandedId = if (expandedId == r.startedAt) null else r.startedAt
                     }
+                    }
+                }
+                Spacer(Modifier.height(110.dp))
+            }
+        }
+    }
+}
+
+/**
+ * Full month-by-month history, opened from the history-bars card icon on
+ * the Rides tab (which shows only the last 6 months). Every month from the
+ * earliest ride/fill to now, newest first; a month with rides expands to
+ * its ride cards.
+ */
+@Composable
+fun RideHistoryScreen(rides: List<Ride>, onBack: () -> Unit) {
+    var expandedId by remember { mutableStateOf<Long?>(null) }
+    var expandedMonth by remember { mutableStateOf<Int?>(null) }
+    val coachOn by ClusterRepository.coachComments.collectAsState()
+    val overLimit by ClusterRepository.highSpeedAlertSpeed.collectAsState()
+    val fills by FuelLogStore.fills.collectAsState()
+    val latestFuelPrice = remember(fills) {
+        fills.filter { it.liters > 0 }
+            .maxWithOrNull(compareBy<com.jupiterconnect.session.FuelFill> { it.dateIst }.thenBy { it.no })
+            ?.let { (it.amountPaise / 100.0) / it.liters }
+    }
+    val lastOdo by RideStore.lastReading.collectAsState()
+    val nowMs = remember { System.currentTimeMillis() }
+    val fuelMonths = remember(fills) { FuelLogStore.monthly() }
+    val monthKeys = remember(rides, fuelMonths, nowMs) {
+        val current = monthKeyFor(nowMs)
+        val earliest = listOfNotNull(
+            rides.minByOrNull { it.startedAt }?.let { monthKeyFor(it.startedAt) },
+            fuelMonths.minByOrNull { it.key }?.key,
+        ).minOrNull()
+        val count = if (earliest != null) monthCountInclusive(earliest, current) else 6
+        lastMonthKeys(count, nowMs).reversed()
+    }
+    val kmByKey = remember(rides, fuelMonths, monthKeys, lastOdo.odometerKm,
+        RideStore.lastRideOdoKm, RideStore.monthOdoBaseKey, RideStore.monthOdoBaseKm) {
+        monthlyDistanceKm(
+            rides = rides,
+            fuelMonths = fuelMonths,
+            currentOdometerKm = lastOdo.odometerKm,
+            nowMs = nowMs,
+            monthCount = monthKeys.size,
+            lastRideOdoKm = RideStore.lastRideOdoKm,
+            monthOdoBaseKey = RideStore.monthOdoBaseKey,
+            monthOdoBaseKm = RideStore.monthOdoBaseKm,
+        )
+    }
+    val ridesByKey = remember(rides) { rides.groupBy { monthKeyFor(it.startedAt) } }
+    val fillsByKey = remember(fuelMonths) { fuelMonths.associateBy { it.key } }
+    val shortMonths = remember { java.text.DateFormatSymbols().shortMonths }
+    Box(Modifier.fillMaxSize().background(JupiterColors.Surface)) {
+        // Fresh scroll state (not persistent): a restored offset pushed the
+        // Weekly Stats header under the status bar on reopen.
+        Column(Modifier.fillMaxSize().verticalScroll(remember { ScrollState(0) })) {
+            Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = JupiterMetrics.Screen,
+                    vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back",
+                        tint = JupiterColors.OnSurface)
+                }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Label("ALL MONTHS")
+                    Text("Ride history", fontSize = 28.sp, fontWeight = FontWeight.SemiBold,
+                        color = JupiterColors.OnSurface)
+                }
+                Spacer(Modifier.size(48.dp))
+            }
+            Column(Modifier.padding(horizontal = JupiterMetrics.Screen)) {
+                Text("${rides.size} rides · ${"%.1f".format(rides.sumOf { it.distanceKm })} km",
+                    fontSize = 12.sp, color = JupiterColors.OnSurfaceVariant)
+                if (rides.isEmpty() && fuelMonths.isEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    RedCard {
+                        Text("No rides saved yet.", color = JupiterColors.OnSurfaceVariant,
+                            fontSize = 13.sp)
+                    }
+                }
+                monthKeys.forEachIndexed { monthIndex, key ->
+                    val monthRides = (ridesByKey[key] ?: emptyList())
+                        .sortedByDescending { it.startedAt }
+                    val expanded = expandedMonth == key
+                    Spacer(Modifier.height(10.dp))
+                    EnterFade(index = minOf(monthIndex, 8), modifier = Modifier.fillMaxWidth()) {
+                        RedCard(modifier = if (monthRides.isEmpty()) Modifier else Modifier.clickable {
+                            expandedMonth = if (expanded) null else key
+                        }) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("${shortMonths[key % 100]} ${key / 100}",
+                                        fontSize = 15.sp, color = JupiterColors.OnSurface)
+                                    val sub = when {
+                                        monthRides.isNotEmpty() ->
+                                            "${monthRides.size} ${if (monthRides.size == 1) "ride" else "rides"}"
+                                        fillsByKey[key] != null ->
+                                            "${fillsByKey[key]?.fills} fills"
+                                        else -> ""
+                                    }
+                                    if (sub.isNotEmpty()) {
+                                        Text(sub, fontSize = 12.sp,
+                                            color = JupiterColors.OnSurfaceVariant)
+                                    }
+                                }
+                                Text("%.0f km".format(kmByKey[key] ?: 0.0),
+                                    fontSize = 18.sp, fontWeight = FontWeight.Medium,
+                                    color = JupiterColors.Accent)
+                            }
+                            if (expanded) {
+                                monthRides.forEach { r ->
+                                    Spacer(Modifier.height(10.dp))
+                                    RideCard(
+                                        r, expandedId == r.startedAt,
+                                        historyDesc = rides,
+                                        overspeedLimitKmh = overLimit,
+                                        coachOn = coachOn,
+                                        fuelPricePerLitreRupees = latestFuelPrice,
+                                    ) {
+                                        expandedId =
+                                            if (expandedId == r.startedAt) null else r.startedAt
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(110.dp))
@@ -1715,27 +2014,33 @@ private fun ChoiceChip(
             contentColor = if (selected) JupiterColors.Accent else JupiterColors.OnSurface,
         ),
     ) {
-        Text(label, fontSize = 10.sp, maxLines = 1, softWrap = false)
+        Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false)
     }
 }
 
 /** Five slanted segments like TVS Connect's speedometer brightness control. */
 @Composable
-internal fun BrightnessSegments(level: Int) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+internal fun BrightnessSegments(level: Int, enabled: Boolean = true) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.alpha(if (enabled) 1f else 0.45f),
+    ) {
         Icon(Icons.Rounded.WbSunny, "Dim", Modifier.size(16.dp),
             tint = JupiterColors.OnSurfaceVariant)
         Spacer(Modifier.width(6.dp))
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             (1..5).forEach { step ->
-                Box(Modifier.weight(1f).height(12.dp)
-                    .clickable {
-                        ClusterRepository.setIllumination(step)
-                        // Write only when the rider changes the slider. The
-                        // cluster keeps the value, so reopening the app or
-                        // reconnecting never re-applies or flickers it.
-                        ClusterRepository.applyClusterSettings(writeRideMode = false)
+                // 48dp touch height; the slanted bar itself stays 12dp.
+                Box(Modifier.weight(1f).height(JupiterMetrics.MinTouch)
+                    .semantics {
+                        contentDescription = "Brightness level $step of 5"
+                        selected = step == level
                     }
+                    .clickable(enabled = enabled) {
+                        ClusterRepository.setBrightnessLevel(step)
+                    }) {
+                  Box(Modifier.fillMaxWidth().height(12.dp)
+                    .align(Alignment.Center)
                     .drawBehind {
                         val w = size.width
                         val h = size.height
@@ -1749,6 +2054,7 @@ internal fun BrightnessSegments(level: Int) {
                         }
                         drawPath(bar, if (step <= level) JupiterColors.Red else JupiterColors.High)
                     })
+                }
             }
         }
         Spacer(Modifier.width(6.dp))

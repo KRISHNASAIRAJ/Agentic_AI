@@ -4,6 +4,7 @@ import com.jupiterconnect.session.FuelMonth
 import com.jupiterconnect.session.Ride
 import com.jupiterconnect.session.aggregateFuelMonths
 import com.jupiterconnect.session.lastMonthKeys
+import com.jupiterconnect.session.monthCountInclusive
 import com.jupiterconnect.session.monthKeyFor
 import com.jupiterconnect.session.monthlyDistanceKm
 import org.junit.Assert.assertEquals
@@ -97,6 +98,68 @@ class MonthlyDistanceTest {
         val km = monthlyDistanceKm(rides, fuel, 5600.0, now, lastRideOdoKm = 5564.0)
         assertEquals(200.0, km[202609]!!, 0.001)
         assertEquals(200.0, km[202610]!!, 0.001) // 164 fuel + 36 live odo tail
+    }
+
+    @Test
+    fun unrecorded_kilometres_fill_the_current_month_from_its_odometer_anchor() {
+        val now = istTime(2026, Calendar.NOVEMBER, 23)
+        val rides = listOf(ride(istTime(2026, Calendar.NOVEMBER, 20), 40.0))
+        // The month started at 5500 km and the cluster now reads 5600. One
+        // 40 km ride was recorded; the other 60 km were ridden without the
+        // app recording anything.
+        val km = monthlyDistanceKm(
+            rides, emptyList(), 5600.0, now,
+            lastRideOdoKm = 5540.0,
+            monthOdoBaseKey = 202610,
+            monthOdoBaseKm = 5500.0,
+        )
+        assertEquals(100.0, km[202610]!!, 0.001)
+    }
+
+    @Test
+    fun stale_month_anchor_is_ignored() {
+        val now = istTime(2026, Calendar.NOVEMBER, 23)
+        // The anchor belongs to October: November falls back to the ride tail.
+        val km = monthlyDistanceKm(
+            emptyList(), emptyList(), 5600.0, now,
+            lastRideOdoKm = 5564.0,
+            monthOdoBaseKey = 202609,
+            monthOdoBaseKm = 4000.0,
+        )
+        assertEquals(36.0, km[202610]!!, 0.001)
+    }
+
+    @Test
+    fun month_anchor_never_hides_recorded_rides() {
+        val now = istTime(2026, Calendar.NOVEMBER, 23)
+        val rides = listOf(ride(istTime(2026, Calendar.NOVEMBER, 2), 300.0))
+        // The anchor was set late (mid-month), so its span is smaller than the
+        // rides already recorded - the larger total wins.
+        val km = monthlyDistanceKm(
+            rides, emptyList(), 5600.0, now,
+            monthOdoBaseKey = 202610,
+            monthOdoBaseKm = 5550.0,
+        )
+        assertEquals(300.0, km[202610]!!, 0.001)
+    }
+
+    @Test
+    fun full_history_span_reaches_beyond_six_months() {
+        // Jan 2026 (202600) to Nov 2026 (202610) inclusive is 11 months.
+        assertEquals(11, monthCountInclusive(202600, 202610))
+        assertEquals(1, monthCountInclusive(202610, 202610))
+        // Clamped so a corrupt earliest key cannot build an endless list.
+        assertEquals(60, monthCountInclusive(200000, 202610))
+
+        val now = istTime(2026, Calendar.NOVEMBER, 23)
+        val rides = listOf(ride(istTime(2026, Calendar.JANUARY, 10), 42.0))
+        val km = monthlyDistanceKm(rides, emptyList(), 0.0, now, monthCount = 11)
+        assertEquals(11, km.size)
+        assertEquals(42.0, km[202600]!!, 0.001)
+        // The default six-month window still excludes January.
+        val six = monthlyDistanceKm(rides, emptyList(), 0.0, now)
+        assertEquals(6, six.size)
+        assertEquals(null, six[202600])
     }
 
     @Test

@@ -26,6 +26,9 @@ data class LocationEvidence(
     val fixTimeMs: Long,
     val accuracyM: Float,
     val source: String,
+    /** Heading/speed carried by the fix itself; -1 when the source omits them. */
+    val bearingDeg: Float = -1f,
+    val speedMps: Float = -1f,
 )
 
 /**

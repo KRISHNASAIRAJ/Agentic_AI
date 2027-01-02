@@ -34,6 +34,17 @@ import com.jupiterconnect.transport.ClusterRepository
  */
 class MapsNotificationListener : NotificationListenerService() {
 
+    override fun onCreate() {
+        super.onCreate()
+        // This service can be the first entry point in a fresh process: the
+        // system rebinds it after every app update, before any screen opens.
+        // RideStore.init() is what loads its SharedPreferences handle, and
+        // without it every ETA sample write below was a silent no-op
+        // (Personal ETA stuck at 0 of 5). init() is guarded, so the usual
+        // screens-first start is unaffected.
+        RideStore.init(applicationContext)
+    }
+
     /**
      * On (re)bind - app install/update, OxygenOS unbind/rebind - seed the
      * remaining distance from notifications that are ALREADY live, so the
@@ -42,6 +53,26 @@ class MapsNotificationListener : NotificationListenerService() {
      */
     override fun onListenerConnected() {
         super.onListenerConnected()
+        // Adopt a navigation session persisted before this bind (update,
+        // rebind or process kill mid-route) so its sample still measures
+        // the whole route. When no Maps notification lives any more the
+        // route ended while we were away: close the session out now.
+        if (!navSessionActive) {
+            RideStore.pendingNavEtaSession()?.let { (start, eta) ->
+                navSessionActive = true
+                navSessionStartMs = start
+                navSessionEta = eta
+            }
+        }
+        val anyMapsLive = runCatching {
+            activeNotifications?.any { it.packageName in MAP_PACKAGES && it.isOngoing }
+        }.getOrDefault(false) == true
+        if (navSessionActive && !anyMapsLive) {
+            RideStore.finishNavEtaSession(System.currentTimeMillis())
+            navSessionActive = false
+            navSessionStartMs = 0L
+            navSessionEta = 0
+        }
         val (found, texts) = scanActiveGoogleRemaining()
         val value = if (found >= 0) found else scanActiveProgressRemaining()
         if (value >= 0) {
@@ -295,6 +326,9 @@ class MapsNotificationListener : NotificationListenerService() {
                 // which is what the personal factor corrects. Later updates
                 // merely count down toward arrival.
                 navSessionEta = effectiveEta
+                // Mirror to prefs: an update/rebind recreates this service
+                // and the in-memory fields alone would lose the sample.
+                RideStore.beginNavEtaSession(navSessionStartMs, navSessionEta)
             }
         }
 
@@ -350,6 +384,15 @@ class MapsNotificationListener : NotificationListenerService() {
             appendLine("hasContentView=${n.notification.contentView != null}")
         }
 
+        val allAdvisoryTexts =
+            (listOf(title, text, bigText, subText) + extraTexts + googleRemoteTexts)
+        // Traffic/road advisories are Google Maps data only. Maneuver parsing
+        // above still supports the other navigation providers.
+        val incidents = if (isGoogleMaps) {
+            (GoogleTrafficParser.lines(*allAdvisoryTexts.toTypedArray()) +
+                NavParsing.incidentLines(*allAdvisoryTexts.toTypedArray()))
+                .distinct().take(3)
+        } else emptyList()
         ClusterRepository.navInstruction.value = NavInstruction(
             title = maneuver,
             street = street,
@@ -358,7 +401,12 @@ class MapsNotificationListener : NotificationListenerService() {
             pictogram = pictogram,
             provider = n.packageName,
             remainingMeters = effectiveRemaining,
+            incidents = incidents,
+            speedLimitKmh = parsed.speedLimitKmh,
         )
+        if (incidents.isNotEmpty()) {
+            FrameLog.note("NAV INCIDENTS ${incidents.joinToString(" / ")}")
+        }
         val navLogLine = "$maneuver|$effectiveDistance|$effectiveEta|$effectiveRemaining"
         if (navLogLine != lastLoggedNavLine) {
             lastLoggedNavLine = navLogLine
@@ -418,10 +466,7 @@ class MapsNotificationListener : NotificationListenerService() {
             // Route really ended: save one ETA sample (Maps' prediction vs the
             // time it actually took) for the personal correction.
             if (navSessionActive) {
-                val actualMin = ((System.currentTimeMillis() - navSessionStartMs) / 60_000L)
-                if (navSessionEta > 0 && actualMin >= 2) {
-                    RideStore.addNavEtaSample(navSessionEta, actualMin.toInt())
-                }
+                RideStore.finishNavEtaSession(System.currentTimeMillis())
                 navSessionActive = false
                 navSessionStartMs = 0L
                 navSessionEta = 0
@@ -656,6 +701,16 @@ class MapsNotificationListener : NotificationListenerService() {
             PhoneEventFormat.message(sender, body)
         }
         if (text.isBlank()) return
+        // WhatsApp/Telegram location sharing posts a pin or a live-location
+        // link, not a message: keep it on the phone only.
+        val locationBody = chat.maxByOrNull { it.atMs }?.body ?: runCatching {
+            extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+        }.getOrNull() ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        if (com.jupiterconnect.nav.LocationShareFilter.isLocationShare(locationBody, rawTitle)) {
+            FrameLog.note("MSG suppressed: location share from ${n.packageName}")
+            return
+        }
         // Belt-and-braces for OEMs that post summaries without the group flag:
         // "N messages from M chats" is never a real sender/body pair.
         if (!isCall && Regex("""\d+ messages? from \d+ chats?""").containsMatchIn(text)) {
